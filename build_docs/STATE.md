@@ -17,7 +17,8 @@ Last updated: 2026-12-21
    2. ~~Lookup key~~: answered, the ASX announcement ID, read from the filename.
    3. ~~Volume~~: answered, low volume and minutes are OK.
    4. ~~Summary length~~: answered, **longer summaries for long documents** (option b, confirmed after an earlier "same shape" answer).
-   All 4 questions are answered. **Now:** waiting for the user to approve the design. Summary length: fixed (headline, 3–6 points, key figures) or scaled to the document?
+   All 4 questions are answered. **The design was approved by the user on 2026-12-21.** The plan is written: `plans/2026-12-21-pdf-summaries-plan.md`, with 7 phases, 22 tasks and a gate after each phase. **Now:** waiting for the user to review it and choose how it runs: subagent-driven or native. Do not start Phase 0 before that.
+   Plan decision to flag: a filename with two different 8-digit numbers fails as `ambiguous_announcement_id` (the design and ARCHITECTURE get updated in Task 1.3). Nothing is committed since `50e579d`. Summary length: fixed (headline, 3–6 points, key figures) or scaled to the document?
 2. Update the design with the answers, then ask the user to approve it.
 3. Once it's approved, write the implementation plan in `plans/` (superpowers:writing-plans), then the tasks.
 
