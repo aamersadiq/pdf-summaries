@@ -90,14 +90,17 @@ Last updated: 2026-12-21
 ```powershell
 winget install Ollama.Ollama
 ollama pull qwen3.8:27b
+ollama pull bonsai-2:9b   # lighter; use it while Langfuse is running
 ```
 
-Start Langfuse (once; it keeps running in Docker). Its compose file is kept in this repo as `docker-compose.langfuse.yml`, copied from Langfuse's official one:
+Start Langfuse (once; it keeps running in Docker). Its compose file is kept in this repo as `docker-compose.langfuse.yml`, copied from Langfuse's official one (pinned to v4.101.0). Its secrets live in `.env.langfuse` (git-ignored; copy `.env.langfuse.example` and fill in random values):
 
 ```powershell
-docker compose -f docker-compose.langfuse.yml up -d
+docker compose -f docker-compose.langfuse.yml --env-file .env.langfuse up -d
 ```
 
-Open http://localhost:3000, sign up (the first user becomes the admin), create a project and copy its API keys into `.env` (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`). Then run `pdfsum langfuse setup` once to create the review queue and its `review_decision` score. Give each reviewer a Langfuse login.
+Open http://localhost:3000 (or the port set by `LANGFUSE_WEB_PORT` in `.env.langfuse`; on the main dev machine it is 3001 because 3000 is taken), sign up (the first user becomes the admin), create a project and copy its API keys into `.env` (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`). Then run `pdfsum langfuse setup` once to create the review queue and its `review_decision` score. Give each reviewer a Langfuse login.
 
-Then, in `.env`, set `LLM_PROVIDER=ollama`, and run `docker compose up`. The worker reaches Ollama at `OLLAMA_BASE_URL` (default `http://host.docker.internal:11434`) and Langfuse at `LANGFUSE_HOST` (default `http://host.docker.internal:3000`).
+Then, in `.env`, set `LLM_PROVIDER=ollama`, and run `docker compose up`. The worker reaches Ollama at `OLLAMA_BASE_URL` (default `http://host.docker.internal:11434`) and Langfuse at `LANGFUSE_HOST` (default `http://host.docker.internal:3000`). When running `pdfsum` or `scripts/check_local.py` directly on the host, set both to `localhost` addresses in `.env` instead.
+
+Check everything is up with `uv run python scripts/check_local.py` (Postgres, Ollama and the model, Langfuse health, Langfuse keys).
