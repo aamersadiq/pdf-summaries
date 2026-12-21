@@ -1,0 +1,65 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """All settings. Names and defaults follow .env.example."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Secrets
+    anthropic_api_key: SecretStr = SecretStr("")
+    database_url: str = "postgresql://pdfsum:password@localhost:5432/pdfsum"
+
+    # Folders
+    input_dir: Path = Path("./input")
+    processed_dir: Path = Path("./processed")
+    failed_dir: Path = Path("./failed")
+    eval_dataset_dir: Path = Path("./evals/dataset")
+
+    # Announcement ID (read from the filename)
+    asx_id_pattern: str = r"(?<!\d)(\d{8})(?!\d)"
+
+    # Worker
+    poll_interval_seconds: int = 30
+    file_stable_seconds: int = 10
+    max_concurrency: int = 4
+    max_attempts: int = 3
+    lock_ttl_seconds: int = 900
+
+    # LLM provider ("fake" is for tests and demos only; never valid for an eval run)
+    llm_provider: Literal["anthropic", "ollama", "fake"] = "ollama"
+    ollama_base_url: str = "http://host.docker.internal:11434"
+    ollama_summary_model: str = "qwen3.8:27b"
+    ollama_judge_model: str = "qwen3.8:27b"
+    ollama_max_pages_per_request: int = 10
+
+    # Models and prompts (Claude)
+    summary_model: str = "claude-sonnet-5-5"
+    judge_model: str = "claude-opus-5-5"
+    prompt_version: str = "v1"
+
+    # Large documents
+    max_pages_per_request: int = 100
+    section_pages: int = 40
+    long_doc_pages: int = 20
+
+    # Evaluation
+    judge_sample_rate: float = 0.05
+
+    # Tracing: self-hosted Langfuse
+    langfuse_enabled: bool = True
+    langfuse_host: str = "http://host.docker.internal:3000"
+    langfuse_public_key: str = ""
+    langfuse_secret_key: SecretStr = SecretStr("")
+    langfuse_review_queue: str = "Summary review"
+    review_sync_seconds: int = 60
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
