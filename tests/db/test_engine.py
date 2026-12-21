@@ -1,5 +1,6 @@
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
+from tests.db.helpers import rolled_back_connection
 
 from pdfsum.db.engine import make_engine, to_psycopg_url
 
@@ -22,11 +23,17 @@ def test_can_connect(pg_url: str) -> None:
 
 
 @pytest.mark.integration
-def test_conn_fixture_rolls_back(conn) -> None:  # type: ignore[no-untyped-def]
-    conn.execute(text("CREATE TABLE tmp_rollback (id int)"))
-    assert conn.execute(text("SELECT to_regclass('tmp_rollback')")).scalar_one() is not None
+def test_rolled_back_connection_leaves_nothing_behind(pg_url: str) -> None:
+    with rolled_back_connection(pg_url) as c:
+        c.execute(text("CREATE TABLE tmp_rollback (id int)"))
+        assert c.execute(text("SELECT to_regclass('tmp_rollback')")).scalar_one() is not None
+
+    engine = make_engine(pg_url)
+    with engine.connect() as fresh:
+        assert fresh.execute(text("SELECT to_regclass('tmp_rollback')")).scalar_one() is None
+    engine.dispose()
 
 
 @pytest.mark.integration
-def test_conn_fixture_rollback_left_nothing_behind(conn) -> None:  # type: ignore[no-untyped-def]
-    assert conn.execute(text("SELECT to_regclass('tmp_rollback')")).scalar_one() is None
+def test_conn_fixture_works(conn: Connection) -> None:
+    assert conn.execute(text("SELECT 1")).scalar_one() == 1
