@@ -1,14 +1,14 @@
 # Build Status
 
-**Current stage: Plan**
+**Current stage: Build (Phase 0)**
 
 Last updated: 2026-12-21
 
 | Stage | State | Notes |
 |---|---|---|
 | Spec | **Approved** (2026-12-21) | Design `specs/2026-12-21-pdf-summaries-design.md` plus the living docs (ARCHITECTURE, TECH_STACK, TRACING_AND_EVALUATIONS). |
-| Plan | **Awaiting approval** | `plans/2026-12-21-pdf-summaries-plan.md`: 7 phases (0–6), 22 tasks, an approval gate after each phase. |
-| Build | Not started | See the phase table below. |
+| Plan | **Approved** (2026-12-21) | `plans/2026-12-21-pdf-summaries-plan.md`: 7 phases (0–6), 22 tasks, an approval gate after each phase. Run subagent-driven. |
+| Build | **In progress** | Branch `feature/v1-pipeline`. See the phase table below. |
 | Test | Not started | |
 | Release | Not started | |
 
@@ -16,7 +16,7 @@ Last updated: 2026-12-21
 
 | Phase | State | Gate |
 |---|---|---|
-| 0. Foundations | Not started | Gate 0: local stack up |
+| 0. Foundations | In progress: Task 0.1 done | Gate 0: local stack up |
 | 1. File pipeline | Not started | Gate 1: rows and file moves correct |
 | 2. Summarisation | Not started | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
@@ -30,3 +30,4 @@ Last updated: 2026-12-21
 - 2026-12-21: All 4 open questions answered; spec awaiting approval.
 - 2026-12-21: **Spec approved by the user.** Plan started.
 - 2026-12-21: Plan written; awaiting the user's review and choice of how to run it.
+- 2026-12-21: User chose subagent-driven; build started on `feature/v1-pipeline`. Task 0.1 (skeleton, settings, test tooling) done and reviewed.
