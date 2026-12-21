@@ -1,0 +1,317 @@
+# Tracing and Evaluations
+
+How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
+
+Last updated: 2026-12-21
+Status: proposal, part of the design awaiting approval. Decisions made with the user are marked *(user)*; everything else is Claude's proposal.
+
+Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
+
+---
+
+## 1. Principles
+
+1. **Postgres is the record; Langfuse is the workspace.** Everything that decides an outcome is stored in Postgres: status, published or not, review decisions, eval results. Langfuse *(user: self-hosted)* is where people look, compare and review.
+2. **Langfuse can never break or publish anything.** If Langfuse is down:
+   - documents still get processed;
+   - held summaries stay held;
+   - eval runs still finish.
+   The worker logs a warning and carries on.
+3. **Rules live in code.** The thresholds, the checks and the pass/fail logic are version-controlled Python. Langfuse shows the results *(user)*; it doesn't hold the rules.
+4. **Only Claude can approve a change.** Local Ollama runs *(user)* are traced and evaluated the same way, but they're labelled with their provider and can't pass the evaluation gate.
+5. **Every summary is traceable** to its model, prompt version, provider, input pages and time.
+
+---
+
+## 2. Tracing
+
+### 2.1 What gets a trace
+
+| Trace name | When | Grouped by |
+|---|---|---|
+| `summarise-document` | Each processing attempt of a document | Langfuse **session** = `document_id`, so retries and re-runs of one document sit together |
+| `judge-summary` | Each online judge grading (5% sample) | Same session as the document |
+| `eval-case` | Each test case within an eval run | The Langfuse experiment run |
+
+### 2.2 Inside a `summarise-document` trace
+
+```
+summarise-document                         (trace)
+├─ register        span   ASX ID, SHA-256, duplicate check result
+├─ claim           span   attempt number, lock time
+├─ summarise       span   path: single | split
+│  ├─ generation   single call         (or)
+│  ├─ generation   section 1 (pages 1–40)
+│  ├─ generation   section 2 (pages 41–80)
+│  └─ generation   combine
+├─ checks          span
+│  ├─ format       span   pass/fail + details
+│  ├─ numbers      span   pass/fail/unverifiable + unmatched numbers
+│  └─ tone         span   pass/fail + flagged words
+├─ save            span   status, review_state
+└─ move            span   destination path
+```
+
+**Trace metadata (searchable in Langfuse):** `document_id`, `asx_announcement_id`, `attempt`, `provider` (anthropic or ollama), `model`, `prompt_version`, `page_count`, `content_sha256`, `announcement_type`.
+
+**Tags:** `provider:<name>`, `held-for-review` when held, `failed` when the attempt failed.
+
+**Each generation records:**
+- model, provider and prompt version;
+- input: the prompt text and a reference to the pages sent (file SHA plus page range);
+- output: the JSON returned;
+- token usage (input, output, cache reads), cost, latency, provider request ID;
+- any error, with retry count.
+
+**The PDF itself.** Proposed: attach the source PDF to the trace as a Langfuse media attachment, so a reviewer can open it next to the summary. Self-hosted Langfuse stores attachments in its own MinIO, so the file stays on our machine. *To verify in the build:* that Langfuse's media support accepts PDF attachments in our version. If it doesn't, the trace carries the file path and a review link instead.
+
+### 2.3 Postgres mirror
+
+Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs. `documents.langfuse_trace_id` points to the latest trace. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL.
+
+### 2.4 Logs
+
+- Structured JSON on stdout (structlog).
+- Every line carries `document_id`, `stage`, `attempt` and **`trace_id`**, so a log line can be matched to its Langfuse trace.
+- Levels:
+  - `info` for each step;
+  - `warning` for retries and Langfuse being unreachable;
+  - `error` for failed attempts.
+
+### 2.5 Cost
+
+- Cost is computed from `config/prices.yaml` (price per million input and output tokens, per model). Updating prices is a one-file change.
+- Ollama costs are recorded as 0.
+- Langfuse shows cost per trace. Postgres totals are the record.
+
+### 2.6 How sending works
+
+- The Langfuse Python SDK (built on OpenTelemetry) batches in the background, so the worker never waits on it.
+- It flushes on graceful shutdown.
+- If Langfuse is unreachable, the batch is dropped after the SDK's retries and a warning is logged. The `llm_calls` table still has everything.
+- `LANGFUSE_ENABLED=false` turns sending off, for tests or offline work.
+
+---
+
+## 3. Evaluation
+
+### 3.1 What "good" means
+
+| Quality | Meaning | How we measure it |
+|---|---|---|
+| **Accurate** | Every claim and figure is in the source | Numbers check (code) + judge faithfulness score |
+| **Complete** | The facts that matter are there | Judge coverage score against `facts.yaml` (test set only) |
+| **Neutral** | No advice, opinion or promotion | Tone check (code) + judge comment |
+| **Well-formed** | The agreed shape, every time | Format check (code) |
+
+### 3.2 Layer 1: automatic checks on every summary
+
+These run inside the worker after every summary. They're plain code: fast, free and repeatable.
+
+**Format**
+- The JSON is valid against the schema.
+- `headline` is at most about 120 characters.
+- There are 3–6 `key_points`.
+- Documents up to `LONG_DOC_PAGES` (20) have no `sections`. Longer ones have 3–7 sections, each with 2–5 points.
+- `announcement_type` is from the fixed list.
+- Every `key_figures` item has a page number within the document.
+
+**Numbers in source**
+1. Pull every number out of the summary, including sections and key figures.
+2. Normalise each one: `$25m` = `$25.0 million` = `25,000,000`; `12%` = `12 per cent`; `$0.42` = `42c` = `42 cents`. Thousands separators and trailing zeros are ignored.
+3. Extract the PDF's text with pypdf and normalise every number in it the same way.
+4. Each summary number must be found in the source. For key figures, it must be on the page cited, or the page either side.
+5. Results:
+   - **pass:** all numbers found.
+   - **fail:** the summary lists the numbers that weren't found.
+   - **unverifiable:** the PDF has no text layer (scanned). This doesn't count as a fail, but it's flagged so the judge always grades scanned documents.
+
+**Tone**
+- A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (buy, sell, attractive, compelling, strong buy, undervalued, we recommend, …).
+- A word that also appears in the source is allowed. The company may call its own result "strong"; we only report that it did.
+- Results: pass, or fail with the flagged words.
+
+**What happens next:** any fail holds the summary for review (§4). Every result is saved to `eval_results` and posted to the Langfuse trace as a score (§5).
+
+### 3.3 Layer 2: online judge on a sample
+
+- **Which summaries:** a random `JUDGE_SAMPLE_RATE` (5%) of saved summaries. Every scanned document whose numbers were `unverifiable` is also graded.
+- **How:** a separate `judge-summary` trace gives the judge model (`claude-opus-5-5` in production) the PDF and the summary. It returns:
+  ```json
+  {"faithfulness": 4, "unsupported_claims": ["…"], "tone_issues": [], "notes": "…"}
+  ```
+  `faithfulness` runs from 1 (mostly unsupported) to 5 (every claim supported).
+- **Action:** a faithfulness score of 3 or below holds the summary for review. If it was already published, it's unpublished. The unsupported claims go in the score's comment, so the reviewer sees them.
+- **Timing:** this runs after saving, off the main path, and is retried later if it fails. A judge failure never affects the document.
+- **Cost:** about 5% extra judge calls on top of normal summarising, with the PDF sent again.
+
+### 3.4 Layer 3: the offline test set (the gate)
+
+**What's in it.** 30–50 real announcements, chosen to cover the cases that matter:
+
+| Kind | At least |
+|---|---|
+| Results / quarterly activity | 8 |
+| Capital raising | 5 |
+| Exploration / drilling | 5 |
+| Annual report (over 100 pages: tests split + combine) | 2 |
+| Investor presentation (chart-heavy) | 3 |
+| Director change, trading halt and other short notices | 6 |
+| Scanned PDF (no text layer) | 2 |
+| Tricky: many similar numbers, restated figures, tables over pages | 4 |
+
+**Where it lives.**
+- The PDFs live outside git, in `EVAL_DATASET_DIR`.
+- Git holds `evals/manifest.yaml` (filename, SHA-256, type, pages) and one `evals/cases/<case_id>/facts.yaml` per case.
+
+**`facts.yaml`**, drafted by the model *(user)* and then checked by a person:
+```yaml
+case_id: cap-raise-003
+reviewed: false            # a person sets true after checking
+must_include:              # ≤ 8 short docs, ≤ 20 long docs
+  - id: amount
+    fact: "Placement raises $25.0 million"
+    figures: ["$25.0m"]
+  - id: price
+    fact: "Issue price $0.42 per share, 12% discount"
+    figures: ["$0.42", "12%"]
+must_not_include:          # known traps
+  - "Any mention of the SPP amount as already raised"
+```
+
+**Commands**
+1. `pdfsum eval draft-facts`: the judge model drafts `facts.yaml` for any case without one, marked `reviewed: false`.
+2. A person skims each draft, fixes it and sets `reviewed: true`.
+3. `pdfsum eval sync-dataset`: mirrors the cases to a Langfuse dataset `asx-summaries-eval`, one item per case, keyed by `case_id`. Running it again only updates what changed.
+4. `pdfsum eval run [--provider anthropic|ollama]`. For every case it:
+   1. summarises with the current prompt and model (a normal `summarise-document` path, traced as `eval-case`);
+   2. runs the Layer 1 checks;
+   3. runs the judge for **faithfulness**;
+   4. runs the judge for **coverage**: what share of `must_include` facts are present, and any `must_not_include` hits.
+
+**The gate: all must hold**
+| Measure | Threshold |
+|---|---|
+| Average faithfulness | ≥ 4.5 |
+| Lowest faithfulness on any case | ≥ 3 |
+| Average coverage | ≥ 0.85 |
+| Format and numbers checks | 100% pass (`unverifiable` excluded) |
+| `must_not_include` hits | 0 |
+| Against the last accepted run | no measure worse by more than 0.1 (coverage 0.02) |
+| Provider | anthropic: **only Claude runs can pass** |
+
+All thresholds are in `config/eval_thresholds.yaml`. Changing a threshold is a code change and needs review like any other.
+
+**Results**
+- **Postgres:** an `eval_runs` row (aggregate scores, `passed`) and `eval_results` rows per case and check.
+- **Langfuse:**
+  - the run is an experiment named `<prompt_version>-<model>-<YYYYMMDD-HHMM>`, with per-case scores;
+  - a `gate_passed` score (true or false) on the run *(user)*, whose comment says which thresholds failed.
+- **Report:** `evals/reports/<run>.md`, with a summary table, failing cases and the change against the last accepted run.
+- **Accepting a run:** a passing Claude run becomes the new baseline with `pdfsum eval accept <run>`, which records who accepted it and when.
+- **When to run:**
+  - every prompt or model change;
+  - before each release;
+  - monthly, to catch drift in the model provider.
+
+Results reviewed with `reviewed: false` facts are shown separately, so unchecked drafts don't skew the headline numbers.
+
+### 3.5 Keeping the judge honest
+
+The judge is itself a model and can be wrong. Langfuse can compare scores, so every human review decision (§4) is a free check on the judge:
+- **Monthly:** compare the judge's faithfulness with reviewers' approve and reject decisions in Langfuse's score analytics.
+- **If they disagree often:** fix the judge prompt (it's versioned like the summary prompt) and re-run the test set.
+
+---
+
+## 4. Human review in Langfuse *(user)*
+
+### 4.1 Set-up (once per Langfuse project)
+
+`pdfsum langfuse setup` creates the following, and is safe to run again:
+- the score config `review_decision`: categorical, with the options `approve`, `reject` and `rerun`;
+- the annotation queue `Summary review`, using that score config.
+
+Each reviewer gets a Langfuse login and is assigned to the queue.
+
+### 4.2 Flow
+
+1. **A summary is held,** because a Layer 1 check failed or the judge scored it 3 or below. The worker sets `review_state=pending_review` and adds the document's latest `summarise-document` trace to the queue through the Langfuse API.
+2. **The reviewer opens the queue** and sees:
+   - the summary;
+   - the source PDF (attachment, §2.2);
+   - the failed check scores and judge comments explaining why it was held;
+   - every model call.
+3. **They pick** `approve`, `reject` or `rerun`, add a comment if needed, and move to the next item.
+4. **The worker syncs** every `REVIEW_SYNC_SECONDS` (60):
+   1. It reads new `review_decision` scores from the Langfuse API.
+   2. For each one, it applies the decision only if the document is still `pending_review`, and stores `review_decision_score_id`, so each decision is applied once.
+   3. It writes `review_state`, `reviewed_by` (the Langfuse user), `reviewed_at` and `review_note` (the comment).
+   4. **approve:** published. **reject:** stays unpublished. **rerun:** status back to `pending`, and a fresh summary gets a new trace in the same session.
+
+### 4.3 Backup and edge cases
+
+- **CLI backup:** `pdfsum review list | show | approve | reject | rerun` works directly on Postgres. A CLI decision is also posted to Langfuse as a `review_decision` score, so both places agree.
+- **Two decisions on one item:** the latest one wins. Changes after the first one are logged.
+- **A decision on a document no longer waiting for review** (for example one already re-run) is logged and ignored.
+- **Langfuse down:** nothing gets published, and held summaries wait. `pdfsum status` shows how many are waiting and how old the oldest is.
+
+---
+
+## 5. Score catalogue
+
+Every score in Langfuse is also stored in Postgres (`eval_results`), except `review_decision`, which is stored on `documents`.
+
+| Score | Type | Values | Attached to | Set by |
+|---|---|---|---|---|
+| `format` | boolean | pass/fail | document trace | worker (Layer 1) |
+| `numbers` | categorical | pass / fail / unverifiable | document trace | worker (Layer 1) |
+| `tone` | boolean | pass/fail | document trace | worker (Layer 1) |
+| `faithfulness` | numeric | 1–5 | document trace / eval case | judge (Layers 2–3) |
+| `coverage` | numeric | 0–1 | eval case | judge (Layer 3) |
+| `must_not_include_hits` | numeric | count | eval case | judge (Layer 3) |
+| `gate_passed` | boolean | true/false | eval experiment run | `pdfsum eval run` |
+| `review_decision` | categorical | approve / reject / rerun | document trace | reviewer (Langfuse UI or CLI) |
+
+Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds.
+
+---
+
+## 6. Configuration
+
+| Key / file | Default | Purpose |
+|---|---|---|
+| `LANGFUSE_ENABLED` | true | Turn sending to Langfuse on or off |
+| `LANGFUSE_HOST` | `http://host.docker.internal:3000` | Self-hosted Langfuse |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | none | Project API keys |
+| `LANGFUSE_REVIEW_QUEUE` | `Summary review` | Annotation queue name |
+| `REVIEW_SYNC_SECONDS` | 60 | How often decisions are read back |
+| `JUDGE_MODEL` | `claude-opus-5-5` | Judge in production |
+| `OLLAMA_JUDGE_MODEL` | `qwen3.8:27b` | Judge locally |
+| `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share |
+| `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git) |
+| `config/eval_thresholds.yaml` | see §3.4 | Gate thresholds |
+| `config/tone_denylist.txt` | see §3.2 | Advice and opinion words |
+| `config/prices.yaml` | per model | Cost calculation |
+
+---
+
+## 7. Failure modes
+
+| What goes wrong | What happens |
+|---|---|
+| Langfuse down while processing | Documents carry on; traces for that time are lost from Langfuse but kept in `llm_calls`; warning logged |
+| Langfuse down while reviewing | Held summaries stay held; the CLI backup works |
+| Langfuse down during `eval run` | The run finishes; results go to Postgres and the report; a warning says Langfuse wasn't updated |
+| Judge call fails (online) | Retried later; the document is unaffected |
+| Judge call fails (eval run) | That case is marked `error`; the run fails the gate (it can't pass with missing cases) |
+| Scanned PDF | Numbers check `unverifiable`; always judged |
+| Reviewer approves then changes their mind | Latest decision wins; both are kept in Langfuse and logged |
+
+---
+
+## 8. To verify during the build
+
+- That Langfuse (our self-hosted version) accepts **PDF media attachments** on traces (§2.2).
+- The exact Langfuse API calls for **adding items to an annotation queue** and **listing scores since a time** (§4.2). The docs say queues are manageable through the API.
+- How well the **local judge** (`qwen3.8:27b`) agrees with the Claude judge. This is for information only; it never gates.

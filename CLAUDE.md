@@ -1,15 +1,18 @@
 # PDF Summaries
 
-## ⚠️ Keep STATE and STATUS current at all costs
+## ⚠️ Keep STATE, STATUS and all living docs current at all costs
 
-- **At the start of every session:** read `build_docs/STATE.md` and `build_docs/STATUS.md` before doing anything else, and resume from STATE's "Next step".
+- **At the start of every session:** read `build_docs/STATE.md` and `build_docs/STATUS.md` before doing anything else, and resume from STATE's "Next step". Read `build_docs/ARCHITECTURE.md` before changing anything about how the system is built.
 - **`build_docs/STATUS.md`:** the build stage (Spec → Plan → Build → Test → Release). Update it the moment the stage changes or a stage's state changes.
 - **`build_docs/STATE.md`:** where our interaction stands. It records what the user decided, what Claude proposed, open questions, the next step, and a dated log.
 - **When to update STATE.md:**
   - after every user decision or answer;
   - after every completed step (a doc written, a task done, a commit);
   - before ending a turn in which anything changed.
-- **Update `Last updated` in both files** every time.
+- **`build_docs/TRACING_AND_EVALUATIONS.md`:** update it in the same change as anything that alters traces, checks, judge prompts, scores, thresholds or the review flow.
+- **`build_docs/TECH_STACK.md`:** every technology in use and why. Update it in the same change that adds, swaps or upgrades a library, tool, service or model.
+- **`build_docs/ARCHITECTURE.md`:** how the system is built *right now* (components, stack, data model, config, interfaces, diagrams). Update it, and the diagrams in `build_docs/diagrams/`, in the same change as anything that alters the system: a new component, table, column, setting or interface. Code and ARCHITECTURE.md must never disagree.
+- **Update `Last updated` in every living doc you touch.**
 - Assume the session can end at any moment. If STATE.md isn't current, the next session starts blind. This rule takes priority over finishing the current step quickly.
 
 A back-end pipeline that summarises ASX company announcement PDFs with Claude.
@@ -18,25 +21,28 @@ PDFs dropped into `input/` are summarised and recorded in a PostgreSQL table (pa
 
 ## Status
 
-Design stage. No code yet.
-- Design: `build_docs/specs/2026-12-21-pdf-summaries-design.md`, a draft. Section 8 lists open questions that must be answered before planning.
-- The implementation plan will go in `build_docs/plans/`.
+See `build_docs/STATUS.md` (stage) and `build_docs/STATE.md` (where we are, next step). No code yet.
 
 ## Documentation location
 
 All build documentation goes under `build_docs/`, **not** `docs/`:
-- Specs and designs: `build_docs/specs/YYYY-MM-DD-<topic>-design.md`
+- `build_docs/ARCHITECTURE.md`: a living doc describing how the whole system is built now.
+- `build_docs/TECH_STACK.md`: a living list of every technology in use, marked decided or proposed.
+- `build_docs/TRACING_AND_EVALUATIONS.md`: a living doc covering tracing, Langfuse, the evaluation layers and gate, the score catalogue and human review.
+- `build_docs/diagrams/`: editable draw.io SVGs (`*.drawio.svg`). Use these for diagrams, never text sketches.
+- Specs and designs (dated, one per piece of work; the why and the agreed behaviour): `build_docs/specs/YYYY-MM-DD-<topic>-design.md`. They link to ARCHITECTURE.md rather than repeating structure.
 - Implementation plans: `build_docs/plans/YYYY-MM-DD-<topic>-plan.md`
 
 This overrides any skill's default location, such as superpowers' `docs/superpowers/...`.
 
-## Key decisions (see the design for details)
+## Key decisions (details in ARCHITECTURE.md and the design)
 
 - **Approach A:** send PDFs to Claude natively (text and page images). Only documents too large for one request are split into sections, and the section summaries are then combined.
-- **Stack (proposed):** Python 3.12+, PostgreSQL 16+, Alembic migrations, the official `anthropic` SDK, and one worker in Docker that polls `input/` every 30s. It never relies on filesystem change events.
+- **Stack (full list in TECH_STACK.md):** **Python 3.12+ (decided)**, PostgreSQL 16+, Alembic migrations, and one worker in Docker that polls `input/` every 30s. It never relies on filesystem change events.
+- **LLM providers:** Claude (`anthropic` SDK) in production. **Ollama with free models for local development** (`LLM_PROVIDER=ollama`); pages go in as images plus text. The evaluation gate only counts on Claude.
 - **Statuses:** `pending` → `processing` → `success` | `failed`, plus `duplicate`. Duplicates are detected by SHA-256 of the file content.
 - **Structured output:** the model returns JSON (headline, type, key points, key figures with page numbers). Code renders the Markdown version from it.
-- **Tracing:** one `llm_calls` row per model call (tokens, cost, latency, errors), structured JSON logs, and OpenTelemetry GenAI spans. The OTLP exporter is off by default.
+- **Tracing:** one `llm_calls` row per model call (tokens, cost, latency, errors) in Postgres, which is the source of truth, plus structured JSON logs. Traces are viewed in **self-hosted Langfuse**, sent through its OpenTelemetry-based SDK. A Langfuse outage never fails a document.
 - **Evaluation:**
   - Automatic checks on every summary: format, numbers found in the source, and tone.
   - A model judge grades a 5% sample.
@@ -63,5 +69,6 @@ This overrides any skill's default location, such as superpowers' `docs/superpow
 ## Conventions
 
 - Secrets (`ANTHROPIC_API_KEY`, `DATABASE_URL`) come from the environment only. Never commit them.
-- Unit tests use a faked Claude client. Live API tests are opt-in.
+- When developing locally, use Ollama (`LLM_PROVIDER=ollama`), not the paid Claude API, unless the user asks otherwise.
+- Unit tests use a faked LLM client. Live tests (Ollama or Claude) are opt-in.
 - Eval PDFs live outside git (`EVAL_DATASET_DIR`). Only `facts.yaml` files and the manifest are committed under `evals/`.

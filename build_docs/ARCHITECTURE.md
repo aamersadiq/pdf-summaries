@@ -1,0 +1,172 @@
+# PDF Summaries: Architecture
+
+How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `specs/`.
+
+Last updated: 2026-12-21
+Covers: v1 pipeline (design: [specs/2026-12-21-pdf-summaries-design.md](specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
+
+## 1. Overview
+
+ASX announcement PDFs are dropped into a folder. A worker picks each one up, summarises it with Claude, checks the summary, stores it in PostgreSQL and files the PDF away. Summaries that fail a check are held back until a person approves them. A website will later read published summaries through a read-only API, looking them up by ASX announcement ID.
+
+Diagrams are editable in draw.io: open the `.drawio.svg` file directly.
+
+![Architecture](diagrams/architecture.drawio.svg)
+
+How one PDF moves through the system, with every decision point (details in the design, §6.1):
+
+![Process flow](diagrams/process-flow.drawio.svg)
+
+## 2. Components
+
+| Component | What it does | Status |
+|---|---|---|
+| **Folders** `input/`, `processed/`, `failed/` | `input/` is where PDFs arrive. Each PDF ends up in `processed/` or `failed/`, renamed `<document_id>_<original_name>.pdf`. Local disk or a mounted share. | v1 |
+| **Worker** | A Python process that polls `input/` every 30s and runs each PDF through the steps: discover → register → claim → summarise → checks → save → move. It handles one document at a time; sections of a large document can run in parallel. | v1 |
+| **LLM provider** | Chosen by `LLM_PROVIDER`. **Production: Claude API.** The summary model takes PDFs natively; the judge model grades summaries. **Local development: Ollama** with free models: pages go in as images plus text, at no cost. Model names are configuration. | v1 |
+| **PostgreSQL** | Holds documents, summaries, review state, the LLM call trace and evaluation results. It is the single source of truth. | v1 |
+| **Online judge** | Grades a 5% sample of saved summaries off the main path. A low score unpublishes the summary until it is reviewed. | v1 |
+| **Operator CLI** (`pdfsum`) | Runs the worker; retry and status; evaluation; review commands as a **backup** for when Langfuse is down. | v1 |
+| **Offline evaluation** | Runs the test set through the current prompt and model, and gates any prompt or model change. | v1 |
+| **Tracing** | `llm_calls` rows, JSON logs, OpenTelemetry spans. | v1 |
+| **Langfuse (self-hosted)** | Where people work. **Traces:** one per document, with every step and model call (prompt, output, tokens, cost, time) and the check and judge scores. **Human review:** the "Summary review" annotation queue, where reviewers approve, reject or re-run held summaries. **Evaluation:** the test-set dataset and experiment runs, with pass/fail. Runs in its own Docker Compose stack. | v1 |
+| Read-only API | Looks up a summary by ASX announcement ID and returns it only when published. | later |
+| Website | Shows a summary icon per PDF, using the API. | later, not ours |
+
+## 3. Tech stack
+
+The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH_STACK.md). In short:
+- Python 3.12+, PostgreSQL 16+, and Docker Compose.
+- **LLM:** Claude in production, Ollama locally. The worker talks to one LLM interface with two adapters:
+
+| | Claude adapter (production) | Ollama adapter (local development) |
+|---|---|---|
+| PDF input | Native `document` block | Pages rendered to images (pypdfium2) plus page text |
+| Pages per request | `MAX_PAGES_PER_REQUEST` (100) | `OLLAMA_MAX_PAGES_PER_REQUEST` (10) |
+| Structured output | Tool use / structured outputs | `format` JSON schema |
+| Cost recorded | From the price table | 0 |
+| Can approve a prompt or model change | **Yes**: the evaluation gate runs here | No: local eval runs are for information only |
+
+## 4. Data model (PostgreSQL)
+
+### Statuses
+
+- **`status`:** `pending` → `processing` → `success` | `failed`, plus `duplicate`. `duplicate` is a final status for a file whose content was already summarised.
+- **`review_state`:** `not_needed` | `pending_review` → `approved` | `rejected`.
+- **Published:** a summary is published (`is_published`) only when `status=success` and `review_state` is `not_needed` or `approved`.
+
+### documents
+
+| column | type | notes |
+|---|---|---|
+| id | uuid PK | |
+| asx_announcement_id | text | **the lookup key the website uses**; unique, indexed; read from the filename |
+| original_name | text | |
+| file_path | text | current location; always kept in step with moves |
+| content_sha256 | char(64) | indexed; unique among `success` rows |
+| page_count | int | |
+| status | enum | pending, processing, success, failed, duplicate |
+| duplicate_of | uuid FK null | |
+| attempts | int | |
+| locked_until | timestamptz null | |
+| last_error | text null | |
+| summary_json | jsonb null | |
+| summary_markdown | text null | |
+| announcement_type | text null | |
+| needs_review | bool | |
+| review_reasons | jsonb | list of failed check names and details |
+| review_state | enum | not_needed, pending_review, approved, rejected |
+| reviewed_by / reviewed_at / review_note | text / timestamptz / text | null until reviewed; from Langfuse (user, comment) or the CLI |
+| langfuse_trace_id | text null | links the row to its Langfuse trace |
+| review_decision_score_id | text null | last Langfuse score applied; makes the sync idempotent |
+| is_published | bool, generated | see Statuses |
+| model | text null | |
+| prompt_version | text null | |
+| total_input_tokens / total_output_tokens | int | summed over all calls |
+| total_cost_usd | numeric(10,4) | |
+| created_at / started_at / completed_at | timestamptz | |
+
+### Other tables
+
+- **llm_calls:** one row per model call.
+  - Columns: id, document_id, kind (single, section, combine, judge), section_index, page_range, model, prompt_version, input_tokens, output_tokens, cache_read_tokens, cost_usd, latency_ms, outcome (ok or error type), error, provider_request_id, created_at.
+- **eval_runs:** id, kind (offline or online_sample), dataset_version, model, prompt_version, started_at, finished_at, aggregate_scores jsonb, passed bool.
+- **eval_results:** id, eval_run_id null, document_id null, test_case_id null, check_name, score numeric, passed bool, details jsonb, created_at.
+
+### Consistency
+
+- **Claiming work:** the worker claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so several workers would be safe.
+- **Order of operations:** the database is updated before a file is moved.
+- **Startup check:** on startup the worker repairs any row whose `file_path` doesn't exist, by checking the other folders. If it can't find the file, it flags the row in the logs.
+
+## 5. Tracing and logs
+
+The full detail is in [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md): trace structure, score catalogue, review sync and failure modes.
+
+- **One `llm_calls` row per model call.** Cost is computed from a configured price table per model and summed onto the document row.
+- **Logs** are structured JSON on stdout. Each line carries `document_id`, `stage` and `attempt`.
+- **Langfuse (self-hosted)** is where traces are viewed. The worker sends one trace per document through the Langfuse Python SDK, which is built on OpenTelemetry and follows the GenAI conventions.
+  - The trace has a span per step and a generation per model call.
+  - It carries `document_id`, `asx_announcement_id`, the provider, the model and the prompt version.
+  - Check and judge results are attached as scores.
+- **Evaluation in Langfuse.** The offline test set is mirrored as a Langfuse dataset, and each `pdfsum eval run` is a Langfuse experiment run, so prompt and model versions can be compared case by case. Our code decides pass/fail and writes it to Postgres **and** to Langfuse as a `gate_passed` score (design §6.4).
+- **Human review in Langfuse.**
+  - Held summaries are added to the "Summary review" annotation queue through the Langfuse API.
+  - Reviewers set the `review_decision` score (`approve`, `reject` or `rerun`).
+  - A review-sync loop in the worker copies decisions into Postgres every 60s.
+  - Publishing is decided only in Postgres. If Langfuse is down, held summaries just stay unpublished (design §6.5).
+- **Postgres stays the source of truth** for documents, publishing and review state. The `llm_calls` table is written whatever happens. If Langfuse is down, the worker logs a warning and carries on; tracing never fails a document.
+- `LANGFUSE_ENABLED=false` turns sending off, for example in tests.
+
+## 6. Configuration (environment variables)
+
+All configuration comes from the environment. `.env.example` documents every key, and `.env` is git-ignored.
+
+| Group | Keys |
+|---|---|
+| Secrets | `ANTHROPIC_API_KEY`, `DATABASE_URL` |
+| Folders | `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR`, `EVAL_DATASET_DIR` |
+| Announcement ID | `ASX_ID_PATTERN` (default: first 8 digits in the filename) |
+| Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900` |
+| LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
+| Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION` |
+| Large documents | `MAX_PAGES_PER_REQUEST=100`, `SECTION_PAGES=40`, `LONG_DOC_PAGES=20` |
+| Evaluation | `JUDGE_SAMPLE_RATE=0.05` |
+| Langfuse | `LANGFUSE_ENABLED`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_REVIEW_QUEUE` (default "Summary review"), `REVIEW_SYNC_SECONDS=60` |
+
+## 7. Operation
+
+- **Start:** `docker compose -f docker-compose.langfuse.yml up -d` (Langfuse, once), then `docker compose up`. For local development, set `LLM_PROVIDER=ollama` with Ollama running on the host (see TECH_STACK.md, Local setup).
+- **CLI commands:**
+  - `pdfsum run`: the worker.
+  - `pdfsum process <file>`: summarise one file.
+  - `pdfsum retry <id>`.
+  - `pdfsum status`: counts by status, recent failures and items needing review. With `--exit-code` it exits non-zero when there are new failures or flags.
+  - `pdfsum review list | show | approve | reject | rerun`: a backup for reviewing in Langfuse. Decisions are also posted to Langfuse.
+  - `pdfsum langfuse setup`: creates the `review_decision` score config and the review queue in a new Langfuse project. Running it again is safe.
+  - `pdfsum eval draft-facts | sync-dataset | run`.
+- **Shutdown:** on SIGTERM the worker finishes the current call or releases its lock.
+- **No alerting** in v1; monitoring can hook into `pdfsum status --exit-code`.
+
+## 8. Interfaces
+
+- **In:** a PDF file in `input/`, whose filename contains the ASX announcement ID.
+- **Out (v1):** rows in PostgreSQL.
+- **Out (later): read-only API.**
+  - It looks up `documents` by `asx_announcement_id`, following `duplicate_of` for duplicate rows.
+  - It returns `status`, `summary_markdown` and `summary_json` only when `is_published` is true. Otherwise it reports that no summary is available yet.
+  - The v1 data model already supports this, so nothing needs to change.
+
+## 9. Key technical decisions
+
+| Decision | Why | Where decided |
+|---|---|---|
+| Send PDFs to Claude natively; split only large ones | Best accuracy on tables, charts and scans | design §4 (approach A) |
+| Poll the folder, never rely on filesystem change events | Change events are unreliable on network shares and in containers | design §3 |
+| Postgres row locks for claiming work | Safe to run several workers later | design §6.1 |
+| Structured JSON output; code renders the Markdown | Predictable format that can be checked | design §6.2 |
+| Hold back summaries that fail checks | No unchecked wrong figure reaches investors | design §6.5 |
+| Human review in Langfuse annotation queues; decisions synced to Postgres | Reviewers see the full trace; publishing never depends on Langfuse being up | user, 2026-12-21 / design §6.5 |
+| Eval pass/fail decided in code, shown in Langfuse | One version-controlled rule; visible where people compare runs | user, 2026-12-21 / design §6.4 |
+| Ollama with free models for local development; Claude in production | No API cost while developing; the eval gate stays on Claude | user, 2026-12-21 |
+| Own tracing tables in Postgres **plus** self-hosted Langfuse for viewing | Postgres is the record that can't be lost; Langfuse is the screen people look at; self-hosting keeps data on our machine | user, 2026-12-21 / this doc §5 |
