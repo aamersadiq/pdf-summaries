@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     # Secrets
     anthropic_api_key: SecretStr = SecretStr("")
-    database_url: str = "postgresql://pdfsum:password@localhost:5432/pdfsum"
+    database_url: SecretStr = SecretStr("postgresql://pdfsum:password@localhost:5432/pdfsum")
 
     # Folders
     input_dir: Path = Path("./input")
