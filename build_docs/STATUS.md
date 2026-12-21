@@ -16,7 +16,7 @@ Last updated: 2026-12-21
 
 | Phase | State | Gate |
 |---|---|---|
-| 0. Foundations | In progress: Task 0.1 done | Gate 0: local stack up |
+| 0. Foundations | In progress: Tasks 0.1–0.2 done | Gate 0: local stack up |
 | 1. File pipeline | Not started | Gate 1: rows and file moves correct |
 | 2. Summarisation | Not started | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
@@ -31,3 +31,4 @@ Last updated: 2026-12-21
 - 2026-12-21: **Spec approved by the user.** Plan started.
 - 2026-12-21: Plan written; awaiting the user's review and choice of how to run it.
 - 2026-12-21: User chose subagent-driven; build started on `feature/v1-pipeline`. Task 0.1 (skeleton, settings, test tooling) done and reviewed.
+- 2026-12-21: Task 0.2 (local Postgres in Docker, Alembic, DB test fixtures) done and reviewed; 13 tests pass.
