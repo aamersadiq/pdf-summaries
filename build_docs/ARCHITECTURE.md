@@ -11,7 +11,59 @@ ASX announcement PDFs are dropped into a folder. A worker picks each one up, sum
 
 Diagrams are editable in draw.io: open the `.drawio.svg` file directly.
 
-![Architecture](diagrams/architecture.drawio.svg)
+The architecture is drawn with the **C4 model**: the same system at three zoom levels, each a separate diagram. Level 1 shows the system as one box, with the people and systems around it. Level 2 opens that box into the separately running parts, which C4 calls *containers* (a running program or a data store, not necessarily a Docker container). Level 3 opens one container, the app, into its main code parts, called *components*.
+
+Colours are the same at every level:
+- **dark blue:** a person;
+- **mid blue:** our system;
+- **lighter blue:** a container;
+- **light blue:** a component;
+- **grey:** a system outside ours.
+
+Dashed means later or local-only. Each box says its name, its type in [brackets], and what it does. Each arrow says what flows, with the technology in [brackets].
+
+### 1.1 Level 1: system context
+
+![C4 level 1: system context](diagrams/c4-1-context.drawio.svg)
+
+**How to read the diagram.**
+- **PDF Summaries** is the whole system, as one box.
+- An **upstream process** (not part of this project) drops announcement PDFs into a shared folder.
+- The system sends each PDF to the **Claude API** and gets the summary back as JSON. The Claude API is also used to grade a sample of summaries.
+- **Two kinds of people** use the system:
+  - the **operator / developer** starts and monitors it (Docker Compose and the `pdfsum` command line) and runs the quality tests;
+  - a **reviewer** checks summaries that were held back, in Langfuse's web pages.
+- A **website** will later read published summaries through a read-only API (dashed: not in v1).
+
+### 1.2 Level 2: containers
+
+![C4 level 2: containers](diagrams/c4-2-containers.drawio.svg)
+
+**How to read the diagram.** The dashed boundary is our system. Everything inside it runs in one Docker Compose project. (This is the self-contained stack in [specs/2026-12-22-self-contained-stack-design.md](specs/2026-12-22-self-contained-stack-design.md), which is awaiting approval. Until Task 0.3 is redone, Langfuse runs in its own compose stack; see §7.)
+- **Worker:** the program that does the work. Every 30 seconds it looks in `input/`, then summarises, checks and files each new PDF.
+- **PDF folders:** where PDFs arrive (`input/`) and where they end up (`processed/` or `failed/`).
+- **Database (PostgreSQL):** the official record: each document, its summary and status, every model call, and every check result.
+- **Langfuse:** where people look. It shows every step the worker took (traces), the check and judge results (scores), the review queue and test-set runs. The worker sends it data; the reviewer uses its web pages. It runs as several services of its own, shown as one box.
+- **LLM:** the worker calls the **Claude API** in production. In local development it calls **Ollama** instead, a free local model runner (dashed: local only).
+- **pdfsum CLI:** the same program as the worker, run as a command. The operator uses it for status, a review backup and test-set runs.
+- **Later (dashed):** a **read-only API** will serve published summaries from the database to the **website**.
+
+### 1.3 Level 3: components of the pdfsum app
+
+![C4 level 3: components](diagrams/c4-3-components.drawio.svg)
+
+**How to read the diagram.** The dashed boundary is the pdfsum app (the worker and the CLI share one codebase). Each light-blue box is a Python package under `src/pdfsum/`, named in [brackets].
+- **Worker loop:** the centre. On each scan it asks **Scanner and register** to find new, fully copied PDFs and record them. It then takes one waiting document at a time and runs the steps.
+- **Summariser:** builds the prompt from a versioned prompt file and sends the PDF through **LLM clients**. It splits large PDFs, then combines the parts. It returns structured JSON, from which it renders Markdown.
+- **LLM clients:** the only code that talks to a model: Claude in production, Ollama locally, and a fake one in unit tests. They also count tokens and cost.
+- **The three kinds of checker:**
+  - **programmatic checks** (plain code: format, numbers, tone);
+  - the **LLM judge** (a second model grades a 5% sample);
+  - **human review** (holds failed summaries, queues them in Langfuse, and syncs the reviewer's decisions back).
+- **Offline test set:** run from the CLI. It reuses the summariser, the checks and the judge on a fixed set of announcements, and passes or fails a prompt or model change.
+- **Repositories** (all the SQL) and the **Tracer** (everything sent to Langfuse) are used by every component. Those lines are left out so the picture stays readable.
+
+### 1.4 Process flow
 
 How one PDF moves through the system, with every decision point. It also marks what each step sends to Langfuse, and where the programmatic checks, the LLM judge and the human judge come in (details in the design, §6.1, and [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md)):
 

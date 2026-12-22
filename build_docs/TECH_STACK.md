@@ -84,7 +84,7 @@ Last updated: 2026-12-22
 | Tech | Use | Status |
 |---|---|---|
 | Git | Version control | Decided |
-| draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/` | Decided |
+| draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/`. Architecture uses the C4 model (levels 1–3: context, containers, components) | Decided |
 
 ## Local setup (summary)
 
