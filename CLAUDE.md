@@ -15,6 +15,15 @@
 - **Update `Last updated` in every living doc you touch.**
 - Assume the session can end at any moment. If STATE.md isn't current, the next session starts blind. This rule takes priority over finishing the current step quickly.
 
+## ⚠️ Engineering standards (enterprise grade, no shortcuts)
+
+- **Build an enterprise-grade solution.** Follow the established best practices of the language and tools in use (for Python: typed code, a src layout, pinned dependencies, structured logging, tests, linting and type checks). No quick fixes or workarounds presented as solutions.
+- **Self-contained.** The solution never depends on another project's containers, images, volumes, ports, services or files on this machine. If something it needs is missing, it brings its own.
+- **Everything runs in Docker Compose.** Anyone with Docker can bring up the whole app, with every dependency it needs (database, local LLM, Langfuse, the worker), with **one command**, and remove all of it, including its data, with **one command**. Both commands are documented in the README.
+- **No manual setup steps** beyond copying `.env.example` to `.env` (or one documented init command). Models, accounts, keys and schema are provisioned automatically.
+- **Avoid host-port clashes:** services talk over the compose network. Publish only the ports a person needs, and make each published port configurable.
+- If a requirement can only be met with a workaround, stop and raise it with the user instead of shipping the workaround.
+
 A back-end pipeline that summarises ASX company announcement PDFs with Claude.
 
 PDFs dropped into `input/` are summarised and recorded in a PostgreSQL table (path, status, summary). Each PDF is then moved to `processed/` on success or to `failed/` on failure. A website will later read the summaries through a read-only API; that API is **not** part of v1. There is no UI.
