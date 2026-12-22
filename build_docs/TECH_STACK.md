@@ -13,7 +13,7 @@ Last updated: 2026-12-22
 | Python 3.12+ | All application code. Chosen over Node/TypeScript for its stronger PDF tooling (pypdf, pypdfium2) and evaluation ecosystem. | **Decided** (user, 2026-12-21) |
 | uv | Dependency management, virtualenv, lock file | Proposed |
 | Docker + Docker Compose | Runs the whole local stack as one project (`compose.yaml`, which includes `compose.langfuse.yaml`) | **Decided**, built in Task 0.3 |
-| `pdfsum-app` image (`Dockerfile`: Python 3.12 slim, uv 0.11.31, built from `uv.lock`, non-root) | Runs migrations, `init-env` and later the worker; its `dev` stage runs the `test` service | **Decided**, built in Task 0.3 |
+| `pdfsum-app` image (`Dockerfile`: `python:3.12.16-slim` pinned by digest `sha256:d3483490…0c14`, uv 0.11.31, built from `uv.lock`, non-root) | Runs `init-env`, and later migrations and the worker; its `dev` stage runs the `test` service | **Decided**, built in Task 0.3 |
 | `postgres:16.16` | The app database | **Decided** |
 | `ollama/ollama:0.40.25` | Local LLM server (see below) | **Decided** |
 | Langfuse v4.101.0 images (`langfuse`, `langfuse-worker`), `clickhouse-server:26.3.62.3`, `postgres:17.12`, `redis:7.4.12`, `chainguard/minio` (by digest) | Langfuse's services, from its official compose file. Every image is pinned, so a clone next year starts the same stack. | **Decided** |
@@ -159,13 +159,13 @@ Everything runs in one Docker Compose project. You need Docker and nothing else 
 
 ```powershell
 docker compose run --rm init          # once: writes .env with random secrets
-docker compose up -d --wait           # start everything; the first run downloads about 7 GB
+docker compose up -d --wait           # start everything; the first run downloads about 1 GB (the model comes with Task 1.7)
 docker compose down                   # stop, keep data
 docker compose down -v --remove-orphans   # remove everything, including data
 docker compose run --rm test          # ruff, mypy and pytest, with only Docker
 ```
 
 - **Langfuse** opens at `http://localhost:3000` (or `LANGFUSE_WEB_PORT`). Its organisation, `pdf-summaries` project, API keys and admin login are created on first start; `init` prints the admin login once. Then run `pdfsum langfuse setup` (Task 4.2 adds it as a compose service) to create the review queue. Give each reviewer a Langfuse login.
-- **Ollama** runs in the compose project (`ollama/ollama:0.40.25`, CPU only), and `ollama-init` pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (default `bonsai-2:9b`). For a Claude-only setup, set `COMPOSE_PROFILES=` and `LLM_PROVIDER=anthropic` in `.env`.
+- **Ollama** runs in the compose project (`ollama/ollama:0.40.25`, CPU only), and from Task 1.7 `ollama-init` pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (default `bonsai-2:9b`), only when missing. Until then, pull a model by hand with `docker compose exec ollama ollama pull bonsai-2:9b`. For a Claude-only setup, set `COMPOSE_PROFILES=` and `LLM_PROVIDER=anthropic` in `.env`.
 - **Inside compose** the services reach each other by name: `postgres`, `ollama:11434` and `langfuse-web:3000`.
 - Run `pdfsum` commands with `docker compose run --rm <service> pdfsum ...` once the worker service exists (Task 1.7). Daily development uses `uv` on the host (see "Development environment").

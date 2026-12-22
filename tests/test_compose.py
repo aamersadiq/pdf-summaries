@@ -1,7 +1,10 @@
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parent.parent
@@ -66,3 +69,19 @@ def test_only_test_service_mounts_docker_socket() -> None:
         name for name, svc in everything.items() if name != "test" and _mounts_docker_socket(svc)
     ]
     assert others == []
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker CLI")
+@pytest.mark.parametrize("profiles", [[], ["--profile", "*"]], ids=["default", "all-profiles"])
+def test_compose_parses_without_an_env_file(tmp_path: Path, profiles: list[str]) -> None:
+    empty = tmp_path / "empty.env"
+    empty.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["docker", "compose", "--env-file", str(empty), *profiles, "config", "-q"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

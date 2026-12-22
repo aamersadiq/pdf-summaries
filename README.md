@@ -20,7 +20,7 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
    docker compose up -d --wait
    ```
 
-   The first start downloads about 1 GB of Langfuse images and about 6 GB of model, so it takes a while. Later starts are quick.
+   The first start downloads about 1 GB of images, so it takes a few minutes. Later starts are quick. The local model is pulled automatically once the worker arrives (Task 1.7); until then, pull it by hand with `docker compose exec ollama ollama pull bonsai-2:9b`.
 
 3. Open Langfuse at http://localhost:3000 and sign in with the admin login. The `pdf-summaries` project and its API keys are already there.
 
@@ -46,7 +46,7 @@ All settings are in `.env` (see `.env.example`; the keys below the "Docker Compo
 
 - **Port 3000 busy?** Set `LANGFUSE_WEB_PORT` in `.env`. It is the only port the stack publishes.
 - **Use Claude instead of Ollama:** set `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=...` and `COMPOSE_PROFILES=` (empty) in `.env`.
-- **A bigger local model:** set `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (for example `qwen3.8:27b`). The next `up` pulls it. Ollama runs on the CPU in Docker, so big models are slow.
+- **A bigger local model:** set `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (for example `qwen3.8:27b`). The worker's next `up` pulls it (Task 1.7). Ollama runs on the CPU in Docker, so big models are slow.
 
 ## Develop on your machine
 

@@ -71,7 +71,7 @@
 pyproject.toml                  uv project, deps, ruff/mypy/pytest config
 compose.yaml                    the whole local stack (project `pdfsum`); includes compose.langfuse.yaml
 compose.langfuse.yaml           Langfuse's official compose (pinned tag), included unchanged apart from marked edits
-Dockerfile, .dockerignore       the app image (worker, migrate, init, langfuse-setup)
+Dockerfile, .dockerignore       the app image (init, test; later worker, migrate, langfuse-setup)
 src/pdfsum/init_env.py          `pdfsum init-env`: writes .env with random secrets
 alembic.ini, migrations/        Alembic env + versions
 config/prices.yaml              $ per million tokens per model
@@ -183,18 +183,17 @@ Design: [specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-se
 - Produces:
   - `compose.yaml`, with top-level `name: pdfsum` and `include: [compose.langfuse.yaml]`. Services:
     - `postgres` (`postgres:16`, volume `pgdata`, healthcheck, no host port);
-    - `migrate` (app image, `alembic upgrade head`, `restart: "no"`, after `postgres` is healthy);
     - `ollama` (`ollama/ollama:<pinned stable tag>`, volume `ollama-models`, healthcheck, profile `ollama`, no host port);
-    - `ollama-init` (same image, pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL`, profile `ollama`, after `ollama` is healthy);
-    - `init` (app image, profile `init`, runs `pdfsum init-env`, bind-mounts the repo root so it can write `.env`);
-    - `test` (app image `dev` stage, profile `test`, runs `ruff check . && ruff format --check . && mypy && pytest -m "not live"`; mounts `/var/run/docker.sock`; sets `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal` with `extra_hosts: ["host.docker.internal:host-gateway"]`; no `env_file`). See design §4.1 for why the socket mount is limited to this opt-in service.
-  - `compose.langfuse.yaml`: Langfuse's official compose at tag v4.101.0. Every edit is marked `# pdfsum:` (secrets from `.env`; only `langfuse-web` is published, on `${LANGFUSE_WEB_PORT:-3000}`; headless init via `LANGFUSE_INIT_*`).
+    - `init` (app image, profile `init`, `user: root`, runs `pdfsum init-env`, bind-mounts the repo root so it can write `.env`; `init-env` writes the file atomically with mode 0600 and gives it to the owner of the mounted folder, so it works on Linux and on Docker Desktop);
+    - `migrate` and `ollama-init` are **not** here. They move to Task 1.7 (user decision A, 2026-12-22): `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker, so `migrate` and `ollama-init` arrive with it in Task 1.7.
+    - `test` (app image `dev` stage, profile `test`, `user: root` (the socket's group id differs between hosts), runs `ruff check . && ruff format --check . && mypy && pytest -m "not live"`; mounts `/var/run/docker.sock`; sets `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal` with `extra_hosts: ["host.docker.internal:host-gateway"]`; no `env_file`). See design §4.1 for why the socket mount is limited to this opt-in service.
+  - `compose.langfuse.yaml`: Langfuse's official compose at tag v4.101.0. Every edit is marked `# pdfsum:` (secrets from `.env` by interpolation, not `env_file`; only `langfuse-web` is published, on `127.0.0.1:${LANGFUSE_WEB_PORT:-3000}`; the AI Gateway service is removed; Langfuse's `postgres` is renamed `langfuse-postgres`; headless init via `LANGFUSE_INIT_*`).
   - `pdfsum init-env [--path .env]`:
     - copies `.env.example` and fills every empty secret key with a random value (`secrets.token_urlsafe`; the Langfuse keys get `pk-lf-`/`sk-lf-` prefixes; the encryption key is 64 hex characters);
     - never overwrites a value that is already set;
     - prints the Langfuse URL and admin login once, and never prints other secrets.
   - Settings defaults for in-compose hosts: `DATABASE_URL` host `postgres`, `OLLAMA_BASE_URL=http://ollama:11434`, `LANGFUSE_HOST=http://langfuse-web:3000`. `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` default to `bonsai-2:9b`. New keys: `LANGFUSE_WEB_PORT`, `COMPOSE_PROFILES=ollama`, `LANGFUSE_INIT_*`, `POSTGRES_PASSWORD`, and the Langfuse internal secrets. Each is documented in `.env.example` with an empty value or a placeholder.
-- The compose files must parse with no `.env` present (`docker compose config` succeeds). Secrets reach services through `env_file: {path: .env, required: false}`; a service whose secret is missing exits with a clear message.
+- The compose files must parse with no `.env` present (`docker compose config` succeeds). Secrets reach services by interpolation (`${VAR:-}`), so an app service gets only what it needs and not Langfuse's internal secrets. A service whose secret is missing stops with a clear message where the image allows it.
 
 - [ ] **Step 1: Write failing tests:**
   - `test_init_env_fills_missing_secrets` (all secret keys non-empty, unique, Langfuse keys prefixed);
@@ -205,16 +204,16 @@ Design: [specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-se
 - [ ] **Step 2–4:** FAIL → implement `init_env.py`, the Dockerfile and both compose files → PASS.
 - [ ] **Step 5: Bring-up check, from a clean state:**
   1. `docker compose down -v --remove-orphans`, then remove the old Phase 0 containers and volumes from the first Task 0.3 (project `langfuse` and the old `pdf-summaries` project: ours only).
-  2. Run `docker compose run --rm init`, then `docker compose up -d --wait`. Expected: exit 0; `docker compose ps` shows `postgres`, `ollama` and the Langfuse services healthy, and `migrate` and `ollama-init` exited 0.
+  2. Run `docker compose run --rm init`, then `docker compose up -d --wait`. Expected: exit 0; `docker compose ps` shows `postgres`, `ollama` and the Langfuse services healthy, with no one-shot services yet. Then run again with `COMPOSE_PROFILES=` (empty): exit 0.
   3. `curl -u $PK:$SK http://localhost:${LANGFUSE_WEB_PORT}/api/public/projects` returns the "pdf-summaries" project.
-  4. `docker compose down`, then `up -d --wait` again: the models are not re-downloaded, and Langfuse still has the project.
+  4. `docker compose down`, then `up -d --wait` again: Langfuse still has the project.
   5. `docker compose run --rm test`: exit 0, with ruff, mypy and pytest output showing the Testcontainers database tests ran (not skipped).
 - [ ] **Step 6:** Write the README with the three commands (start, stop and keep data, remove everything), the one-time `init`, and `docker compose run --rm test` (all quality checks with only Docker). Update ARCHITECTURE.md (§2, §3, §6, §7, §9 and the architecture diagram), TECH_STACK.md (Ollama image, models, Local setup) and TRACING_AND_EVALUATIONS.md (§4.1 set-up, §6 config) in the same commit. Commit `self-contained compose stack with generated secrets`.
 
 ### 🚦 Gate 0: Foundations approved
 
 Show the user, from a clean state:
-- `docker compose down -v`, then `docker compose run --rm init`, then `docker compose up -d --wait`: every service healthy and the models pulled;
+- `docker compose down -v`, then `docker compose run --rm init`, then `docker compose up -d --wait`: every service healthy (the model pull comes with Task 1.7);
 - Langfuse open at `http://localhost:${LANGFUSE_WEB_PORT}`, logged in with the generated admin, with the "pdf-summaries" project already there;
 - `docker compose down` then `up`: data kept;
 - `uv run pytest -m "not live"` passing, and ruff and mypy clean;
@@ -366,7 +365,14 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
 
 **Files:**
 - Create: `src/pdfsum/pipeline/worker.py`, `src/pdfsum/pipeline/reconcile.py`, `tests/pipeline/test_worker.py`, `tests/pipeline/test_reconcile.py`
-- Modify: `src/pdfsum/cli.py` (`run`, `process` commands), `compose.yaml` (add `worker`: app image, `command: run`, bind mounts `./input`, `./processed` and `./failed` to `/data/...`, `INPUT_DIR` and the other folder settings pointing there, `depends_on` `postgres` healthy, `migrate` completed, `ollama-init` completed (`required: false`, so it is optional when the `ollama` profile is off) and `langfuse-web` healthy, `restart: unless-stopped`)
+- Modify: `src/pdfsum/cli.py` (`run`, `process` commands), `compose.yaml` (add `migrate`, `ollama-init` and `worker`, with the definitions given under "Compose services added here" below; `worker`: app image, `command: run`, bind mounts `./input`, `./processed` and `./failed` to `/data/...`, `INPUT_DIR` and the other folder settings pointing there, `depends_on` `postgres` healthy, `migrate` completed, `ollama-init` completed (`required: false`, so it is optional when the `ollama` profile is off) and `langfuse-web` healthy, `restart: unless-stopped`)
+
+**Compose services added here.** They moved from Task 0.3 (user decision A, 2026-12-22): `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker, so `migrate` and `ollama-init` arrive with it in Task 1.7. When the worker depends on a one-shot with `required: false`, Compose ignores that dependency if the service is off (checked on Compose v5.1.4: with the profile off, `up -d --wait` exits 0 without it; with the profile on, it waits for the job and exits 0).
+- `migrate`: the `pdfsum-app` image (`<<: *app-image`), `entrypoint: ["alembic"]`, `command: ["upgrade", "head"]`, `restart: "no"`, `environment: DATABASE_URL: postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum`, `depends_on: postgres: {condition: service_healthy}`.
+- `ollama-init`: image `ollama/ollama:0.40.25`, `profiles: [ollama]`, `restart: "no"`, `environment: OLLAMA_HOST: http://ollama:11434, OLLAMA_SUMMARY_MODEL: ${OLLAMA_SUMMARY_MODEL:-bonsai-2:9b}, OLLAMA_JUDGE_MODEL: ${OLLAMA_JUDGE_MODEL:-bonsai-2:9b}`, `depends_on: ollama: {condition: service_healthy}`, and this entrypoint, which asks the registry only for a model that is missing:
+  `sh -c 'set -e; for model in "$$OLLAMA_SUMMARY_MODEL" "$$OLLAMA_JUDGE_MODEL"; do ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model"; done'`
+- `worker` `depends_on`: `postgres` (`service_healthy`), `migrate` (`service_completed_successfully`), `ollama-init` (`service_completed_successfully`, `required: false`) and `langfuse-web` (`service_healthy`).
+- Add to the Step-1 tests of this task a compose bring-up check: `docker compose up -d --wait` exits 0 with the default profiles and with `COMPOSE_PROFILES=` empty; after `down` and `up`, the model is not downloaded again.
 
 **Interfaces:**
 - Consumes: Tasks 1.2–1.6.

@@ -385,4 +385,4 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 
 - That Langfuse (our self-hosted version) accepts **PDF media attachments** on traces (§2.2).
 - The exact Langfuse API calls for **adding items to an annotation queue** and **listing scores since a time** (§4.2). The docs say queues are manageable through the API.
-- How well the **local judge** (`qwen3.8:27b`) agrees with the Claude judge. This is for information only; it never gates.
+- How well the **local judge** (the local model, `bonsai-2:9b` by default) agrees with the Claude judge. This is for information only; it never gates.

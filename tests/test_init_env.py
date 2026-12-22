@@ -1,5 +1,7 @@
+import os
 import re
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -75,3 +77,23 @@ def test_init_env_never_prints_secrets(env_path: Path) -> None:
     # A second run generates nothing, so the admin password is not shown again.
     again = runner.invoke(app, ["init-env", "--path", str(env_path)])
     assert admin not in again.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes do not apply on Windows")
+def test_init_env_file_is_private_and_leaves_no_temp_file(env_path: Path) -> None:
+    runner.invoke(app, ["init-env", "--path", str(env_path)])
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert sorted(p.name for p in env_path.parent.iterdir()) == [".env", ".env.example"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="root and chown do not apply on Windows")
+def test_init_env_gives_the_file_to_the_folders_owner_when_root(
+    env_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chowned: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "chown", lambda p, u, g: chowned.append((str(p), u, g)), raising=False)
+    runner.invoke(app, ["init-env", "--path", str(env_path)])
+    owner = env_path.parent.stat()
+    assert chowned
+    assert chowned[0][1:] == (owner.st_uid, owner.st_gid)

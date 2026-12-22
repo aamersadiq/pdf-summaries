@@ -1,6 +1,9 @@
 """`pdfsum init-env`: write `.env` from `.env.example` with random secrets."""
 
+import os
 import secrets
+import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +31,10 @@ SECRET_KEYS: dict[str, Callable[[], str]] = {
 
 @dataclass
 class InitResult:
-    """What a run did. `values` holds only what the caller may show."""
+    """What a run did. `generated` names the secrets made now; `values` holds every value.
+
+    `values` contains secrets, so a caller must pick what it shows.
+    """
 
     generated: list[str] = field(default_factory=list)
     values: dict[str, str] = field(default_factory=dict)
@@ -58,7 +64,27 @@ def init_env(path: Path, example: Path) -> InitResult:
             line = f"{key}={value}"
         out.append(line)
 
-    # LF line endings, so the file reads the same inside the container and on the host.
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write("\n".join(out) + "\n")
+    _write_private(path, "\n".join(out) + "\n")
     return result
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write `path` atomically with mode 0600, so no reader sees a half-written file."""
+    # LF line endings, so the file reads the same inside the container and on the host.
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".env.", suffix=".tmp")  # mode 0600
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        _give_to_folder_owner(temp, path.parent)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def _give_to_folder_owner(file: Path, folder: Path) -> None:
+    """When run as root in a container, hand the file to whoever owns the mounted folder."""
+    if sys.platform != "win32" and os.geteuid() == 0:
+        owner = folder.stat()
+        os.chown(file, owner.st_uid, owner.st_gid)

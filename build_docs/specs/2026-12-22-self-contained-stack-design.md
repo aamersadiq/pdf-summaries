@@ -50,16 +50,16 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 | Service | Image | Role | Runs |
 |---|---|---|---|
 | `postgres` | `postgres:16` | The app's database | Always; healthcheck `pg_isready` |
-| `migrate` | the app image | `alembic upgrade head` | Once per `up`, after `postgres` is healthy |
+| `migrate` | the app image | `alembic upgrade head` | Once per `up`, after `postgres` is healthy. **Added in Task 1.7 with the worker** (see below) |
 | `ollama` | `ollama/ollama:<pinned>` | Local LLM server, models kept in a named volume | When `LLM_PROVIDER=ollama` (compose profile `ollama`) |
-| `ollama-init` | `ollama/ollama:<pinned>` | Pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` | Once per `up`; a no-op when already pulled |
-| Langfuse (6 services) | official, pinned v4.101.0 | Traces, review queue, evaluations | Always; included from `compose.langfuse.yaml` |
+| `ollama-init` | `ollama/ollama:<pinned>` | Pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` when missing (`ollama show "$m" || ollama pull "$m"`) | Once per `up`; no registry call when already pulled. **Added in Task 1.7 with the worker** |
+| Langfuse (6 services) | official, pinned v4.101.0 | Traces, review queue, evaluations | Always; included from `compose.langfuse.yaml` (AI Gateway removed; its Postgres is `langfuse-postgres`) |
 | `langfuse-setup` | the app image | `pdfsum langfuse setup` (review queue + score config) | Once per `up`; safe to repeat. Added in Phase 4 with the command |
 | `worker` | the app image | `pdfsum run` | Always; added in Phase 1 with the worker |
 | `init` | the app image | Writes `.env` with random secrets | Only on `docker compose run --rm init` (profile `init`) |
 | `test` | the app image, `dev` stage | Lint, format check, type check and tests: `ruff check`, `ruff format --check`, `mypy`, `pytest -m "not live"` | Only on `docker compose run --rm test` (profile `test`). Added 2026-12-22 (user) |
 
-- **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `migrate` and `init` need it. It has two final stages:
+- **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `init` and `test` need it (`migrate` later). It has two final stages:
   - `runtime`: production libraries only (`--no-dev`). The worker, `migrate`, `init` and `langfuse-setup` use it.
   - `dev`: adds the development tools and the `tests/` folder. Only `test` uses it.
 - **The `test` service (added 2026-12-22, user):** anyone with only Docker can run every quality check with one command, `docker compose run --rm test`. The same command will run in CI. Day-to-day development still uses uv on the developer's machine (TECH_STACK.md, "Development environment").
@@ -67,7 +67,8 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
   - **Why this is acceptable:** mounting the socket gives a container control of Docker. Only the opt-in `test` profile does it, never the worker or any long-running service.
   - **No secrets:** `test` needs no `.env`. Unit tests use the fake LLM client, and live tests stay off.
 - **Start order** comes from `depends_on` conditions:
-  - the worker waits for `postgres` healthy, `migrate` completed, `ollama-init` completed (when the profile is on) and `langfuse-web` healthy;
+  - the worker waits for `postgres` healthy, `migrate` completed, `ollama-init` completed (`required: false`, so it is skipped when the `ollama` profile is off) and `langfuse-web` healthy;
+  - **why `migrate` and `ollama-init` wait for Task 1.7 (user decision A, 2026-12-22):** `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker, so `migrate` and `ollama-init` arrive with it in Task 1.7. Until then Phase 0 has no one-shot services, and the model is pulled by the worker's stack in Task 1.7;
   - `up --wait` returns only when every service is healthy or has finished.
 - **The PDF folders** are bind mounts: `./input`, `./processed` and `./failed` map to `/data/...` in the worker. No compose command deletes them, because they hold the user's files.
 - **Named volumes:** `pgdata`, `ollama-models` and Langfuse's own volumes. `down` keeps them; `down -v` deletes them.
@@ -116,7 +117,7 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 
 - **Task 0.3** is redone as "Self-contained compose stack":
   - the app image (`Dockerfile`, `.dockerignore`);
-  - `compose.yaml` (`postgres`, `migrate`, `ollama`, `ollama-init`, `init`) including `compose.langfuse.yaml`, with headless Langfuse init;
+  - `compose.yaml` (`postgres`, `ollama`, `init`, `test`; `migrate` and `ollama-init` follow in Task 1.7) including `compose.langfuse.yaml`, with headless Langfuse init;
   - the `init` secrets command;
   - settings defaults for in-compose hosts;
   - the README's three commands, plus `docker compose run --rm test`;
@@ -127,7 +128,7 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 - **Gate 0** shows these on a clean machine state:
   1. `docker compose down -v`;
   2. `docker compose run --rm init`;
-  3. `docker compose up -d --wait`: every service healthy, the models pulled, Langfuse reachable with the project and keys already there;
+  3. `docker compose up -d --wait`: every service healthy (the model pull comes with Task 1.7), Langfuse reachable with the project and keys already there;
   4. `docker compose down`, then `up` again: data kept;
   5. `uv run pytest -m "not live"` passing;
   6. `docker compose run --rm test` passing.
@@ -139,3 +140,13 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 3. Ollama runs under a compose profile, on by default through `COMPOSE_PROFILES=ollama` in `.env`. A Claude-only setup turns it off without editing compose.
 4. Langfuse's official compose file is included unchanged except for pinned secrets and ports. It is not merged into ours, so upgrading Langfuse means swapping one file.
 5. The `test` service mounts the Docker socket so the existing Testcontainers tests run unchanged (§4.1). The alternative, pointing tests at the compose `postgres`, would make tests behave differently in Docker and on a developer's machine.
+
+## 8. Deviations and decisions made while building (2026-12-22)
+
+- **Secrets by interpolation, not `env_file`.** Compose reads `.env` and fills `${VAR:-}` values into each service. An app service therefore gets only the values it needs, and not Langfuse's internal secrets. The files still parse with no `.env`; a test runs `docker compose config` with an empty env file.
+- **AI Gateway removed** from Langfuse's compose: the app does not use it, and it published a port. Langfuse's six other services are kept.
+- **Langfuse's `postgres` renamed `langfuse-postgres`**, because it clashed with the app's `postgres` when the files are included together. Its password is `LANGFUSE_POSTGRES_PASSWORD`, separate from the app's `POSTGRES_PASSWORD`.
+- **`init` writes `.env` as root and hands it to the folder's owner.** The image runs as a non-root user (uid 10001), which cannot write into a repo folder owned by the host user on Linux. `init` runs as root only for this one-off command; `init-env` writes the file atomically with mode 0600 and chowns it to the owner of the mounted folder. This needs no host variables, and works on Linux and on Docker Desktop.
+- **`test` stays root** (designer's call 5): the Docker socket's group id differs between hosts, and passing it with `group_add` would be a manual setting. Only this opt-in service runs as root.
+- **`langfuse-web` is published on `127.0.0.1` only**, on a configurable port.
+- **Pinned bases:** `python:3.12.16-slim` by digest, and every image tag is exact (see TECH_STACK.md).

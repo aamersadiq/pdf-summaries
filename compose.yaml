@@ -33,26 +33,10 @@ services:
       timeout: 3s
       retries: 10
 
-  migrate:
-    <<: *app-image
-    entrypoint: ["alembic"]
-    command: ["upgrade", "head"]
-    restart: "no"
-    environment:
-      DATABASE_URL: postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   ollama:
     image: ollama/ollama:0.40.25
     profiles: [ollama]
     restart: unless-stopped
-    # Interim, until the worker (Task 1.7) depends on `migrate`. `up --wait` reports a
-    # one-shot job that exits 0 as a failure unless some service waits for it to complete.
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
     volumes:
       - ollama-models:/root/.ollama
     healthcheck:
@@ -62,28 +46,14 @@ services:
       retries: 12
       start_period: 10s
 
-  ollama-init:
-    image: ollama/ollama:0.40.25
-    profiles: [ollama]
-    restart: "no"
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      OLLAMA_SUMMARY_MODEL: ${OLLAMA_SUMMARY_MODEL:-bonsai-2:9b}
-      OLLAMA_JUDGE_MODEL: ${OLLAMA_JUDGE_MODEL:-bonsai-2:9b}
-    # A model that is already pulled is not downloaded again.
-    entrypoint:
-      - sh
-      - -c
-      - 'set -e; for model in "$$OLLAMA_SUMMARY_MODEL" "$$OLLAMA_JUDGE_MODEL"; do echo "Pulling $$model"; ollama pull "$$model"; done'
-    depends_on:
-      ollama:
-        condition: service_healthy
-
   # `docker compose run --rm init`: writes .env with random secrets. Run it once.
   init:
     <<: *app-image
     profiles: [init]
     restart: "no"
+    # Root, so it can write `.env` into the repo folder whoever owns it (on Linux that is the
+    # host user). `init-env` then gives the file to the folder's owner and sets mode 0600.
+    user: root
     working_dir: /work
     volumes:
       - .:/work
@@ -100,7 +70,8 @@ services:
     pull_policy: build
     profiles: [test]
     restart: "no"
-    # The socket is root-only inside Docker Desktop's VM.
+    # Root: the socket's group id differs between hosts (Docker Desktop, Linux), and a group
+    # id would be a manual setting. Only this opt-in service runs as root.
     user: root
     working_dir: /app
     volumes:

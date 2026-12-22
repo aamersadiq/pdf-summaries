@@ -2,16 +2,12 @@
 # pdfsum: Source: https://raw.githubusercontent.com/langfuse/langfuse/v4.101.0/docker-compose.yml
 # pdfsum: Every change from the original is marked "# pdfsum:". To upgrade Langfuse, replace this
 # pdfsum: file with the new tag's file and redo the marked changes.
-# pdfsum: Secrets come from .env (made by `docker compose run --rm init`). Nothing here has a password
-# pdfsum: default. A service that starts without its secret stops with a clear message.
-# pdfsum: Only langfuse-web is published on the host. Everything else stays on the compose network.
-# Make sure to update the credential placeholders with your own secrets.
-# We mark them with # CHANGEME in the file below.
-# In addition, we recommend to restrict inbound traffic on the host to langfuse-web (port 3000), minio (port 9090)
-# and langfuse-ai-gateway (port 3031, or LANGFUSE_AI_GATEWAY_PORT) only.
-# LANGFUSE_IMAGE_TAG pins langfuse-web, langfuse-worker and langfuse-ai-gateway to the same release, which must be newer than 4.75.0 (older web images hide the gateway even with both keys set).
-# All other components are bound to localhost (127.0.0.1) to only accept connections from the local machine.
-# External connections from other machines will not be able to reach these services directly.
+# pdfsum: Secrets come from .env (made by `docker compose run --rm init`) by interpolation, and have
+# pdfsum: no defaults. Postgres, Redis, ClickHouse and MinIO stop with a message if theirs is missing;
+# pdfsum: Langfuse web and worker get them as given and do not check them.
+# pdfsum: Only langfuse-web is published, on 127.0.0.1. Everything else stays on the compose network.
+# pdfsum: The upstream header comments are dropped: they describe ports and a gateway this file no longer has.
+
 services:
   langfuse-worker:
     image: docker.langfuse.com/langfuse/langfuse-worker:4.101.0 # pdfsum: exact version; was ${LANGFUSE_IMAGE_TAG:-4}
@@ -144,7 +140,7 @@ services:
     restart: always
     depends_on: *langfuse-depends-on
     ports:
-      - ${LANGFUSE_WEB_PORT:-3000}:3000 # pdfsum: the port is configurable
+      - 127.0.0.1:${LANGFUSE_WEB_PORT:-3000}:3000 # pdfsum: local only; the port is configurable
     healthcheck: # pdfsum: lets `up --wait` know it is ready
       test: ["CMD-SHELL", "wget -qO /dev/null http://$$HOSTNAME:3000/api/public/health"] # the server listens on the container address, not on 127.0.0.1
       interval: 10s
@@ -176,23 +172,7 @@ services:
       # In-app agent settings.
       LANGFUSE_IN_APP_AGENT_MAX_ACTIVE_RUNS_PER_USER: ${LANGFUSE_IN_APP_AGENT_MAX_ACTIVE_RUNS_PER_USER:-}
       LANGFUSE_IN_APP_AGENT_MAX_ACTIVE_RUNS_PER_ORG: ${LANGFUSE_IN_APP_AGENT_MAX_ACTIVE_RUNS_PER_ORG:-}
-      # AI gateway: turns on once both keys are set; generate them as described in
-      # https://langfuse.com/self-hosting/configuration/ai-gateway
-      LANGFUSE_AI_GATEWAY_SERVICE_KEY: ${LANGFUSE_AI_GATEWAY_SERVICE_KEY:-} # same key as langfuse-ai-gateway
-      LANGFUSE_AI_GATEWAY_JWT_PRIVATE_KEY: ${LANGFUSE_AI_GATEWAY_JWT_PRIVATE_KEY:-}
-      # Key rotation; see "AI gateway control-plane key rotation" in .env.dev.example.
-      LANGFUSE_AI_GATEWAY_SERVICE_KEY_PREVIOUS: ${LANGFUSE_AI_GATEWAY_SERVICE_KEY_PREVIOUS:-}
-      LANGFUSE_AI_GATEWAY_JWT_KEY_ID: ${LANGFUSE_AI_GATEWAY_JWT_KEY_ID:-}
-      LANGFUSE_AI_GATEWAY_JWT_PREVIOUS_KEY_ID: ${LANGFUSE_AI_GATEWAY_JWT_PREVIOUS_KEY_ID:-}
-      LANGFUSE_AI_GATEWAY_JWT_PREVIOUS_PUBLIC_KEY: ${LANGFUSE_AI_GATEWAY_JWT_PREVIOUS_PUBLIC_KEY:-}
-      # Gateway address shown to users. The default only works on this machine; set it to the
-      # gateway's public address when users reach Langfuse from elsewhere.
-      LANGFUSE_AI_GATEWAY_PUBLIC_URL: ${LANGFUSE_AI_GATEWAY_PUBLIC_URL:-http://localhost:${LANGFUSE_AI_GATEWAY_PORT:-3031}}
-      # Optional: true/false overrides the key-based detection; ENABLED=false limits
-      # the gateway to the comma-separated organization IDs in the allowlist.
-      LANGFUSE_AI_GATEWAY_DEPLOYED: ${LANGFUSE_AI_GATEWAY_DEPLOYED:-}
-      LANGFUSE_AI_GATEWAY_ENABLED: ${LANGFUSE_AI_GATEWAY_ENABLED:-}
-      LANGFUSE_AI_GATEWAY_ORGANIZATION_ID_ALLOWLIST: ${LANGFUSE_AI_GATEWAY_ORGANIZATION_ID_ALLOWLIST:-}
+      # pdfsum: the AI Gateway settings are removed with the gateway service
 
   # pdfsum: langfuse-ai-gateway is removed: the app does not use it, and it published port 3031
 
