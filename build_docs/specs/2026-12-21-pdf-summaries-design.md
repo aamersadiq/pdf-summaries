@@ -70,7 +70,7 @@ This section covers how the pipeline **behaves**. How the system is built, and t
 
 ### 6.1 Processing flow
 
-One PDF from arrival to done, with every decision point. The steps below give the detail behind each box.
+One PDF from arrival to done, with every decision point. The diagram also marks what each step sends to Langfuse and where the three kinds of check happen: programmatic checks (code), the LLM judge and the human judge. The steps below give the detail behind each box.
 
 ![Process flow](../diagrams/process-flow.drawio.svg)
 

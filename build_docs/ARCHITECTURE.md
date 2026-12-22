@@ -13,7 +13,7 @@ Diagrams are editable in draw.io: open the `.drawio.svg` file directly.
 
 ![Architecture](diagrams/architecture.drawio.svg)
 
-How one PDF moves through the system, with every decision point (details in the design, §6.1):
+How one PDF moves through the system, with every decision point. It also marks what each step sends to Langfuse, and where the programmatic checks, the LLM judge and the human judge come in (details in the design, §6.1, and [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md)):
 
 ![Process flow](diagrams/process-flow.drawio.svg)
 

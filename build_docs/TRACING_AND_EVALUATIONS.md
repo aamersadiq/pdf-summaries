@@ -2,10 +2,29 @@
 
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 Status: proposal, part of the design awaiting approval. Decisions made with the user are marked *(user)*; everything else is Claude's proposal.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
+
+---
+
+## 0. The ideas in plain words
+
+New to LLM systems? These are the terms this document uses.
+
+- **Trace:** the full record of one piece of work, such as one attempt to summarise one PDF. You open it in Langfuse and see every step, in order, with timings.
+- **Span:** one timed step inside a trace (for example "register" or "checks"), with what went in and what came out.
+- **Generation:** a span for one call to the model. It records the prompt sent, the answer, the tokens used (tokens are the chunks of text the model reads and writes, and what you pay for), the cost, the time taken and any error.
+- **Score:** a result pinned to a trace, such as "numbers: fail" or "faithfulness: 4". Scores come from three kinds of checker:
+  - **Programmatic check:** plain code, such as "is every number in the summary also in the PDF?". Free, instant, runs on every summary.
+  - **LLM judge:** a second, stronger model reads the PDF and the summary and grades it. It costs money, so it runs on a 5% sample. It can spot things code can't, such as a claim the PDF never makes.
+  - **Human judge:** a person, working through a review queue in Langfuse. They see held summaries and decide: approve, reject or re-run.
+- **Evaluation (eval):** measuring summary quality. Here it has three layers: the programmatic checks, the LLM judge, and an offline test set that must pass before any prompt or model change.
+
+The process flow below marks where each kind of check happens and what each step sends to Langfuse:
+
+![Process flow with tracing and checks](diagrams/process-flow.drawio.svg)
 
 ---
 
