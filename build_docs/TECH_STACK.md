@@ -21,7 +21,8 @@ Last updated: 2026-12-22
 | **Anthropic Claude API** (`anthropic` SDK) | **Production.** The summary model is `claude-sonnet-5-5` and the judge model is `claude-opus-5-5`. PDFs are sent natively as `document` blocks (approach A). | Decided (approach A); models proposed |
 | **Ollama** (`ollama` Python client) | **Local development.** Free models running on the developer's machine, with no API cost. | **Decided** |
 | Local summary model: `qwen3.8:27b` (q4, about 18 GB) | Reads text and images, with a 256K context. Fits in this machine's 31 GB of RAM but runs slowly. | Proposed |
-| Lighter local option: `bonsai-2:9b` | Faster when you need quick turns while developing; lower quality. | Proposed |
+| Lighter local option: `bonsai-2:9b` | Faster when you need quick turns while developing; lower quality. **Proposed as the compose default** (CPU-only in Docker), see the 2026-12-22 stack design. | Proposed |
+| Ollama Docker image (`ollama/ollama`, pinned tag) | The project's own local LLM server inside compose, with models in a named volume. Replaces a host install. | Proposed (2026-12-22 stack design) |
 | Local judge model: same as the summary model | Saves pulling a second large model. | Proposed |
 
 **How the providers differ:**
@@ -86,6 +87,8 @@ Last updated: 2026-12-22
 | draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/` | Decided |
 
 ## Local setup (summary)
+
+> **Being replaced.** The steps below are how Phase 0 was first built. The approved-pending design ([specs/2026-12-22-self-contained-stack-design.md](specs/2026-12-22-self-contained-stack-design.md)) replaces them with `docker compose run --rm init` once, then `docker compose up -d --wait`, `docker compose down`, and `docker compose down -v --remove-orphans`.
 
 ```powershell
 winget install Ollama.Ollama

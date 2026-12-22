@@ -1,0 +1,131 @@
+# PDF Summaries — Self-contained local stack (design)
+
+Date: 2026-12-22
+Status: **Written; awaiting the user's approval**
+Builds on: [2026-12-21-pdf-summaries-design.md](2026-12-21-pdf-summaries-design.md). How the system is built now: [ARCHITECTURE.md](../ARCHITECTURE.md), updated when this is built.
+
+## 1. Intent
+
+Anyone with Docker can run the whole app, with everything it needs, from a fresh clone. It must not rely on anything else on the machine: no other project's containers, images, volumes or ports, and no tools installed by hand.
+
+Why now: at Gate 0, the local LLM was going to be borrowed from another project's Ollama container. The user rejected that as a hack and set the standard: enterprise grade, self-contained, all in Docker Compose (CLAUDE.md, "Engineering standards").
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+- **One command up, one command down.** These are the three documented commands:
+
+  | Purpose | Command | Data |
+  |---|---|---|
+  | Start everything | `docker compose up -d --wait` | Kept from last time |
+  | Stop everything | `docker compose down` | Kept |
+  | Remove everything | `docker compose down -v --remove-orphans` | Deleted: database, models, traces |
+
+  On a fresh clone, run `docker compose run --rm init` once first (see §4.3).
+- **No manual steps.** Models, the database schema, the Langfuse organisation, project, API keys, admin login, review queue and score config are all created automatically.
+- **No host-port clashes.** Services talk over the compose network. Only what a person needs is published, on a configurable port.
+- **Pinned versions** for every image, so a clone next year starts the same stack.
+
+**Non-goals**
+- Production hosting. Langfuse says its compose setup is for local use and single test machines. Production hosting (Helm or a cloud setup) is still decided with production hosting.
+- GPU acceleration in Docker on this machine (see §5).
+
+**Anti-goals**
+- Anything shared with another project, even if it is already running.
+- Secrets with known values committed to git.
+- A clean-up command that deletes the user's PDFs.
+
+## 3. Approaches considered
+
+1. **One compose project, everything in it (chosen).** The app's compose file `include`s Langfuse's official compose file, which is pinned and kept in the repo. One project name, one network, one `up` and one `down`.
+2. **Two compose stacks** (the app and Langfuse separately), as built in Task 0.3. Rejected: it needs two commands each way, two env files, and a shared host port to connect them.
+3. **Host-installed tools** (Ollama, or Langfuse sign-up done by hand). Rejected: not self-contained, needs manual steps, and clashes with other projects on the same ports.
+
+## 4. Design
+
+![Self-contained local stack](../diagrams/local-stack.drawio.svg)
+
+### 4.1 Services (compose project `pdfsum`)
+
+| Service | Image | Role | Runs |
+|---|---|---|---|
+| `postgres` | `postgres:16` | The app's database | Always; healthcheck `pg_isready` |
+| `migrate` | the app image | `alembic upgrade head` | Once per `up`, after `postgres` is healthy |
+| `ollama` | `ollama/ollama:<pinned>` | Local LLM server, models kept in a named volume | When `LLM_PROVIDER=ollama` (compose profile `ollama`) |
+| `ollama-init` | `ollama/ollama:<pinned>` | Pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` | Once per `up`; a no-op when already pulled |
+| Langfuse (6 services) | official, pinned v4.101.0 | Traces, review queue, evaluations | Always; included from `compose.langfuse.yaml` |
+| `langfuse-setup` | the app image | `pdfsum langfuse setup` (review queue + score config) | Once per `up`; safe to repeat. Added in Phase 4 with the command |
+| `worker` | the app image | `pdfsum run` | Always; added in Phase 1 with the worker |
+| `init` | the app image | Writes `.env` with random secrets | Only on `docker compose run --rm init` (profile `init`) |
+
+- **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `migrate` and `init` need it.
+- **Start order** comes from `depends_on` conditions:
+  - the worker waits for `postgres` healthy, `migrate` completed, `ollama-init` completed (when the profile is on) and `langfuse-web` healthy;
+  - `up --wait` returns only when every service is healthy or has finished.
+- **The PDF folders** are bind mounts: `./input`, `./processed` and `./failed` map to `/data/...` in the worker. No compose command deletes them, because they hold the user's files.
+- **Named volumes:** `pgdata`, `ollama-models` and Langfuse's own volumes. `down` keeps them; `down -v` deletes them.
+
+### 4.2 Langfuse without a sign-up
+
+Langfuse's headless initialisation creates these on first start, from `.env`:
+- the organisation;
+- the "pdf-summaries" project and its API key pair;
+- an admin user.
+
+The keys are the same values the worker uses (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`), so nothing is copied by hand. Reviewers get more Langfuse logins later through its UI.
+
+### 4.3 Secrets (designer's call: generated, never committed)
+
+- `docker compose run --rm init` copies `.env.example` to `.env` and fills every secret with a random value: the database password, Langfuse's salt, encryption key and NextAuth secret, the ClickHouse, MinIO and Redis passwords, the Langfuse project keys, and the admin password.
+- It never overwrites a value that is already set, so running it again is safe.
+- It prints the Langfuse URL and the admin login once.
+- `ANTHROPIC_API_KEY` stays empty for the user to fill in when they use Claude.
+- The compose file parses without a `.env`. Services read secrets from it through `env_file`, and each one fails fast with a clear message if a secret is missing.
+- `.env.example` documents every key with an empty or placeholder value. `.env.langfuse` and `.env.langfuse.example` are removed: there is one `.env`.
+
+The alternative was fixed local-only values in `.env.example`, which would mean a plain copy and `up`. It was rejected because it puts known passwords in git.
+
+### 4.4 Configuration changes
+
+- **Inside compose:** `DATABASE_URL` uses host `postgres`, `OLLAMA_BASE_URL=http://ollama:11434` and `LANGFUSE_HOST=http://langfuse-web:3000`. The `host.docker.internal` defaults are removed.
+- **New keys:** `LANGFUSE_WEB_PORT` (published UI port, default 3000), `COMPOSE_PROFILES` (default `ollama`), the `LANGFUSE_INIT_*` values, and the internal secrets listed in §4.3.
+- **Running `pdfsum` commands:** use `docker compose run --rm worker pdfsum ...`, so they run with the same image and network. Unit and integration tests still run on the host with `uv run pytest`, and use Testcontainers, so they never touch the running stack.
+- `scripts/check_local.py` is removed. Healthchecks and `up --wait` do its job.
+
+### 4.5 Models (designer's call)
+
+- Default local models: `bonsai-2:9b` for both summary and judge, because the CPU-only container (§5) would take minutes per document with `qwen3.8:27b`.
+- `qwen3.8:27b` stays an option: set it in `.env`, and the next `up` pulls it.
+- This changes the earlier default (qwen). It is a development-only setting, and the evaluation gate counts only on Claude.
+
+## 5. Constraints and risks
+
+- **CPU only.** Docker Desktop on Windows can't give the Intel Arc iGPU to containers. Ollama in compose therefore runs on the CPU. That's fine for a 9B model on short documents, but slow for long ones.
+- **Memory.** Langfuse recommends 16 GB. Langfuse plus a 9B model fits in this machine's 31 GB; a 27B model plus Langfuse is tight.
+- **First `up`** downloads about 1 GB of Langfuse images and about 6 GB of model. Later starts reuse the volumes.
+- **Langfuse media in the browser.** If viewing PDF attachments in the Langfuse UI needs the browser to reach MinIO directly, MinIO is also published, bound to localhost on a configurable port. This is checked during the build (already listed in TRACING_AND_EVALUATIONS.md §8).
+
+## 6. Plan changes
+
+- **Task 0.3** is redone as "Self-contained compose stack":
+  - the app image (`Dockerfile`, `.dockerignore`);
+  - `compose.yaml` (`postgres`, `migrate`, `ollama`, `ollama-init`, `init`) including `compose.langfuse.yaml`, with headless Langfuse init;
+  - the `init` secrets command;
+  - settings defaults for in-compose hosts;
+  - the README's three commands.
+
+  `docker-compose.yml`, `docker-compose.langfuse.yml`, `.env.langfuse.example` and `scripts/check_local.py` are replaced.
+- **Task 1.7** adds the `worker` service. **Task 4.2** adds the `langfuse-setup` service. **Task 6.1** keeps graceful shutdown and status; the Dockerfile has moved to 0.3.
+- **Gate 0** shows these on a clean machine state:
+  1. `docker compose down -v`;
+  2. `docker compose run --rm init`;
+  3. `docker compose up -d --wait`: every service healthy, the models pulled, Langfuse reachable with the project and keys already there;
+  4. `docker compose down`, then `up` again: data kept;
+  5. `uv run pytest -m "not live"` passing.
+
+## 7. Calls made by the designer (check these)
+
+1. Secrets are generated by `init` (§4.3), rather than fixed values in `.env.example`.
+2. Local default model is `bonsai-2:9b` (§4.5).
+3. Ollama runs under a compose profile, on by default through `COMPOSE_PROFILES=ollama` in `.env`. A Claude-only setup turns it off without editing compose.
+4. Langfuse's official compose file is included unchanged except for pinned secrets and ports. It is not merged into ours, so upgrading Langfuse means swapping one file.

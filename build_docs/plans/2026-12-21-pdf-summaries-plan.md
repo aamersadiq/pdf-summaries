@@ -15,19 +15,19 @@
 - pytest, Testcontainers, Ruff and mypy.
 - Docker Compose.
 
-**Spec:** [build_docs/specs/2026-12-21-pdf-summaries-design.md](../specs/2026-12-21-pdf-summaries-design.md), read with [ARCHITECTURE.md](../ARCHITECTURE.md), [TECH_STACK.md](../TECH_STACK.md) and [TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md).
+**Spec:** [build_docs/specs/2026-12-21-pdf-summaries-design.md](../specs/2026-12-21-pdf-summaries-design.md) and, for the local stack, [build_docs/specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-self-contained-stack-design.md) (amended 2026-12-22: Task 0.3 redone, Dockerfile moved to 0.3). Read with [ARCHITECTURE.md](../ARCHITECTURE.md), [TECH_STACK.md](../TECH_STACK.md) and [TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md).
 
 ## Phases and gates
 
 | Phase | Builds | Gate: what the user approves |
 |---|---|---|
-| 0. Foundations | Project skeleton, config, local Postgres, Ollama, Langfuse running | Local stack is up; tests and lint run |
+| 0. Foundations | Project skeleton, config, app image, one self-contained compose stack (Postgres, Ollama, Langfuse) | `init` + one-command `up`/`down` on a clean machine; data survives `down`; tests and lint run |
 | 1. File pipeline | Database, folders, register/dedupe/claim/move, worker loop with a fake summariser | Dropping PDFs gives the right rows and file moves, including failure cases |
 | 2. Summarisation | Summary schema, prompts, both LLM adapters, single and split paths, retries, call tracing in Postgres | Real summaries of 3–5 real announcements, made locally on Ollama, look right |
 | 3. Checks and review | Format, numbers and tone checks; hold/publish; CLI review | Bad summaries are held, good ones published; the CLI review works |
 | 4. Langfuse | Traces, scores, review queue, decision sync | A held summary is reviewed in Langfuse and the decision lands in Postgres |
 | 5. Evaluation | Online judge, test set tooling, eval run, gate, reports, Langfuse experiments | First Claude eval run on the real test set; thresholds confirmed |
-| 6. Release readiness | Status command, shutdown, worker image, README, docs final | Ready to run for real |
+| 6. Release readiness | Status command, graceful shutdown, README, docs final | Ready to run for real |
 
 ## Global Constraints
 
@@ -69,9 +69,10 @@
 
 ```
 pyproject.toml                  uv project, deps, ruff/mypy/pytest config
-docker-compose.yml              postgres + worker
-docker-compose.langfuse.yml     copy of Langfuse's official compose (pinned tag)
-Dockerfile                      worker image
+compose.yaml                    the whole local stack (project `pdfsum`); includes compose.langfuse.yaml
+compose.langfuse.yaml           Langfuse's official compose (pinned tag), included unchanged apart from marked edits
+Dockerfile, .dockerignore       the app image (worker, migrate, init, langfuse-setup)
+src/pdfsum/init_env.py          `pdfsum init-env`: writes .env with random secrets
 alembic.ini, migrations/        Alembic env + versions
 config/prices.yaml              $ per million tokens per model
 config/tone_denylist.txt        advice/opinion words, one per line
@@ -169,26 +170,51 @@ evals/manifest.yaml, evals/cases/<case_id>/facts.yaml, evals/reports/
 - [ ] **Step 4:** Run the same command. Expected: PASS. Then run `docker compose up -d postgres`, then `uv run alembic upgrade head`. Expected: no error.
 - [ ] **Step 5:** Commit `add postgres compose, alembic and db test fixtures`.
 
-### Task 0.3: Ollama and Langfuse running locally
+### Task 0.3: Self-contained compose stack (redone 2026-12-22)
+
+Design: [specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-self-contained-stack-design.md). It replaces the first Task 0.3 (two stacks plus host Ollama and a manual Langfuse sign-up), which was rejected at Gate 0.
 
 **Files:**
-- Create: `docker-compose.langfuse.yml` (copied from Langfuse's official `docker-compose.yml` at a pinned release tag; record the tag in a header comment), `README.md` (a "Local setup" section only), `scripts/check_local.py`
+- Create: `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen --no-dev`, non-root user, entrypoint `pdfsum`), `.dockerignore`, `compose.yaml`, `compose.langfuse.yaml`, `src/pdfsum/init_env.py`, `tests/test_init_env.py`, `tests/test_compose.py`
+- Modify: `src/pdfsum/cli.py` (add `init-env`), `src/pdfsum/config.py` and `.env.example` (in-compose defaults and new keys), `.gitignore`, `README.md`
+- Delete: `docker-compose.yml`, `docker-compose.langfuse.yml`, `.env.langfuse.example`, `scripts/check_local.py`
 
 **Interfaces:**
-- Produces: `uv run python scripts/check_local.py`, which prints OK or FAIL for each of: Postgres reachable; Ollama reachable at `OLLAMA_BASE_URL` with `OLLAMA_SUMMARY_MODEL` pulled; Langfuse `GET /api/public/health` OK; Langfuse keys valid.
+- Produces:
+  - `compose.yaml`, with top-level `name: pdfsum` and `include: [compose.langfuse.yaml]`. Services:
+    - `postgres` (`postgres:16`, volume `pgdata`, healthcheck, no host port);
+    - `migrate` (app image, `alembic upgrade head`, `restart: "no"`, after `postgres` is healthy);
+    - `ollama` (`ollama/ollama:<pinned stable tag>`, volume `ollama-models`, healthcheck, profile `ollama`, no host port);
+    - `ollama-init` (same image, pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL`, profile `ollama`, after `ollama` is healthy);
+    - `init` (app image, profile `init`, runs `pdfsum init-env`, bind-mounts the repo root so it can write `.env`).
+  - `compose.langfuse.yaml`: Langfuse's official compose at tag v4.101.0. Every edit is marked `# pdfsum:` (secrets from `.env`; only `langfuse-web` is published, on `${LANGFUSE_WEB_PORT:-3000}`; headless init via `LANGFUSE_INIT_*`).
+  - `pdfsum init-env [--path .env]`:
+    - copies `.env.example` and fills every empty secret key with a random value (`secrets.token_urlsafe`; the Langfuse keys get `pk-lf-`/`sk-lf-` prefixes; the encryption key is 64 hex characters);
+    - never overwrites a value that is already set;
+    - prints the Langfuse URL and admin login once, and never prints other secrets.
+  - Settings defaults for in-compose hosts: `DATABASE_URL` host `postgres`, `OLLAMA_BASE_URL=http://ollama:11434`, `LANGFUSE_HOST=http://langfuse-web:3000`. `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` default to `bonsai-2:9b`. New keys: `LANGFUSE_WEB_PORT`, `COMPOSE_PROFILES=ollama`, `LANGFUSE_INIT_*`, `POSTGRES_PASSWORD`, and the Langfuse internal secrets. Each is documented in `.env.example` with an empty value or a placeholder.
+- The compose files must parse with no `.env` present (`docker compose config` succeeds). Secrets reach services through `env_file: {path: .env, required: false}`; a service whose secret is missing exits with a clear message.
 
-- [ ] **Step 1:** The user installs Ollama (`winget install Ollama.Ollama`). Then run `ollama pull qwen3.8:27b` and `ollama pull bonsai-2:9b`. Confirm with `ollama list`.
-- [ ] **Step 2:** Generate secrets for Langfuse (`.env.langfuse`, git-ignored; add it to `.gitignore`). Run `docker compose -f docker-compose.langfuse.yml --env-file .env.langfuse up -d`, then wait for `/api/public/health`.
-- [ ] **Step 3:** The user opens http://localhost:3000, signs up, creates the project "pdf-summaries" and puts its keys in `.env`.
-- [ ] **Step 4:** Write `scripts/check_local.py`, then run it. Expected: four OK lines.
-- [ ] **Step 5:** Write the README's local setup section, matching TECH_STACK.md "Local setup". Commit `add local Langfuse compose and environment check`.
+- [ ] **Step 1: Write failing tests:**
+  - `test_init_env_fills_missing_secrets` (all secret keys non-empty, unique, Langfuse keys prefixed);
+  - `test_init_env_keeps_existing_values`;
+  - `test_init_env_never_prints_secrets` (capsys contains no generated value except the admin password line);
+  - `test_env_example_documents_every_compose_variable`: every `${VAR}` used in `compose.yaml` and `compose.langfuse.yaml` is a key in `.env.example`.
+- [ ] **Step 2–4:** FAIL → implement `init_env.py`, the Dockerfile and both compose files → PASS.
+- [ ] **Step 5: Bring-up check, from a clean state:**
+  1. `docker compose down -v --remove-orphans`, then remove the old Phase 0 containers and volumes from the first Task 0.3 (project `langfuse` and the old `pdf-summaries` project: ours only).
+  2. Run `docker compose run --rm init`, then `docker compose up -d --wait`. Expected: exit 0; `docker compose ps` shows `postgres`, `ollama` and the Langfuse services healthy, and `migrate` and `ollama-init` exited 0.
+  3. `curl -u $PK:$SK http://localhost:${LANGFUSE_WEB_PORT}/api/public/projects` returns the "pdf-summaries" project.
+  4. `docker compose down`, then `up -d --wait` again: the models are not re-downloaded, and Langfuse still has the project.
+- [ ] **Step 6:** Write the README with the three commands (start, stop and keep data, remove everything) and the one-time `init`. Update ARCHITECTURE.md (§2, §3, §6, §7, §9 and the architecture diagram), TECH_STACK.md (Ollama image, models, Local setup) and TRACING_AND_EVALUATIONS.md (§4.1 set-up, §6 config) in the same commit. Commit `self-contained compose stack with generated secrets`.
 
 ### 🚦 Gate 0: Foundations approved
 
-Show the user:
-- the output of `scripts/check_local.py` (four OK lines);
-- `uv run pytest -m "not live"` passing;
-- the Langfuse UI open.
+Show the user, from a clean state:
+- `docker compose down -v`, then `docker compose run --rm init`, then `docker compose up -d --wait`: every service healthy and the models pulled;
+- Langfuse open at `http://localhost:${LANGFUSE_WEB_PORT}`, logged in with the generated admin, with the "pdf-summaries" project already there;
+- `docker compose down` then `up`: data kept;
+- `uv run pytest -m "not live"` passing, and ruff and mypy clean.
 
 Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval before Phase 1.**
 
@@ -336,7 +362,7 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
 
 **Files:**
 - Create: `src/pdfsum/pipeline/worker.py`, `src/pdfsum/pipeline/reconcile.py`, `tests/pipeline/test_worker.py`, `tests/pipeline/test_reconcile.py`
-- Modify: `src/pdfsum/cli.py` (`run`, `process` commands)
+- Modify: `src/pdfsum/cli.py` (`run`, `process` commands), `compose.yaml` (add `worker`: app image, `command: run`, bind mounts `./input`, `./processed` and `./failed` to `/data/...`, `INPUT_DIR` and the other folder settings pointing there, `depends_on` `postgres` healthy, `migrate` completed, `ollama-init` completed (`required: false`, so it is optional when the `ollama` profile is off) and `langfuse-web` healthy, `restart: unless-stopped`)
 
 **Interfaces:**
 - Consumes: Tasks 1.2–1.6.
@@ -664,7 +690,7 @@ Update STATUS and STATE. **Wait for approval.**
 
 **Files:**
 - Create: `src/pdfsum/review/sync.py`, `tests/review/test_sync.py`
-- Modify: `src/pdfsum/pipeline/worker.py`, `src/pdfsum/cli.py`, `src/pdfsum/review/service.py`
+- Modify: `src/pdfsum/pipeline/worker.py`, `src/pdfsum/cli.py`, `src/pdfsum/review/service.py`, `compose.yaml` (add the one-shot `langfuse-setup` service: app image, `command: langfuse setup`, after `langfuse-web` is healthy; the `worker` waits for it to complete)
 
 **Interfaces:**
 - Produces:
@@ -805,11 +831,11 @@ Run, in order: `eval draft-facts` → review → `eval sync-dataset` → `eval r
 
 ## Phase 6: Release readiness
 
-### Task 6.1: Status command, graceful shutdown and the worker image
+### Task 6.1: Status command and graceful shutdown
 
 **Files:**
-- Create: `Dockerfile` (uv-based, non-root, runs `pdfsum run`), `tests/test_cli_status.py`
-- Modify: `docker-compose.yml` (add `worker`, with folder volumes and `extra_hosts: host.docker.internal:host-gateway`), `src/pdfsum/cli.py`, `src/pdfsum/pipeline/worker.py`
+- Create: `tests/test_cli_status.py`
+- Modify: `src/pdfsum/cli.py`, `src/pdfsum/pipeline/worker.py`, `compose.yaml` (`stop_grace_period` for the worker, long enough to finish one call)
 
 **Interfaces:**
 - Produces:
@@ -825,7 +851,7 @@ Run, in order: `eval draft-facts` → review → `eval sync-dataset` → `eval r
   - `test_status_exit_code_on_failures`;
   - `test_stop_event_releases_lock` (integration).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Run `docker compose up --build`, drop a PDF and see it processed. **Step 6:** Commit `add status command, graceful shutdown and worker image`.
+- [ ] **Step 5:** Run `docker compose up -d --build --wait`, drop a PDF and see it processed; `docker compose stop worker` mid-document releases the lock. **Step 6:** Commit `add status command and graceful shutdown`.
 
 ### Task 6.2: Docs final pass
 

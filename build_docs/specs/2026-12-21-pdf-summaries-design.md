@@ -39,6 +39,7 @@ The readers are people browsing announcements who want to know quickly what an a
 - Folder locations are configuration. They may be local disk or a mounted share. The design must not rely on filesystem change notifications.
 - Secrets (API key, DB credentials) come from environment variables.
 - **Local development uses Ollama with free models** (decided by the user, 2026-12-21). Production uses Claude. See 6.2, "Local development provider".
+- **Self-contained** (the user, 2026-12-22): the whole app and everything it needs run in one Docker Compose project, with one command up and one down, sharing nothing with other projects. See [2026-12-22-self-contained-stack-design.md](2026-12-22-self-contained-stack-design.md).
 
 ## 4. Approaches considered
 

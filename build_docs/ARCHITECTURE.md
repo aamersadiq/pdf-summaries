@@ -2,7 +2,7 @@
 
 How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `specs/`.
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 Covers: v1 pipeline (design: [specs/2026-12-21-pdf-summaries-design.md](specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
 
 ## 1. Overview
@@ -136,7 +136,8 @@ All configuration comes from the environment. `.env.example` documents every key
 
 ## 7. Operation
 
-- **Start:** `docker compose -f docker-compose.langfuse.yml up -d` (Langfuse, once), then `docker compose up`. For local development, set `LLM_PROVIDER=ollama` with Ollama running on the host (see TECH_STACK.md, Local setup).
+- **Being replaced (approved design pending):** the local stack is moving to one self-contained compose project, with one command up and one down. See [specs/2026-12-22-self-contained-stack-design.md](specs/2026-12-22-self-contained-stack-design.md). This section changes when that is built (Task 0.3, redone).
+- **Start (as built today):** `docker compose -f docker-compose.langfuse.yml up -d` (Langfuse, once), then `docker compose up`. For local development, set `LLM_PROVIDER=ollama` with Ollama running on the host (see TECH_STACK.md, Local setup).
 - **CLI commands:**
   - `pdfsum run`: the worker.
   - `pdfsum process <file>`: summarise one file.
