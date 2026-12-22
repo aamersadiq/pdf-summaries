@@ -16,7 +16,7 @@ Last updated: 2026-12-22
 
 | Phase | State | Gate |
 |---|---|---|
-| 0. Foundations | **In progress** (reopened 2026-12-22): Task 0.3 redone (self-contained compose stack), awaiting review and Gate 0 | Gate 0: local stack up |
+| 0. Foundations | **Done, awaiting Gate 0 approval** (2026-12-22): Tasks 0.1–0.3 reviewed clean and verified | Gate 0: local stack up |
 | 1. File pipeline | Not started | Gate 1: rows and file moves correct |
 | 2. Summarisation | Not started | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
@@ -37,3 +37,4 @@ Last updated: 2026-12-22
 - 2026-12-22: Design written: `specs/2026-12-22-self-contained-stack-design.md`. Plan amended (Task 0.3 redone, Dockerfile moved to 0.3, worker and langfuse-setup services in 1.7 and 4.2, new Gate 0). Awaiting the user's approval.
 - 2026-12-22: Self-contained stack design approved by the user. Task 0.3 is being redone.
 - 2026-12-22: Task 0.3 redone: one self-contained Compose project (Postgres, Ollama, Langfuse, one-shot jobs, test runner), `docker compose run --rm init` then `up -d --wait`. Awaiting review, then Gate 0.
+- 2026-12-22: Phase 0 tasks done (Task 0.3 redo fixed in d7b2496, re-review clean). Gate 0 shown to the user.
