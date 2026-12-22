@@ -86,6 +86,28 @@ Last updated: 2026-12-22
 | Git | Version control | Decided |
 | draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/`. Architecture uses the C4 model (levels 1–3: context, containers, components) | Decided |
 
+## Development environment
+
+**Running the app: in Docker.** The app image (Dockerfile, Python 3.12, built from the lock file, non-root user) runs the worker, the `pdfsum` CLI, the database migration and the Langfuse setup inside compose. Nobody needs Python installed to run the app (2026-12-22 stack design, Task 0.3).
+
+**Developing (writing code, running tests): two options were compared.**
+
+| | uv on the developer's machine | Python inside a Docker dev container |
+|---|---|---|
+| How it works | uv (a fast Python package manager) installs the exact Python version and the exact library versions from the lock file into a project folder | VS Code or JetBrains opens the project inside a container that already has Python, uv and the tools |
+| Same setup for everyone? | Yes: `.python-version` and `uv.lock` pin everything, and uv downloads Python 3.12 itself | Yes, and the operating system is identical too |
+| Speed and editor support | Fastest; the editor works natively | A bit slower on Windows (file access across the Docker boundary); the editor runs through the container |
+| Tests that start their own Postgres (Testcontainers starts a throwaway Postgres in Docker for each test run) | Work as they are | Need Docker access passed into the container; works, but one more moving part |
+| Needs Python on the machine? | uv only; it fetches Python | No, only Docker |
+
+| Choice | Status |
+|---|---|
+| **uv on the developer's machine** as the main way to develop | **Proposed** (Claude, 2026-12-22) |
+| A **`test` compose service**, so anyone with only Docker runs the tests, lint and type checks with one command (`docker compose run --rm test`). The same command would run in CI later. | **Proposed**, not yet added to the plan |
+| A full **dev container** (`.devcontainer/`) | Optional. Add it if the team standardises on dev containers |
+
+The developer's own Python version doesn't matter. For example, this machine has 3.14, and uv reads `.python-version` and uses 3.12.
+
 ## Considered and not used
 
 Tools that came up and were turned down, with the reason, so the question isn't reopened without cause. LLM tools fall into two groups. Some help you **build** an LLM app. Others help you **watch and grade** it once it runs. The shared "Lang" in several names is mostly coincidence: Langfuse is an independent project, not part of LangChain.
