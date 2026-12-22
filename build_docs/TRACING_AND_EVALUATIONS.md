@@ -154,6 +154,15 @@ Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the 
 
 ## 3. Evaluation
 
+**Two ways to describe the same checks.** *Who* checks: code, the LLM judge or a human (the three kinds of checker in §0). *When, and on what:* the layers below, plus human review (§4). Layers 1 and 2, and human review, catch a bad summary after it has been made. Layer 3 stops a bad change before it reaches any real document.
+
+| | When it runs | What it checks | Checkers used |
+|---|---|---|---|
+| **Layer 1** (§3.2) | Every live summary | Format, numbers, tone | Code |
+| **Layer 2** (§3.3) | 5% of live summaries, plus scanned PDFs | Faithfulness | LLM judge |
+| **Human review** (§4) | Live summaries that were held back | Anything | Human |
+| **Layer 3** (§3.4) | Before any prompt or model change | The test set against its answer key (`facts.yaml`) | Code (checks and pass/fail thresholds) + LLM judge (faithfulness and coverage) + a human who checked the answer key once |
+
 ### 3.1 What "good" means
 
 | Quality | Meaning | How we measure it |
