@@ -38,7 +38,7 @@ All build documentation goes under `build_docs/`, **not** `docs/`:
 - `build_docs/ARCHITECTURE.md`: a living doc describing how the whole system is built now.
 - `build_docs/TECH_STACK.md`: a living list of every technology in use, marked decided or proposed.
 - `build_docs/TRACING_AND_EVALUATIONS.md`: a living doc covering tracing, Langfuse, the evaluation layers and gate, the score catalogue and human review.
-- `build_docs/diagrams/`: editable draw.io SVGs (`*.drawio.svg`). Use these for diagrams, never text sketches.
+- `build_docs/diagrams/`: editable draw.io SVGs (`*.drawio.svg`). Use these for diagrams, never text sketches. Put a plain "How to read the diagram" text under each diagram, so it can be understood from the text alone. Update that text (every copy) in the same change as the diagram.
 - Specs and designs (dated, one per piece of work; the why and the agreed behaviour): `build_docs/specs/YYYY-MM-DD-<topic>-design.md`. They link to ARCHITECTURE.md rather than repeating structure.
 - Implementation plans: `build_docs/plans/YYYY-MM-DD-<topic>-plan.md`
 

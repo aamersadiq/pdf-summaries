@@ -70,9 +70,51 @@ This section covers how the pipeline **behaves**. How the system is built, and t
 
 ### 6.1 Processing flow
 
-One PDF from arrival to done, with every decision point. The diagram also marks what each step sends to Langfuse and where the three kinds of check happen: programmatic checks (code), the LLM judge and the human judge. The steps below give the detail behind each box.
+One PDF from arrival to done, with every decision point. The diagram also marks what each step sends to Langfuse and where the three kinds of check happen: programmatic checks (code), the LLM judge and the human judge.
 
 ![Process flow](../diagrams/process-flow.drawio.svg)
+
+**How to read the diagram.**
+
+*Shapes and colours:*
+- **Yellow pill:** a PDF arrives.
+- **Blue boxes and diamonds:** the worker's own steps and decisions.
+- **Orange:** a call to the model, or a summary held back or unpublished.
+- **Red pills:** the file ends in `failed/`.
+- **Green pills and boxes:** a good outcome (a duplicate recorded, a summary published, done).
+- **Teal:** a **programmatic check**. Plain code with no model involved; free and instant, and it runs on every summary.
+- **Purple:** the **LLM judge**. A second, stronger model reads the PDF and grades the summary. It runs on a 5% sample.
+- **Pink:** the **human judge**. A person working through the review queue in Langfuse.
+- **Dark tags:** what that step sends to Langfuse.
+- **Dashed outline:** one **trace**, the full record of one attempt, which you open in Langfuse.
+
+*Langfuse terms used on the tags:*
+- **span:** one timed step inside a trace, with its inputs and results.
+- **generation:** a span for one model call. It holds the prompt, the answer, the tokens (the chunks of text the model reads and writes, and what is paid for), the cost, the time and any error.
+- **score:** a result pinned to a trace by a check, the judge or a person.
+- **trace tag:** a label for filtering traces, such as `failed` or `held-for-review`.
+
+*Walking through it:*
+1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing for two scans.
+2. **Register** (span `register`). Everything from here to "Save" sits inside one `summarise-document` trace, one trace per attempt. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
+3. **Claim** (span `claim`). The worker locks the row and counts the attempt.
+4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`).
+5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
+6. **Programmatic checks** (teal; a span and a score each):
+   - **format:** the agreed shape;
+   - **numbers:** every number is in the PDF;
+   - **tone:** no advice or opinion words.
+7. **Save and move** (spans `save`, `move`). The summary is stored and the PDF moves to `processed/`.
+8. **Publish or hold.** If every check passed, the summary is published. If any failed, it is held, the trace is tagged `held-for-review` and added to the Langfuse review queue.
+9. **Human judge** (pink, score `review_decision`). The reviewer sees the PDF, the summary and why it was held, then chooses:
+   - approve: published;
+   - reject: stays unpublished;
+   - re-run: summarised again, as a new attempt with a new trace.
+10. **LLM judge** (purple, its own trace `judge-summary`, score `faithfulness`). It grades 5% of summaries chosen at random, plus every scanned PDF. A score of 3 or below unpublishes the summary and sends it to the human judge.
+
+Every score is also saved in Postgres, which is the official record; Langfuse is where people look. A Langfuse outage never fails a document. Not shown: the offline test set, which must pass before any prompt or model change ([TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md) §3.4).
+
+The numbered steps below give the full rules behind each box.
 
 1. **Discover.** List `*.pdf` (case-insensitive) in `input/`. Only take a file once its size and modified time are unchanged across two consecutive scans, so half-copied files are never read.
 2. **Register.** First read the ASX announcement ID from the filename (decided by the user). It is matched with the configurable `ASX_ID_PATTERN`, which defaults to the first run of 8 digits, e.g. `02791234.pdf` or `BHP_02791234.pdf`; the pattern is the designer's call. If no ID is found, the file goes straight to `failed/` with reason `no_announcement_id`. If the ID already belongs to a row whose file has **different** content, the new file goes to `failed/` with reason `announcement_id_conflict`, so an existing summary is never silently overwritten. Then compute the file's SHA-256 and act on what the table already holds for that hash:
