@@ -16,7 +16,7 @@ Last updated: 2026-12-22
 
 | Phase | State | Gate |
 |---|---|---|
-| 0. Foundations | **Reopened** (2026-12-22): self-contained stack design written, awaiting approval; then Task 0.3 is redone | Gate 0: local stack up |
+| 0. Foundations | **In progress** (reopened 2026-12-22): self-contained stack design approved; Task 0.3 being redone | Gate 0: local stack up |
 | 1. File pipeline | Not started | Gate 1: rows and file moves correct |
 | 2. Summarisation | Not started | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
@@ -35,3 +35,4 @@ Last updated: 2026-12-22
 - 2026-12-21: Task 0.3 done: Langfuse v4.101.0 runs locally from its own compose file; `scripts/check_local.py` added. Gate 0 reached.
 - 2026-12-22: Gate 0 not approved. The user requires a self-contained stack: everything (Postgres, Ollama, Langfuse, worker) in one Docker Compose, up and torn down with one command each, nothing shared with other projects, no manual setup. Phase 0 reopened for a redesign (see STATE).
 - 2026-12-22: Design written: `specs/2026-12-22-self-contained-stack-design.md`. Plan amended (Task 0.3 redone, Dockerfile moved to 0.3, worker and langfuse-setup services in 1.7 and 4.2, new Gate 0). Awaiting the user's approval.
+- 2026-12-22: Self-contained stack design approved by the user. Task 0.3 is being redone.
