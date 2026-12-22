@@ -103,7 +103,7 @@ Last updated: 2026-12-22
 | Choice | Status |
 |---|---|
 | **uv on the developer's machine** as the main way to develop | **Proposed** (Claude, 2026-12-22) |
-| A **`test` compose service**, so anyone with only Docker runs the tests, lint and type checks with one command (`docker compose run --rm test`). The same command would run in CI later. | **Proposed**, not yet added to the plan |
+| A **`test` compose service**, so anyone with only Docker runs the tests, lint and type checks with one command (`docker compose run --rm test`). The same command will run in CI later. Details: [stack design](specs/2026-12-22-self-contained-stack-design.md) §4.1 | **Decided** (user, 2026-12-22); built in Task 0.3 |
 | A full **dev container** (`.devcontainer/`) | Optional. Add it if the team standardises on dev containers |
 
 The developer's own Python version doesn't matter. For example, this machine has 3.14, and uv reads `.python-version` and uses 3.12.

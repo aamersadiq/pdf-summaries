@@ -57,8 +57,15 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 | `langfuse-setup` | the app image | `pdfsum langfuse setup` (review queue + score config) | Once per `up`; safe to repeat. Added in Phase 4 with the command |
 | `worker` | the app image | `pdfsum run` | Always; added in Phase 1 with the worker |
 | `init` | the app image | Writes `.env` with random secrets | Only on `docker compose run --rm init` (profile `init`) |
+| `test` | the app image, `dev` stage | Lint, format check, type check and tests: `ruff check`, `ruff format --check`, `mypy`, `pytest -m "not live"` | Only on `docker compose run --rm test` (profile `test`). Added 2026-12-22 (user) |
 
-- **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `migrate` and `init` need it.
+- **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `migrate` and `init` need it. It has two final stages:
+  - `runtime`: production libraries only (`--no-dev`). The worker, `migrate`, `init` and `langfuse-setup` use it.
+  - `dev`: adds the development tools and the `tests/` folder. Only `test` uses it.
+- **The `test` service (added 2026-12-22, user):** anyone with only Docker can run every quality check with one command, `docker compose run --rm test`. The same command will run in CI. Day-to-day development still uses uv on the developer's machine (TECH_STACK.md, "Development environment").
+  - **Throwaway Postgres for tests:** the database tests use Testcontainers, which starts its own Postgres container. From inside `test` that needs the Docker engine, so `test` mounts the Docker socket (`/var/run/docker.sock`). It sets `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal`, with `extra_hosts: host.docker.internal:host-gateway`, so it can reach the containers Testcontainers starts.
+  - **Why this is acceptable:** mounting the socket gives a container control of Docker. Only the opt-in `test` profile does it, never the worker or any long-running service.
+  - **No secrets:** `test` needs no `.env`. Unit tests use the fake LLM client, and live tests stay off.
 - **Start order** comes from `depends_on` conditions:
   - the worker waits for `postgres` healthy, `migrate` completed, `ollama-init` completed (when the profile is on) and `langfuse-web` healthy;
   - `up --wait` returns only when every service is healthy or has finished.
@@ -112,7 +119,8 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
   - `compose.yaml` (`postgres`, `migrate`, `ollama`, `ollama-init`, `init`) including `compose.langfuse.yaml`, with headless Langfuse init;
   - the `init` secrets command;
   - settings defaults for in-compose hosts;
-  - the README's three commands.
+  - the README's three commands, plus `docker compose run --rm test`;
+  - the `test` service and the Dockerfile's `dev` stage.
 
   `docker-compose.yml`, `docker-compose.langfuse.yml`, `.env.langfuse.example` and `scripts/check_local.py` are replaced.
 - **Task 1.7** adds the `worker` service. **Task 4.2** adds the `langfuse-setup` service. **Task 6.1** keeps graceful shutdown and status; the Dockerfile has moved to 0.3.
@@ -121,7 +129,8 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
   2. `docker compose run --rm init`;
   3. `docker compose up -d --wait`: every service healthy, the models pulled, Langfuse reachable with the project and keys already there;
   4. `docker compose down`, then `up` again: data kept;
-  5. `uv run pytest -m "not live"` passing.
+  5. `uv run pytest -m "not live"` passing;
+  6. `docker compose run --rm test` passing.
 
 ## 7. Calls made by the designer (check these)
 
@@ -129,3 +138,4 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 2. Local default model is `bonsai-2:9b` (§4.5).
 3. Ollama runs under a compose profile, on by default through `COMPOSE_PROFILES=ollama` in `.env`. A Claude-only setup turns it off without editing compose.
 4. Langfuse's official compose file is included unchanged except for pinned secrets and ports. It is not merged into ours, so upgrading Langfuse means swapping one file.
+5. The `test` service mounts the Docker socket so the existing Testcontainers tests run unchanged (§4.1). The alternative, pointing tests at the compose `postgres`, would make tests behave differently in Docker and on a developer's machine.

@@ -175,7 +175,7 @@ evals/manifest.yaml, evals/cases/<case_id>/facts.yaml, evals/reports/
 Design: [specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-self-contained-stack-design.md). It replaces the first Task 0.3 (two stacks plus host Ollama and a manual Langfuse sign-up), which was rejected at Gate 0.
 
 **Files:**
-- Create: `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen --no-dev`, non-root user, entrypoint `pdfsum`), `.dockerignore`, `compose.yaml`, `compose.langfuse.yaml`, `src/pdfsum/init_env.py`, `tests/test_init_env.py`, `tests/test_compose.py`
+- Create: `Dockerfile` (Python 3.12 slim, multi-stage, non-root user; final stages `runtime` (`uv sync --frozen --no-dev`, entrypoint `pdfsum`) and `dev` (`uv sync --frozen` with dev tools, plus `tests/`)), `.dockerignore`, `compose.yaml`, `compose.langfuse.yaml`, `src/pdfsum/init_env.py`, `tests/test_init_env.py`, `tests/test_compose.py`
 - Modify: `src/pdfsum/cli.py` (add `init-env`), `src/pdfsum/config.py` and `.env.example` (in-compose defaults and new keys), `.gitignore`, `README.md`
 - Delete: `docker-compose.yml`, `docker-compose.langfuse.yml`, `.env.langfuse.example`, `scripts/check_local.py`
 
@@ -186,7 +186,8 @@ Design: [specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-se
     - `migrate` (app image, `alembic upgrade head`, `restart: "no"`, after `postgres` is healthy);
     - `ollama` (`ollama/ollama:<pinned stable tag>`, volume `ollama-models`, healthcheck, profile `ollama`, no host port);
     - `ollama-init` (same image, pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL`, profile `ollama`, after `ollama` is healthy);
-    - `init` (app image, profile `init`, runs `pdfsum init-env`, bind-mounts the repo root so it can write `.env`).
+    - `init` (app image, profile `init`, runs `pdfsum init-env`, bind-mounts the repo root so it can write `.env`);
+    - `test` (app image `dev` stage, profile `test`, runs `ruff check . && ruff format --check . && mypy && pytest -m "not live"`; mounts `/var/run/docker.sock`; sets `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal` with `extra_hosts: ["host.docker.internal:host-gateway"]`; no `env_file`). See design §4.1 for why the socket mount is limited to this opt-in service.
   - `compose.langfuse.yaml`: Langfuse's official compose at tag v4.101.0. Every edit is marked `# pdfsum:` (secrets from `.env`; only `langfuse-web` is published, on `${LANGFUSE_WEB_PORT:-3000}`; headless init via `LANGFUSE_INIT_*`).
   - `pdfsum init-env [--path .env]`:
     - copies `.env.example` and fills every empty secret key with a random value (`secrets.token_urlsafe`; the Langfuse keys get `pk-lf-`/`sk-lf-` prefixes; the encryption key is 64 hex characters);
@@ -199,14 +200,16 @@ Design: [specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-se
   - `test_init_env_fills_missing_secrets` (all secret keys non-empty, unique, Langfuse keys prefixed);
   - `test_init_env_keeps_existing_values`;
   - `test_init_env_never_prints_secrets` (capsys contains no generated value except the admin password line);
-  - `test_env_example_documents_every_compose_variable`: every `${VAR}` used in `compose.yaml` and `compose.langfuse.yaml` is a key in `.env.example`.
+  - `test_env_example_documents_every_compose_variable`: every `${VAR}` used in `compose.yaml` and `compose.langfuse.yaml` is a key in `.env.example`;
+  - `test_only_test_service_mounts_docker_socket`: in `compose.yaml`, `test` has profile `test`, and no other service mounts `/var/run/docker.sock`.
 - [ ] **Step 2–4:** FAIL → implement `init_env.py`, the Dockerfile and both compose files → PASS.
 - [ ] **Step 5: Bring-up check, from a clean state:**
   1. `docker compose down -v --remove-orphans`, then remove the old Phase 0 containers and volumes from the first Task 0.3 (project `langfuse` and the old `pdf-summaries` project: ours only).
   2. Run `docker compose run --rm init`, then `docker compose up -d --wait`. Expected: exit 0; `docker compose ps` shows `postgres`, `ollama` and the Langfuse services healthy, and `migrate` and `ollama-init` exited 0.
   3. `curl -u $PK:$SK http://localhost:${LANGFUSE_WEB_PORT}/api/public/projects` returns the "pdf-summaries" project.
   4. `docker compose down`, then `up -d --wait` again: the models are not re-downloaded, and Langfuse still has the project.
-- [ ] **Step 6:** Write the README with the three commands (start, stop and keep data, remove everything) and the one-time `init`. Update ARCHITECTURE.md (§2, §3, §6, §7, §9 and the architecture diagram), TECH_STACK.md (Ollama image, models, Local setup) and TRACING_AND_EVALUATIONS.md (§4.1 set-up, §6 config) in the same commit. Commit `self-contained compose stack with generated secrets`.
+  5. `docker compose run --rm test`: exit 0, with ruff, mypy and pytest output showing the Testcontainers database tests ran (not skipped).
+- [ ] **Step 6:** Write the README with the three commands (start, stop and keep data, remove everything), the one-time `init`, and `docker compose run --rm test` (all quality checks with only Docker). Update ARCHITECTURE.md (§2, §3, §6, §7, §9 and the architecture diagram), TECH_STACK.md (Ollama image, models, Local setup) and TRACING_AND_EVALUATIONS.md (§4.1 set-up, §6 config) in the same commit. Commit `self-contained compose stack with generated secrets`.
 
 ### 🚦 Gate 0: Foundations approved
 
@@ -214,7 +217,8 @@ Show the user, from a clean state:
 - `docker compose down -v`, then `docker compose run --rm init`, then `docker compose up -d --wait`: every service healthy and the models pulled;
 - Langfuse open at `http://localhost:${LANGFUSE_WEB_PORT}`, logged in with the generated admin, with the "pdf-summaries" project already there;
 - `docker compose down` then `up`: data kept;
-- `uv run pytest -m "not live"` passing, and ruff and mypy clean.
+- `uv run pytest -m "not live"` passing, and ruff and mypy clean;
+- `docker compose run --rm test` passing, with no Python on the host needed.
 
 Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval before Phase 1.**
 
