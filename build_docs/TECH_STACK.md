@@ -86,6 +86,47 @@ Last updated: 2026-12-22
 | Git | Version control | Decided |
 | draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/`. Architecture uses the C4 model (levels 1–3: context, containers, components) | Decided |
 
+## Considered and not used
+
+Tools that came up and were turned down, with the reason, so the question isn't reopened without cause. LLM tools fall into two groups. Some help you **build** an LLM app. Others help you **watch and grade** it once it runs. The shared "Lang" in several names is mostly coincidence: Langfuse is an independent project, not part of LangChain.
+
+### Build frameworks: none used
+
+| Tool | What it is | Why not used |
+|---|---|---|
+| **LangChain** | A library of ready-made pieces for LLM apps: prompt templates, connectors to many models, document loaders and search. | Our pipeline is a short, fixed series of steps. Calling Claude directly with Anthropic's own library is simpler, easier to debug and has no extra layer to keep up to date. |
+| **LangGraph** | From the LangChain team. A library for **agents**, apps where the model decides the next step. The work is drawn as a graph of steps, with loops, saved state, pauses for a human, and resuming after a crash. | Our path is always the same: read PDF → summarise → check → save. Our code decides every step, so there is no agent. |
+| **Langflow** | A drag-and-drop visual editor for wiring LLM steps together. | We need version-controlled, tested code, not a visual editor. |
+| **Microsoft Agent Framework** (.NET and Python) | Microsoft's agent library, the successor to Semantic Kernel and AutoGen (1.0 released April 2026). | Same reason as LangGraph: there is no agent. See ".NET instead of Python" below. |
+| **LlamaIndex** | A library for search over your own documents (retrieval). | We send whole documents to the model; we don't search a document store. |
+
+**When an agent framework such as LangGraph would fit.** Use one when the model picks the next step, often over many steps. Typical signs:
+- the model chooses which tool to call, looks at the result, and decides whether to call another;
+- "try, check, try again" loops;
+- memory across many turns;
+- a run that pauses for a person's approval and resumes later;
+- several agents handing work to each other;
+- long jobs that must survive a crash.
+
+Examples are a support agent, a research assistant and a coding agent. For this project it could fit a later **question-answering assistant** over announcements ("What did BHP say about guidance this year?"), which decides what to fetch and read before answering.
+
+### Watch and grade: Langfuse, not LangSmith
+
+| Tool | What it is | Decision |
+|---|---|---|
+| **Langfuse** | Open source. Traces, scores, review queues, test datasets and prompt management. Works with any framework, or none. | **Used** (user, 2026-12-21). It is free to self-host inside our own Docker Compose, so PDFs and summaries stay on our machines. That fits the self-contained rule in CLAUDE.md. |
+| **LangSmith** | The LangChain company's paid platform for the same jobs. | Not used. It is mainly a hosted service, and self-hosting it needs their enterprise plan. |
+| Arize Phoenix, Braintrust | Other tools for the same jobs. | Not evaluated in depth. Langfuse already meets every need. |
+
+### .NET instead of Python
+
+Asked 2026-12-22. Python stays, as decided on 2026-12-21. .NET would work, with these gaps:
+- **Claude:** Anthropic's official C# library exists. One page of its documentation (the German one) still calls it beta; the English pages don't.
+- **Langfuse:** it has no official .NET library. Traces could still be sent through OpenTelemetry, the open standard for sending traces that Langfuse accepts. But scores, the review queue, datasets and experiments would need our own client code or unofficial community packages. Our evaluation and review design depends on those.
+- **Agent Framework:** not needed, as explained above. Plain .NET with Anthropic's library would be the .NET route.
+
+A reason to revisit: the team that maintains this system works in .NET.
+
 ## Local setup (summary)
 
 > **Being replaced.** The steps below are how Phase 0 was first built. The approved-pending design ([specs/2026-12-22-self-contained-stack-design.md](specs/2026-12-22-self-contained-stack-design.md)) replaces them with `docker compose run --rm init` once, then `docker compose up -d --wait`, `docker compose down`, and `docker compose down -v --remove-orphans`.
