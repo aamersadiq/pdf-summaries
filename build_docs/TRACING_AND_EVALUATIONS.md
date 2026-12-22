@@ -281,16 +281,16 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 
 Every score in Langfuse is also stored in Postgres (`eval_results`), except `review_decision`, which is stored on `documents`.
 
-| Score | Type | Values | Attached to | Set by |
+| Score | Type | Values | Attached to | Checker type (set by) |
 |---|---|---|---|---|
-| `format` | boolean | pass/fail | document trace | worker (Layer 1) |
-| `numbers` | categorical | pass / fail / unverifiable | document trace | worker (Layer 1) |
-| `tone` | boolean | pass/fail | document trace | worker (Layer 1) |
-| `faithfulness` | numeric | 1–5 | document trace / eval case | judge (Layers 2–3) |
-| `coverage` | numeric | 0–1 | eval case | judge (Layer 3) |
-| `must_not_include_hits` | numeric | count | eval case | judge (Layer 3) |
-| `gate_passed` | boolean | true/false | eval experiment run | `pdfsum eval run` |
-| `review_decision` | categorical | approve / reject / rerun | document trace | reviewer (Langfuse UI or CLI) |
+| `format` | boolean | pass/fail | document trace | Programmatic check (worker code, Layer 1) |
+| `numbers` | categorical | pass / fail / unverifiable | document trace | Programmatic check (worker code, Layer 1) |
+| `tone` | boolean | pass/fail | document trace | Programmatic check (worker code, Layer 1) |
+| `faithfulness` | numeric | 1–5 | document trace / eval case | LLM judge (Layers 2–3) |
+| `coverage` | numeric | 0–1 | eval case | LLM judge (Layer 3) |
+| `must_not_include_hits` | numeric | count | eval case | LLM judge (Layer 3) |
+| `gate_passed` | boolean | true/false | eval experiment run | Programmatic (the gate rule in code, `pdfsum eval run`) |
+| `review_decision` | categorical | approve / reject / rerun | document trace | Human judge (reviewer, Langfuse UI or CLI) |
 
 Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds.
 
