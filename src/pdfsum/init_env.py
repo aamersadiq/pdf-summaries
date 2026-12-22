@@ -1,0 +1,64 @@
+"""`pdfsum init-env`: write `.env` from `.env.example` with random secrets."""
+
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _token() -> str:
+    return secrets.token_urlsafe(24)
+
+
+# Every secret that init fills in when it is empty. Each value makes a new secret.
+SECRET_KEYS: dict[str, Callable[[], str]] = {
+    "POSTGRES_PASSWORD": _token,
+    "LANGFUSE_POSTGRES_PASSWORD": _token,
+    "CLICKHOUSE_PASSWORD": _token,
+    "MINIO_ROOT_PASSWORD": _token,
+    "REDIS_AUTH": _token,
+    "NEXTAUTH_SECRET": _token,
+    "SALT": _token,
+    "ENCRYPTION_KEY": lambda: secrets.token_hex(32),  # Langfuse needs 64 hex characters
+    "LANGFUSE_PUBLIC_KEY": lambda: "pk-lf-" + _token(),
+    "LANGFUSE_SECRET_KEY": lambda: "sk-lf-" + _token(),
+    "LANGFUSE_INIT_USER_PASSWORD": _token,
+}
+
+
+@dataclass
+class InitResult:
+    """What a run did. `values` holds only what the caller may show."""
+
+    generated: list[str] = field(default_factory=list)
+    values: dict[str, str] = field(default_factory=dict)
+
+
+def init_env(path: Path, example: Path) -> InitResult:
+    """Create or complete `path` from `example`. A value that is already set is never changed."""
+    source = path if path.exists() else example
+    lines = source.read_text(encoding="utf-8").splitlines()
+    present = {line.partition("=")[0] for line in lines if "=" in line}
+    # A key that an older .env lacks is added from the example, so upgrades keep working.
+    if source is path:
+        for line in example.read_text(encoding="utf-8").splitlines():
+            key = line.partition("=")[0]
+            if "=" in line and not line.startswith("#") and key not in present:
+                lines.append(line)
+
+    result = InitResult()
+    out: list[str] = []
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and not line.startswith("#"):
+            if key in SECRET_KEYS and not value.strip():
+                value = SECRET_KEYS[key]()
+                result.generated.append(key)
+            result.values[key] = value
+            line = f"{key}={value}"
+        out.append(line)
+
+    # LF line endings, so the file reads the same inside the container and on the host.
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(out) + "\n")
+    return result

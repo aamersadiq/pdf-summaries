@@ -1,8 +1,10 @@
-# pdfsum: copied from Langfuse's official docker-compose.yml
-# Source: https://raw.githubusercontent.com/langfuse/langfuse/v4.101.0/docker-compose.yml
-# Release tag: v4.101.0 (published 2026-12-17). Image tag is LANGFUSE_IMAGE_TAG (default 4).
-# Changes from the original are marked "# pdfsum:". Secrets come from .env.langfuse.
-# Start: docker compose -f docker-compose.langfuse.yml --env-file .env.langfuse up -d
+# pdfsum: Langfuse's official docker-compose.yml, tag v4.101.0, included by compose.yaml.
+# pdfsum: Source: https://raw.githubusercontent.com/langfuse/langfuse/v4.101.0/docker-compose.yml
+# pdfsum: Every change from the original is marked "# pdfsum:". To upgrade Langfuse, replace this
+# pdfsum: file with the new tag's file and redo the marked changes.
+# pdfsum: Secrets come from .env (made by `docker compose run --rm init`). Nothing here has a password
+# pdfsum: default. A service that starts without its secret stops with a clear message.
+# pdfsum: Only langfuse-web is published on the host. Everything else stays on the compose network.
 # Make sure to update the credential placeholders with your own secrets.
 # We mark them with # CHANGEME in the file below.
 # In addition, we recommend to restrict inbound traffic on the host to langfuse-web (port 3000), minio (port 9090)
@@ -10,15 +12,12 @@
 # LANGFUSE_IMAGE_TAG pins langfuse-web, langfuse-worker and langfuse-ai-gateway to the same release, which must be newer than 4.75.0 (older web images hide the gateway even with both keys set).
 # All other components are bound to localhost (127.0.0.1) to only accept connections from the local machine.
 # External connections from other machines will not be able to reach these services directly.
-# pdfsum: unique project name, so containers and volumes never mix with docker-compose.yml
-name: langfuse
-
 services:
   langfuse-worker:
-    image: docker.langfuse.com/langfuse/langfuse-worker:${LANGFUSE_IMAGE_TAG:-4}
+    image: docker.langfuse.com/langfuse/langfuse-worker:4.101.0 # pdfsum: exact version; was ${LANGFUSE_IMAGE_TAG:-4}
     restart: always
     depends_on: &langfuse-depends-on
-      postgres:
+      langfuse-postgres: # pdfsum: was postgres, which would clash with the app's postgres
         condition: service_healthy
       minio:
         condition: service_healthy
@@ -26,13 +25,18 @@ services:
         condition: service_healthy
       clickhouse:
         condition: service_healthy
-    ports:
-      - 127.0.0.1:3030:3030
+    # pdfsum: not published (was 127.0.0.1:3030)
+    healthcheck: # pdfsum: lets `up --wait` know it is ready
+      test: ["CMD-SHELL", "wget -qO /dev/null http://$$HOSTNAME:3030/api/health"] # the server listens on the container address, not on 127.0.0.1
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     environment: &langfuse-worker-env
-      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
-      DATABASE_URL: ${DATABASE_URL:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
-      SALT: ${SALT:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      NEXTAUTH_URL: http://localhost:${LANGFUSE_WEB_PORT:-3000} # pdfsum: follows the published port
+      DATABASE_URL: postgresql://postgres:${LANGFUSE_POSTGRES_PASSWORD:-}@langfuse-postgres:5432/postgres # pdfsum: built from one password; was a CHANGEME default
+      SALT: ${SALT:-} # pdfsum: was a CHANGEME default
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-} # pdfsum: was a CHANGEME default
       TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-true}
       LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-false}
       # Lets the worker reach the web service internally for in-app agent MCP
@@ -51,7 +55,7 @@ services:
       CLICKHOUSE_MIGRATION_URL: ${CLICKHOUSE_MIGRATION_URL:-clickhouse://clickhouse:9000}
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-} # pdfsum: was a CHANGEME default
       CLICKHOUSE_CLUSTER_ENABLED: ${CLICKHOUSE_CLUSTER_ENABLED:-false}
       CLICKHOUSE_CLUSTER_NAME: ${CLICKHOUSE_CLUSTER_NAME:-default}
       LANGFUSE_JSON_BAD_UNICODE_ESCAPE: ${LANGFUSE_JSON_BAD_UNICODE_ESCAPE:-}
@@ -62,14 +66,14 @@ services:
       LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse}
       LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_EVENT_UPLOAD_REGION:-auto}
       LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID:-minio}
-      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-} # pdfsum: the same secret as MinIO's root password
       LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: ${LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT:-http://minio:9000}
       LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: ${LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE:-true}
       LANGFUSE_S3_EVENT_UPLOAD_PREFIX: ${LANGFUSE_S3_EVENT_UPLOAD_PREFIX:-events/}
       LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: ${LANGFUSE_S3_MEDIA_UPLOAD_BUCKET:-langfuse}
       LANGFUSE_S3_MEDIA_UPLOAD_REGION: ${LANGFUSE_S3_MEDIA_UPLOAD_REGION:-auto}
       LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID:-minio}
-      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-} # pdfsum: the same secret as MinIO's root password
       LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT:-http://minio:9000}
       LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: ${LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE:-true}
       LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: ${LANGFUSE_S3_MEDIA_UPLOAD_PREFIX:-media/}
@@ -83,13 +87,13 @@ services:
       LANGFUSE_S3_BATCH_EXPORT_ENDPOINT: ${LANGFUSE_S3_BATCH_EXPORT_ENDPOINT:-http://minio:9000}
       LANGFUSE_S3_BATCH_EXPORT_EXTERNAL_ENDPOINT: ${LANGFUSE_S3_BATCH_EXPORT_EXTERNAL_ENDPOINT:-http://localhost:9090}
       LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID: ${LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID:-minio}
-      LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-} # pdfsum: the same secret as MinIO's root password
       LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE: ${LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE:-true}
       LANGFUSE_INGESTION_QUEUE_DELAY_MS: ${LANGFUSE_INGESTION_QUEUE_DELAY_MS:-}
       LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS: ${LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS:-}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_AUTH: ${REDIS_AUTH:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      REDIS_AUTH: ${REDIS_AUTH:-} # pdfsum: was a CHANGEME default
       LANGFUSE_BULLMQ_SKIP_REDIS_VERSION_CHECK: ${LANGFUSE_BULLMQ_SKIP_REDIS_VERSION_CHECK:-false}
       REDIS_TLS_ENABLED: ${REDIS_TLS_ENABLED:-false}
       REDIS_TLS_CA: ${REDIS_TLS_CA:-/certs/ca.crt}
@@ -136,26 +140,31 @@ services:
       LANGFUSE_IN_APP_AGENT_SANDBOX_AWS_LAMBDA_MICROVM_REGION: ${LANGFUSE_IN_APP_AGENT_SANDBOX_AWS_LAMBDA_MICROVM_REGION:-}
 
   langfuse-web:
-    image: docker.langfuse.com/langfuse/langfuse:${LANGFUSE_IMAGE_TAG:-4}
+    image: docker.langfuse.com/langfuse/langfuse:4.101.0 # pdfsum: exact version; was ${LANGFUSE_IMAGE_TAG:-4}
     restart: always
     depends_on: *langfuse-depends-on
     ports:
-      # pdfsum: host port is configurable (LANGFUSE_WEB_PORT in .env.langfuse), default 3000
-      - ${LANGFUSE_WEB_PORT:-3000}:3000
+      - ${LANGFUSE_WEB_PORT:-3000}:3000 # pdfsum: the port is configurable
+    healthcheck: # pdfsum: lets `up --wait` know it is ready
+      test: ["CMD-SHELL", "wget -qO /dev/null http://$$HOSTNAME:3000/api/public/health"] # the server listens on the container address, not on 127.0.0.1
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     environment:
       <<: *langfuse-worker-env
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-} # pdfsum: was a CHANGEME default
       LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT:-http://localhost:9090}
       LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: ${LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT:-http://minio:9000}
-      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-}
-      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-}
-      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-}
-      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-}
-      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-}
-      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-}
-      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-}
-      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-}
-      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-}
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-} # pdfsum: set from .env
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-} # pdfsum: set from .env
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-} # pdfsum: set from .env
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-} # pdfsum: set from .env
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-} # pdfsum: the same keys the worker uses
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-} # pdfsum: the same keys the worker uses
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-} # pdfsum: set from .env
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-} # pdfsum: set from .env
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-} # pdfsum: set from .env
       LANGFUSE_MARKDOWN_RENDER_CHARACTER_LIMIT: ${LANGFUSE_MARKDOWN_RENDER_CHARACTER_LIMIT:-}
       LANGFUSE_SKILL_MAX_BYTES: ${LANGFUSE_SKILL_MAX_BYTES:-}
       LANGFUSE_SKILL_MAX_FILES: ${LANGFUSE_SKILL_MAX_FILES:-}
@@ -185,56 +194,22 @@ services:
       LANGFUSE_AI_GATEWAY_ENABLED: ${LANGFUSE_AI_GATEWAY_ENABLED:-}
       LANGFUSE_AI_GATEWAY_ORGANIZATION_ID_ALLOWLIST: ${LANGFUSE_AI_GATEWAY_ORGANIZATION_ID_ALLOWLIST:-}
 
-  langfuse-ai-gateway:
-    # LANGFUSE_AI_GATEWAY_IMAGE_TAG overrides the shared tag, e.g. if a release lacks a gateway image.
-    image: docker.langfuse.com/langfuse/ai-gateway:${LANGFUSE_AI_GATEWAY_IMAGE_TAG:-${LANGFUSE_IMAGE_TAG:-4}}
-    restart: always
-    depends_on:
-      - langfuse-web
-    ports:
-      # LANGFUSE_AI_GATEWAY_PORT (a port number) sets the port inside the container and on the host.
-      - ${LANGFUSE_AI_GATEWAY_PORT:-3031}:${LANGFUSE_AI_GATEWAY_PORT:-3031}
-    environment:
-      # Fixed to the internal service: plain HTTP is allowed only because this address stays
-      # on the private Docker network, and Web's responses carry provider API keys.
-      # Left empty without a service key, so gateway images that predate
-      # LANGFUSE_AI_GATEWAY_ALLOW_MISSING_SERVICE_KEY also start unconfigured.
-      LANGFUSE_AI_GATEWAY_WEB_URL: ${LANGFUSE_AI_GATEWAY_SERVICE_KEY:+http://langfuse-web:3000}
-      LANGFUSE_AI_GATEWAY_ALLOW_HTTP_WEB_URL: "true"
-      LANGFUSE_AI_GATEWAY_LISTEN_ADDRESS: 0.0.0.0:${LANGFUSE_AI_GATEWAY_PORT:-3031}
-      # Without the key the gateway starts unconfigured: inference returns 503.
-      LANGFUSE_AI_GATEWAY_SERVICE_KEY: ${LANGFUSE_AI_GATEWAY_SERVICE_KEY:-}
-      LANGFUSE_AI_GATEWAY_ALLOW_MISSING_SERVICE_KEY: "true"
-      LANGFUSE_AI_GATEWAY_CONNECTION_DRAIN_TIMEOUT_SECONDS: ${LANGFUSE_AI_GATEWAY_CONNECTION_DRAIN_TIMEOUT_SECONDS:-30}
-      LANGFUSE_AI_GATEWAY_TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS: ${LANGFUSE_AI_GATEWAY_TELEMETRY_SHUTDOWN_TIMEOUT_SECONDS:-20}
-      LANGFUSE_LOG_LEVEL: ${LANGFUSE_AI_GATEWAY_LOG_LEVEL:-info}
-      # Counts keys' spend; without it, requests on a key with a spend limit return 503.
-      LANGFUSE_AI_GATEWAY_REDIS_URL: ${LANGFUSE_AI_GATEWAY_REDIS_URL:-redis://redis:6379}
-      LANGFUSE_AI_GATEWAY_REDIS_AUTH: ${LANGFUSE_AI_GATEWAY_REDIS_AUTH:-${REDIS_AUTH:?set it in .env.langfuse}} # pdfsum: dropped the default password
-    # Must exceed the connection drain plus the telemetry flush; raise it with either timeout.
-    stop_grace_period: ${LANGFUSE_AI_GATEWAY_STOP_GRACE_PERIOD:-60s}
-    healthcheck:
-      # Liveness, not /ready: a gateway without keys is unconfigured by design.
-      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:${LANGFUSE_AI_GATEWAY_PORT:-3031}/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
+  # pdfsum: langfuse-ai-gateway is removed: the app does not use it, and it published port 3031
 
   clickhouse:
     image: docker.io/clickhouse/clickhouse-server:26.3.62.3
     restart: always
     user: "101:101"
+    # pdfsum: refuse to start without a password (the image would allow none)
+    entrypoint: ["sh", "-c", "[ -n \"$$CLICKHOUSE_PASSWORD\" ] || { echo 'CLICKHOUSE_PASSWORD is not set. Run docker compose run --rm init first' >&2; exit 1; }; exec /entrypoint.sh"]
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-} # pdfsum: was a CHANGEME default
     volumes:
       - langfuse_clickhouse_data:/var/lib/clickhouse
       - langfuse_clickhouse_logs:/var/log/clickhouse-server
-    ports:
-      - 127.0.0.1:8123:8123
-      - 127.0.0.1:9000:9000
+    # pdfsum: not published (was 127.0.0.1:8123 and 9000)
     healthcheck:
       test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
       interval: 5s
@@ -243,17 +218,15 @@ services:
       start_period: 1s
 
   minio:
-    image: cgr.dev/chainguard/minio
+    image: cgr.dev/chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b # pdfsum: pinned by digest, was latest
     restart: always
     entrypoint: sh
     # create the 'langfuse' bucket before starting the service
-    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    command: -c '[ -n "$$MINIO_ROOT_PASSWORD" ] || { echo "MINIO_ROOT_PASSWORD is not set. Run docker compose run --rm init first" >&2; exit 1; }; mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
-    ports:
-      - 9090:9000
-      - 127.0.0.1:9091:9001
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-} # pdfsum: was a CHANGEME default
+    # pdfsum: not published (was 9090 and 127.0.0.1:9091)
     volumes:
       - langfuse_minio_data:/data
     healthcheck:
@@ -264,14 +237,16 @@ services:
       start_period: 1s
 
   redis:
-    image: docker.io/redis:7
+    image: docker.io/redis:7.4.12 # pdfsum: exact version, was 7
     restart: always
-    # CHANGEME: row below to secure redis password (pdfsum: password now comes from .env.langfuse; no comment on the next line, it is inside a YAML block)
-    command: >
-      --requirepass ${REDIS_AUTH:?set it in .env.langfuse}
-      --maxmemory-policy noeviction
-    ports:
-      - 127.0.0.1:6379:6379
+    # pdfsum: the password comes from .env; the container stops without it
+    command:
+      - sh
+      - -c
+      - '[ -n "$$REDIS_AUTH" ] || { echo "REDIS_AUTH is not set. Run docker compose run --rm init first" >&2; exit 1; }; exec redis-server --requirepass "$$REDIS_AUTH" --maxmemory-policy noeviction'
+    environment:
+      REDIS_AUTH: ${REDIS_AUTH:-} # pdfsum: from .env
+    # pdfsum: not published (was 127.0.0.1:6379)
     volumes:
       - langfuse_redis_data:/data
     healthcheck:
@@ -280,8 +255,8 @@ services:
       timeout: 10s
       retries: 10
 
-  postgres:
-    image: docker.io/postgres:${POSTGRES_VERSION:-17}
+  langfuse-postgres: # pdfsum: was postgres, which would clash with the app's postgres
+    image: docker.io/postgres:17.12 # pdfsum: exact version, was ${POSTGRES_VERSION:-17}
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
@@ -289,12 +264,12 @@ services:
       timeout: 3s
       retries: 10
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env.langfuse} # pdfsum: was a CHANGEME default
-      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:-} # pdfsum: was the app's POSTGRES_PASSWORD name; the app has its own
+      POSTGRES_DB: postgres
       TZ: UTC
       PGTZ: UTC
-    # pdfsum: host port 5432 is used by the app's own Postgres, so Langfuse's Postgres is not published
+    # pdfsum: not published (was 127.0.0.1:5432)
     volumes:
       - langfuse_postgres_data:/var/lib/postgresql/data
 

@@ -1,0 +1,117 @@
+# The whole local stack as one Compose project. Start it with `docker compose up -d --wait`,
+# stop it with `docker compose down`, remove it and its data with `docker compose down -v`.
+# Design: build_docs/specs/2026-12-22-self-contained-stack-design.md
+#
+# Secrets come from .env (made by `docker compose run --rm init`). This file parses without one;
+# a service that needs a secret it does not have stops with a message that says what to do.
+name: pdfsum
+
+include:
+  - compose.langfuse.yaml
+
+x-app-image: &app-image
+  build:
+    context: .
+    target: runtime
+  image: pdfsum-app:local
+  # Rebuild when the code changed; Docker's cache makes an unchanged build take seconds.
+  pull_policy: build
+
+services:
+  postgres:
+    image: postgres:16.16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pdfsum
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: pdfsum
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdfsum -d pdfsum"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    <<: *app-image
+    entrypoint: ["alembic"]
+    command: ["upgrade", "head"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ollama:
+    image: ollama/ollama:0.40.25
+    profiles: [ollama]
+    restart: unless-stopped
+    # Interim, until the worker (Task 1.7) depends on `migrate`. `up --wait` reports a
+    # one-shot job that exits 0 as a failure unless some service waits for it to complete.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  ollama-init:
+    image: ollama/ollama:0.40.25
+    profiles: [ollama]
+    restart: "no"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_SUMMARY_MODEL: ${OLLAMA_SUMMARY_MODEL:-bonsai-2:9b}
+      OLLAMA_JUDGE_MODEL: ${OLLAMA_JUDGE_MODEL:-bonsai-2:9b}
+    # A model that is already pulled is not downloaded again.
+    entrypoint:
+      - sh
+      - -c
+      - 'set -e; for model in "$$OLLAMA_SUMMARY_MODEL" "$$OLLAMA_JUDGE_MODEL"; do echo "Pulling $$model"; ollama pull "$$model"; done'
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  # `docker compose run --rm init`: writes .env with random secrets. Run it once.
+  init:
+    <<: *app-image
+    profiles: [init]
+    restart: "no"
+    working_dir: /work
+    volumes:
+      - .:/work
+    command: ["init-env"]
+
+  # `docker compose run --rm test`: ruff, mypy and pytest, with only Docker installed.
+  # It mounts the Docker socket so the database tests can start their own throwaway Postgres
+  # (Testcontainers). Only this opt-in service does that (design, section 4.1).
+  test:
+    build:
+      context: .
+      target: dev
+    image: pdfsum-app-dev:local
+    pull_policy: build
+    profiles: [test]
+    restart: "no"
+    # The socket is root-only inside Docker Desktop's VM.
+    user: root
+    working_dir: /app
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    entrypoint: ["sh", "-c"]
+    command: ['ruff check . && ruff format --check . && mypy && pytest -m "not live"']
+
+volumes:
+  pgdata:
+  ollama-models:

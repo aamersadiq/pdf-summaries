@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     # Secrets
     anthropic_api_key: SecretStr = SecretStr("")
-    database_url: SecretStr = SecretStr("postgresql://pdfsum:password@localhost:5432/pdfsum")
+    database_url: SecretStr = SecretStr("postgresql://pdfsum@postgres:5432/pdfsum")
 
     # Folders
     input_dir: Path = Path("./input")
@@ -33,9 +33,9 @@ class Settings(BaseSettings):
 
     # LLM provider ("fake" is for tests and demos only; never valid for an eval run)
     llm_provider: Literal["anthropic", "ollama", "fake"] = "ollama"
-    ollama_base_url: str = "http://host.docker.internal:11434"
-    ollama_summary_model: str = "qwen3.8:27b"
-    ollama_judge_model: str = "qwen3.8:27b"
+    ollama_base_url: str = "http://ollama:11434"
+    ollama_summary_model: str = "bonsai-2:9b"
+    ollama_judge_model: str = "bonsai-2:9b"
     ollama_max_pages_per_request: int = 10
 
     # Models and prompts (Claude)
@@ -53,7 +53,7 @@ class Settings(BaseSettings):
 
     # Tracing: self-hosted Langfuse
     langfuse_enabled: bool = True
-    langfuse_host: str = "http://host.docker.internal:3000"
+    langfuse_host: str = "http://langfuse-web:3000"
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_review_queue: str = "Summary review"

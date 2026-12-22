@@ -1,42 +1,65 @@
 # PDF Summaries
 
-Summarises ASX announcement PDFs with Claude and stores the summaries in PostgreSQL.
+Summarises ASX announcement PDFs and stores the summaries in PostgreSQL. A worker watches `input/`, summarises each PDF with Claude (or, for local development, a free model on Ollama), records the result, and moves the file to `processed/` or `failed/`.
 
-## Local setup
+Everything runs in one Docker Compose project: the database, a local LLM (Ollama), Langfuse (traces and review) and the worker. You need **Docker** and nothing else.
 
-You need Docker, [uv](https://docs.astral.sh/uv/) and Python 3.12+.
+## Quick start
 
-1. Copy `.env.example` to `.env`. Keep `LLM_PROVIDER=ollama` for local work.
-
-2. Start the app's Postgres:
+1. **Once:** create `.env` with random secrets.
 
    ```powershell
-   docker compose up -d postgres
+   docker compose run --rm init
    ```
 
-3. Install Ollama and pull the local models:
+   It prints the Langfuse web address and the admin login. The password is shown only this once; it is also in `.env`.
+
+2. **Start everything:**
 
    ```powershell
-   winget install Ollama.Ollama
-   ollama pull qwen3.8:27b
-   ollama pull bonsai-2:9b
-   ollama list
+   docker compose up -d --wait
    ```
 
-4. Start Langfuse (once; it keeps running in Docker). Its compose file is Langfuse's official one, pinned to a release. Copy `.env.langfuse.example` to `.env.langfuse` and fill in the random values first.
+   The first start downloads about 1 GB of Langfuse images and about 6 GB of model, so it takes a while. Later starts are quick.
 
-   ```powershell
-   docker compose -f docker-compose.langfuse.yml --env-file .env.langfuse up -d
-   ```
+3. Open Langfuse at http://localhost:3000 and sign in with the admin login. The `pdf-summaries` project and its API keys are already there.
 
-   It can take a few minutes the first time.
+## The three commands
 
-5. Open http://localhost:3000 (or the port in `LANGFUSE_WEB_PORT`), sign up (the first user becomes the admin), and create a project called `pdf-summaries`. Copy its API keys into `.env` as `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. If you changed the port, set `LANGFUSE_HOST` in `.env` to match.
+| What | Command | Your data |
+|---|---|---|
+| Start | `docker compose up -d --wait` | Kept from last time |
+| Stop | `docker compose down` | Kept: database, models and traces |
+| Remove everything | `docker compose down -v --remove-orphans` | **Deleted**: database, models and traces. Your PDFs in `input/`, `processed/` and `failed/` stay. |
 
-6. Check everything:
+## Check the code
 
-   ```powershell
-   uv run python scripts/check_local.py
-   ```
+```powershell
+docker compose run --rm test
+```
 
-   You should see four `OK` lines. A `FAIL` line says what to fix.
+This runs ruff, the format check, mypy and pytest, with only Docker installed. The database tests start their own throwaway Postgres, so the test service has access to the Docker socket. It is opt-in and never runs with the app.
+
+## Settings
+
+All settings are in `.env` (see `.env.example`; the keys below the "Docker Compose only" line are read by Compose, not by the app).
+
+- **Port 3000 busy?** Set `LANGFUSE_WEB_PORT` in `.env`. It is the only port the stack publishes.
+- **Use Claude instead of Ollama:** set `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=...` and `COMPOSE_PROFILES=` (empty) in `.env`.
+- **A bigger local model:** set `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (for example `qwen3.8:27b`). The next `up` pulls it. Ollama runs on the CPU in Docker, so big models are slow.
+
+## Develop on your machine
+
+Day-to-day work uses [uv](https://docs.astral.sh/uv/) and Python 3.12+:
+
+```powershell
+uv sync
+uv run pytest -m "not live"
+uv run ruff check . ; uv run ruff format --check . ; uv run mypy
+```
+
+The database tests use Testcontainers, so they need Docker but never touch the running stack.
+
+## Docs
+
+Build documentation is in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, `ARCHITECTURE.md`, `TECH_STACK.md`, and the specs and plans.

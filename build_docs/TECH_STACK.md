@@ -12,7 +12,11 @@ Last updated: 2026-12-22
 |---|---|---|
 | Python 3.12+ | All application code. Chosen over Node/TypeScript for its stronger PDF tooling (pypdf, pypdfium2) and evaluation ecosystem. | **Decided** (user, 2026-12-21) |
 | uv | Dependency management, virtualenv, lock file | Proposed |
-| Docker + Docker Compose | Runs the worker and PostgreSQL, locally and in production | Proposed |
+| Docker + Docker Compose | Runs the whole local stack as one project (`compose.yaml`, which includes `compose.langfuse.yaml`) | **Decided**, built in Task 0.3 |
+| `pdfsum-app` image (`Dockerfile`: Python 3.12 slim, uv 0.11.31, built from `uv.lock`, non-root) | Runs migrations, `init-env` and later the worker; its `dev` stage runs the `test` service | **Decided**, built in Task 0.3 |
+| `postgres:16.16` | The app database | **Decided** |
+| `ollama/ollama:0.40.25` | Local LLM server (see below) | **Decided** |
+| Langfuse v4.101.0 images (`langfuse`, `langfuse-worker`), `clickhouse-server:26.3.62.3`, `postgres:17.12`, `redis:7.4.12`, `chainguard/minio` (by digest) | Langfuse's services, from its official compose file. Every image is pinned, so a clone next year starts the same stack. | **Decided** |
 
 ## LLM: two providers, chosen by `LLM_PROVIDER`
 
@@ -20,9 +24,9 @@ Last updated: 2026-12-22
 |---|---|---|
 | **Anthropic Claude API** (`anthropic` SDK) | **Production.** The summary model is `claude-sonnet-5-5` and the judge model is `claude-opus-5-5`. PDFs are sent natively as `document` blocks (approach A). | Decided (approach A); models proposed |
 | **Ollama** (`ollama` Python client) | **Local development.** Free models running on the developer's machine, with no API cost. | **Decided** |
-| Local summary model: `qwen3.8:27b` (q4, about 18 GB) | Reads text and images, with a 256K context. Fits in this machine's 31 GB of RAM but runs slowly. | Proposed |
-| Lighter local option: `bonsai-2:9b` | Faster when you need quick turns while developing; lower quality. **Proposed as the compose default** (CPU-only in Docker), see the 2026-12-22 stack design. | Proposed |
-| Ollama Docker image (`ollama/ollama`, pinned tag) | The project's own local LLM server inside compose, with models in a named volume. Replaces a host install. | Proposed (2026-12-22 stack design) |
+| Local summary model option: `qwen3.8:27b` (q4, about 18 GB) | Reads text and images, with a 256K context. Fits in this machine's 31 GB of RAM but runs slowly, and more slowly still on a CPU. Set it in `.env`; the next `up` pulls it. | Option |
+| Local default model: `bonsai-2:9b` (about 6 GB) | Faster, so usable on CPU in Docker; lower quality than the 27B model. The default for both summary and judge. | **Decided** (user, 2026-12-22 design) |
+| Ollama Docker image `ollama/ollama:0.40.25` | The project's own local LLM server inside compose, with models in the `ollama-models` volume. Replaces a host install. 0.30.10 was too old to pull `bonsai-2:9b`. | **Decided**, built in Task 0.3 |
 | Local judge model: same as the summary model | Saves pulling a second large model. | Proposed |
 
 **How the providers differ:**
@@ -66,7 +70,7 @@ Last updated: 2026-12-22
 | Langfuse Python SDK (built on OpenTelemetry) + Langfuse public API | Sends traces and scores; manages the eval dataset and experiment runs; adds held summaries to the review queue and reads review decisions back | Proposed |
 | OpenTelemetry GenAI conventions | Span naming, so traces stay portable to other tools | Proposed |
 
-**Langfuse's footprint.** Its official Docker Compose setup runs 7 services: web, worker, AI Gateway, ClickHouse, MinIO (file storage), Redis and its own Postgres. That's about 1 GB of images, and Langfuse recommends 16 GB of memory for a machine running it. On this 31 GB machine, Langfuse plus the 18 GB `qwen3.8:27b` model is tight. Use `bonsai-2:9b` while Langfuse is running, or start Langfuse only when you need to look at traces.
+**Langfuse's footprint.** Its official Docker Compose setup runs 7 services: web, worker, AI Gateway, ClickHouse, MinIO (file storage), Redis and its own Postgres. We run six: the AI Gateway is removed, because the app does not use it. That's about 1 GB of images, and Langfuse recommends 16 GB of memory for a machine running it. On this 31 GB machine, Langfuse plus the 18 GB `qwen3.8:27b` model is tight. `bonsai-2:9b` is the default for that reason.
 
 **Production.** Langfuse says its Docker Compose setup is for local use and single test machines only. Production needs its Kubernetes (Helm) or cloud-provider setup, which will be decided with production hosting (not yet in scope).
 
@@ -151,22 +155,17 @@ A reason to revisit: the team that maintains this system works in .NET.
 
 ## Local setup (summary)
 
-> **Being replaced.** The steps below are how Phase 0 was first built. The approved-pending design ([specs/2026-12-22-self-contained-stack-design.md](specs/2026-12-22-self-contained-stack-design.md)) replaces them with `docker compose run --rm init` once, then `docker compose up -d --wait`, `docker compose down`, and `docker compose down -v --remove-orphans`.
+Everything runs in one Docker Compose project. You need Docker and nothing else (details in the README).
 
 ```powershell
-winget install Ollama.Ollama
-ollama pull qwen3.8:27b
-ollama pull bonsai-2:9b   # lighter; use it while Langfuse is running
+docker compose run --rm init          # once: writes .env with random secrets
+docker compose up -d --wait           # start everything; the first run downloads about 7 GB
+docker compose down                   # stop, keep data
+docker compose down -v --remove-orphans   # remove everything, including data
+docker compose run --rm test          # ruff, mypy and pytest, with only Docker
 ```
 
-Start Langfuse (once; it keeps running in Docker). Its compose file is kept in this repo as `docker-compose.langfuse.yml`, copied from Langfuse's official one (pinned to v4.101.0). Its secrets live in `.env.langfuse` (git-ignored; copy `.env.langfuse.example` and fill in random values):
-
-```powershell
-docker compose -f docker-compose.langfuse.yml --env-file .env.langfuse up -d
-```
-
-Open http://localhost:3000 (or the port set by `LANGFUSE_WEB_PORT` in `.env.langfuse`), sign up (the first user becomes the admin), create a project and copy its API keys into `.env` (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`). Then run `pdfsum langfuse setup` once to create the review queue and its `review_decision` score. Give each reviewer a Langfuse login.
-
-Then, in `.env`, set `LLM_PROVIDER=ollama`, and run `docker compose up`. The worker reaches Ollama at `OLLAMA_BASE_URL` (default `http://host.docker.internal:11434`) and Langfuse at `LANGFUSE_HOST` (default `http://host.docker.internal:3000`). When running `pdfsum` or `scripts/check_local.py` directly on the host, set both to `localhost` addresses in `.env` instead.
-
-Check everything is up with `uv run python scripts/check_local.py` (Postgres, Ollama and the model, Langfuse health, Langfuse keys).
+- **Langfuse** opens at `http://localhost:3000` (or `LANGFUSE_WEB_PORT`). Its organisation, `pdf-summaries` project, API keys and admin login are created on first start; `init` prints the admin login once. Then run `pdfsum langfuse setup` (Task 4.2 adds it as a compose service) to create the review queue. Give each reviewer a Langfuse login.
+- **Ollama** runs in the compose project (`ollama/ollama:0.40.25`, CPU only), and `ollama-init` pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (default `bonsai-2:9b`). For a Claude-only setup, set `COMPOSE_PROFILES=` and `LLM_PROVIDER=anthropic` in `.env`.
+- **Inside compose** the services reach each other by name: `postgres`, `ollama:11434` and `langfuse-web:3000`.
+- Run `pdfsum` commands with `docker compose run --rm <service> pdfsum ...` once the worker service exists (Task 1.7). Daily development uses `uv` on the host (see "Development environment").

@@ -29,9 +29,19 @@ def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 ENV_EXAMPLE = Path(__file__).parent.parent / ".env.example"
 
 
+# Keys below this line are read by Docker Compose, not by the app.
+COMPOSE_ONLY_MARKER = "# ==== Docker Compose only (not read by the app) ===="
+
+
+def _app_part_of_env_example() -> str:
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    assert COMPOSE_ONLY_MARKER in text
+    return text.split(COMPOSE_ONLY_MARKER)[0]
+
+
 def _env_example_keys() -> list[str]:
     keys = []
-    for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines():
+    for line in _app_part_of_env_example().splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             keys.append(line.split("=", 1)[0])
@@ -42,8 +52,10 @@ def test_env_example_keys_are_all_settings_fields() -> None:
     assert set(_env_example_keys()) == {name.upper() for name in Settings.model_fields}
 
 
-def test_env_example_values_equal_defaults() -> None:
-    from_file = Settings(_env_file=ENV_EXAMPLE)
+def test_env_example_values_equal_defaults(tmp_path: Path) -> None:
+    app_env = tmp_path / "app.env"
+    app_env.write_text(_app_part_of_env_example(), encoding="utf-8")
+    from_file = Settings(_env_file=app_env)
     defaults = Settings(_env_file=None)
     for name in Settings.model_fields:
         a, b = getattr(from_file, name), getattr(defaults, name)

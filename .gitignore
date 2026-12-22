@@ -2,8 +2,6 @@
 .env
 .env.*
 !.env.example
-!.env.langfuse.example
-.env.langfuse
 
 # Python
 __pycache__/
