@@ -40,3 +40,4 @@ Last updated: 2026-12-23
 - 2026-12-22: Phase 0 tasks done (Task 0.3 redo fixed in d7b2496, re-review clean). Gate 0 shown to the user.
 - 2026-12-23: Gate 0 approved by the user. Phase 1 started.
 - 2026-12-23: Phase 1 tasks 1.1–1.7 done and reviewed clean. Gate 1 is waiting for the user's approval.
+- 2026-12-24: Gate 1 checks run from a clean start (approved by the user): all passed. Waiting for the user's F5 check and approval.
