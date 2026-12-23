@@ -113,6 +113,8 @@ class Worker:
         self.tracer: Tracer = tracer if tracer is not None else NoopTracer()
         self._clock = clock
         self._tracker = StabilityTracker()
+        # Set by run_forever (SIGINT/SIGTERM): the tick ends after the current document.
+        self.stop = threading.Event()
 
     # --- the loop ---
 
@@ -132,6 +134,7 @@ class Worker:
 
         A failing tick (say, the database is briefly down) is logged and the loop goes on.
         """
+        self.stop = stop
         self.startup()
         log.info("worker_started", poll_interval_seconds=self.settings.poll_interval_seconds)
         while not stop.is_set():
@@ -148,10 +151,11 @@ class Worker:
 
         A row is handled at most once per tick, so a transient failure waits for the next
         tick (about ``POLL_INTERVAL_SECONDS``) instead of using up every attempt at once.
+        Once ``stop`` is set, no new row is claimed.
         """
         self._discover()
         handled: set[UUID] = set()
-        while True:
+        while not self.stop.is_set():
             with self.engine.begin() as conn:
                 claimed = repo.claim_next(
                     conn,

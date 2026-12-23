@@ -466,3 +466,22 @@ def test_final_failure_of_a_file_already_in_failed_dir_is_not_moved(
     assert row["status"] == "failed"
     assert row["file_path"] == before
     assert names(folders.failed_dir) == [Path(before).name]
+
+
+def test_stop_ends_the_tick_after_the_current_document(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    _drop_pdf(folders, "BHP_02795678.pdf")
+    stop = threading.Event()
+
+    def stop_after_first(claimed: Claimed, path: Path, n: int) -> SavedSummary:
+        stop.set()  # SIGTERM arrives while the first document is being summarised
+        return fake_summarise(claimed, path, n)
+
+    worker = Worker(folders, db, Scripted(stop_after_first))
+    _settle(worker)
+    worker.stop = stop
+    assert worker.tick() == 1
+    statuses = sorted(r["status"] for r in all_rows(db))
+    assert statuses == ["pending", "success"]  # the second waits for the next start
