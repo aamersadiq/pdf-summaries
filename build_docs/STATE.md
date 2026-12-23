@@ -26,6 +26,8 @@ Last updated: 2026-12-24
 
 ## Decided by the user
 
+- **The app database is reachable from the host, on loopback only:** `127.0.0.1:${POSTGRES_HOST_PORT:-5433}`, so desktop tools can connect. Decided by the user 2026-12-24 (Task 1.7e).
+
 - **The PDF folders sit under one parent folder:** `data/input`, `data/processed`, `data/failed`. Requested by the user 2026-12-24. Claude's call: the parent is `data/` by default and its host location is configurable (`PDF_DATA_DIR`). Task 1.7c.
 
 - **Fake (stand-in) summaries are never published:** they are saved as `pending_review` with the reason `fake_summary`. Decided by the user 2026-12-24.
@@ -114,3 +116,4 @@ Last updated: 2026-12-24
 - 2026-12-24: The user chose the shorter remove-everything command. Task 1.7d was dispatched to merge `compose.dev.yaml` into `compose.yaml`.
 - 2026-12-24: Task 1.7d is done and reviewed clean (362a7b0..f31c51e). `dev` now lives in `compose.yaml` and `compose.dev.yaml` is gone. Remove everything is `docker compose --profile "*" down -v --remove-orphans`. One fix round: a spec file had been committed with CRLF; it is back to LF, and `.gitattributes` (`eol=lf`) plus a line-ending test (R19) prevent a repeat. Claude checked: 207 passed; a dry run of the new command reaches all 8 volumes; nothing was deleted. **Gate 1 is ready.**
 - 2026-12-24: At the user's request, Claude edited `.env`: `LLM_PROVIDER=fake`, and `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR` set to `./data/...`. No secrets were touched or shown. A plain `up -d --wait` exits 0 and the worker is healthy. Gate 1 now waits only for the F5 check and the user's approval.
+- 2026-12-24: The user wants to browse the database with a desktop tool. Task 1.7e publishes `postgres` on `127.0.0.1:${POSTGRES_HOST_PORT:-5433}` (loopback only, configurable).
