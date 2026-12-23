@@ -8,17 +8,21 @@ Last updated: 2026-12-23
 
 - Stage: **Build, Phase 1** (see `STATUS.md`). Branch `feature/v1-pipeline`, run subagent-driven with a gate after each phase.
 - Design approved 2026-12-21; plan `plans/2026-12-21-pdf-summaries-plan.md` approved 2026-12-21; self-contained stack design `specs/2026-12-22-self-contained-stack-design.md` approved 2026-12-22.
-- Tasks 0.1–0.3 are done and reviewed clean. Task 0.3 fix round 1 is d7b2496. **Gate 0 approved by the user (2026-12-23).** Phase 1 (file pipeline) is running.
+- Tasks 0.1–0.3 are done and reviewed clean. Task 0.3 fix round 1 is d7b2496. **Gate 0 approved by the user (2026-12-23).** Phase 1 (file pipeline) is built: Tasks 1.1–1.7 are done and reviewed clean. **Gate 1 is waiting for the user.**
 - The SDD ledger is `.superpowers/sdd/2026-12-21-pdf-summaries-plan/progress.md` (git-ignored). On resume, read it and `git log`.
 - The user is new to building LLM systems: explain LLM ideas plainly.
 
 ## Next step
 
-1. Phase 1, Tasks 1.1 to 1.7, run subagent-driven. Follow the ledger for which task is current.
-2. Carry into the dispatches:
-   - DB test modules get `pytestmark = pytest.mark.integration`;
-   - Task 1.7 also fixes the stale design text (§5 "6 GB model" on first up, §7 call 4) and the ARCHITECTURE §7 typo, and builds the dev container.
-3. Then show Gate 1 to the user and wait for approval.
+1. **Gate 1 is waiting for the user.** All Phase 1 tasks (1.1–1.7) are done and reviewed clean.
+2. Open questions for the user, asked one at a time:
+   - (a) May Claude run the clean bring-up (`docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans`, then empty `processed/` and `failed/`, then `up`)? This deletes this project's database, traces and downloaded model.
+   - (b) The user changes `LLM_PROVIDER` in their own `.env` from `ollama` to `fake` until Task 2.5.
+   - (c) R14: should PDFs locked only against copying or printing (empty user password) be accepted?
+   - (d) Should fake summaries stay unpublished (`pending_review`)?
+   - (e) Should the remove-everything command be shortened by moving `dev` into `compose.yaml`?
+3. After (a): run the review's bring-up steps 1–9 (the ledger has them), then the demo drops, and show the `documents` table. The user presses F5 in VS Code by hand.
+4. Wait for the user's approval of Gate 1 before Phase 2.
 
 ## Decided by the user
 
@@ -95,3 +99,4 @@ Last updated: 2026-12-23
 - 2026-12-23: Task 1.6 complete (28a7312..8c2b45d): PDF tools (page count, text, split, extract, render); only real PDF damage counts as corrupt, file-access errors propagate so they can be retried. Open question for Gate 1: should PDFs encrypted only against copying or printing (no password needed to open) be accepted? Today every encrypted PDF fails, as the design says. Task 1.7 (worker, reconcile, compose jobs, dev container) started.
 - 2026-12-23: Task 1.7 built (8b1561a..986e9d4): worker loop, startup reconcile, `migrate`/`ollama-init`/`worker` services, dev container. Under review. Known open points: the clean `down -v` start needs the user's OK (it deletes the stack's data); `.env` has `LLM_PROVIDER=ollama`, which the Phase 1 worker refuses.
 - 2026-12-23: Task 1.7 review: needs fixes (fix round 1 running). Claude's rulings: the default `LLM_PROVIDER` is `fake` until Task 2.5, plus a worker healthcheck so `up --wait` is honest (R16); `init` records the project folder's owner as `APP_UID`/`APP_GID` and the worker runs as that user, so the PDF folders work on Linux (R15); `dev-venv` is declared in `compose.yaml` so one `down -v` removes everything; reconcile treats an identical finished copy as a completed move. **For the user at Gate 1:** change `LLM_PROVIDER` in their `.env` to `fake`; the clean bring-up (`down -v`, which deletes the stack data) needs their OK; whether to accept PDFs encrypted only against copying or printing; fake summaries currently count as published.
+- 2026-12-23: Task 1.7 is complete (8b1561a..1a28bbf, two fix rounds, review clean). Ruling R17: an identical leftover copy is removed only at startup, with a ctime guard; a re-drop gets a `duplicate` row. Claude checked the running stack: 197 tests pass on the host and in `test`; the worker is healthy as uid 10001 with 0 restarts; a new drop (`CBA_02790001.pdf`) went to `success` and `processed/` within a minute. The local-stack diagram now shows `test` and `dev`, and has a "How to read" text. Gate 1 is ready; it is waiting on the user's OK for the clean bring-up.

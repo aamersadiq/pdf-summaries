@@ -17,7 +17,7 @@ Last updated: 2026-12-23
 | Phase | State | Gate |
 |---|---|---|
 | 0. Foundations | **Done**, Gate 0 approved by the user (2026-12-23) | Gate 0: local stack up |
-| 1. File pipeline | **In progress** (started 2026-12-23) | Gate 1: rows and file moves correct |
+| 1. File pipeline | **Tasks done; Gate 1 waiting for the user** (started 2026-12-23) | Gate 1: rows and file moves correct |
 | 2. Summarisation | Not started | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
 | 4. Langfuse | Not started | Gate 4: review in Langfuse syncs back |
@@ -39,3 +39,4 @@ Last updated: 2026-12-23
 - 2026-12-22: Task 0.3 redone: one self-contained Compose project (Postgres, Ollama, Langfuse, one-shot jobs, test runner), `docker compose run --rm init` then `up -d --wait`. Awaiting review, then Gate 0.
 - 2026-12-22: Phase 0 tasks done (Task 0.3 redo fixed in d7b2496, re-review clean). Gate 0 shown to the user.
 - 2026-12-23: Gate 0 approved by the user. Phase 1 started.
+- 2026-12-23: Phase 1 tasks 1.1–1.7 done and reviewed clean. Gate 1 is waiting for the user's approval.

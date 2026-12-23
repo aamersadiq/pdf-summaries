@@ -45,6 +45,13 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 
 ![Self-contained local stack](../diagrams/local-stack.drawio.svg)
 
+**How to read the diagram.** The large grey box is the one Docker Compose project, `pdfsum`. Everything inside it shares one private network.
+- **Top row (dashed grey):** jobs that run once and exit. `init` writes `.env`, `migrate` builds the database tables, `ollama-init` downloads the local models, and `langfuse-setup` creates the review queue.
+- **Middle row:** the parts that keep running. The `worker` (blue) polls `input/`, writes to `postgres` (green) and calls a model. It calls `ollama` (orange) when `LLM_PROVIDER=ollama`, or the Claude API (red, outside) when `LLM_PROVIDER=anthropic`. The dashed `test, dev` box runs only when a developer asks: `test` runs the quality checks, and `dev` is the dev container used for debugging.
+- **Bottom box (purple):** Langfuse's own services, from its official compose file. Only `langfuse-web` is reachable from outside, through one published port, which the reviewer's browser uses.
+- **Right side:** the project folders `input/`, `processed/` and `failed/` are mounted into the worker. Your PDFs live there and are never deleted by the clean-up command.
+- **Footer:** `docker compose down` keeps the data in named volumes; `down -v` deletes it.
+
 ### 4.1 Services (compose project `pdfsum`)
 
 | Service | Image | Role | Runs |
@@ -58,6 +65,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 | `worker` | the app image | `pdfsum run` | Always; added in Phase 1 with the worker |
 | `init` | the app image | Writes `.env` with random secrets | Only on `docker compose run --rm init` (profile `init`) |
 | `test` | the app image, `dev` stage | Lint, format check, type check and tests: `ruff check`, `ruff format --check`, `mypy`, `pytest -m "not live"` | Only on `docker compose run --rm test` (profile `test`). Added 2026-12-22 (user) |
+| `dev` | the app image, `dev` stage | The dev container: VS Code opens the code inside it and the debugger runs there | Only when a developer opens the dev container (profile `dev`, `compose.dev.yaml`). Added in Task 1.7 |
 
 - **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `init` and `test` need it (`migrate` later). It has two final stages:
   - `runtime`: production libraries only (`--no-dev`). The worker, `migrate`, `init` and `langfuse-setup` use it.
