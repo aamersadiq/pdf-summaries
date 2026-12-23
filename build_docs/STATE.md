@@ -31,7 +31,7 @@ Last updated: 2026-12-23
 - Tracing and evaluations are in v1.
 - **Flagged summaries are held back** until a person approves them (design §6.11). Answered 2026-12-21.
 - **The website looks summaries up by the ASX announcement ID**, stored as the `asx_announcement_id` column, unique. Answered 2026-12-21.
-- **The announcement ID is in the PDF's filename.** Answered 2026-12-21. Designer's calls: the default pattern is the first 8 digits (`ASX_ID_PATTERN`); a file with no ID goes to `failed/`; the same ID with different content goes to `failed/` as a conflict.
+- **The announcement ID is in the PDF's filename.** Answered 2026-12-21. Designer's calls: the default pattern (`ASX_ID_PATTERN`) is an 8-digit run not touching other digits, `(?<!\d)(\d{8})(?!\d)`; two different 8-digit runs fail as `ambiguous_announcement_id` (plan decision, built in Task 1.3); a file with no ID goes to `failed/`; the same ID with different content goes to `failed/` as a conflict.
 - **Low volume; a few minutes per summary is fine.** One worker, one document at a time. Answered 2026-12-21.
 - **Summary length scales with the document.** Up to 20 pages: headline, 3–6 points and key figures. Over 20 pages: the same, plus 3–7 sections of 2–5 points (design §6.3). Answered 2026-12-21.
 - The test set's "must include" facts are **drafted by the model**, then checked by a person.
