@@ -14,13 +14,15 @@ class IdResult(NamedTuple):
 
 @lru_cache(maxsize=8)
 def _compile(pattern: str) -> re.Pattern[str]:
-    return re.compile(pattern)
+    return re.compile(pattern, re.ASCII)
 
 
 def parse_announcement_id(filename: str, pattern: str) -> IdResult:
     """Find the ID in `filename`.
 
-    Uses the pattern's first capture group, or the whole match if it has none.
+    Matching is ASCII-only (`re.ASCII`), so a digit class never matches Arabic-Indic or
+    full-width digits. Uses the pattern's first capture group (only the first),
+    or the whole match if it has none.
     The same value twice is fine. Two different values are ambiguous, and we
     never guess between them.
     """

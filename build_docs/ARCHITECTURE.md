@@ -229,7 +229,7 @@ All configuration comes from the environment. `.env.example` documents every key
 |---|---|
 | Secrets | `ANTHROPIC_API_KEY`, `DATABASE_URL` |
 | Folders | `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR`, `EVAL_DATASET_DIR` |
-| Announcement ID | `ASX_ID_PATTERN` (default `(?<!\d)(\d{8})(?!\d)`: exactly 8 digits in the filename; more than one different match fails the file as `ambiguous_announcement_id`) |
+| Announcement ID | `ASX_ID_PATTERN` (default `(?<!\d)(\d{8})(?!\d)`: exactly 8 ASCII digits in the filename; only the first capture group is used; more than one different match fails the file as `ambiguous_announcement_id`) |
 | Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS=10`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900` |
 | LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
 | Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION` |

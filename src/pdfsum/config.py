@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     @classmethod
     def _valid_regex(cls, value: str) -> str:
         try:
-            re.compile(value)
+            re.compile(value, re.ASCII)
         except re.error as exc:
             raise ValueError(f"ASX_ID_PATTERN is not a valid regular expression: {exc}") from exc
         return value
