@@ -563,7 +563,7 @@ Show the `documents` table. Update STATUS and STATE. **Wait for approval.**
 
 **Interfaces:**
 - Produces: `record_calls(conn, doc_id: UUID, calls: list[CallRecord], prompt_version: str, prices: dict) -> tuple[int, int, Decimal]`. It inserts one `llm_calls` row per call (including failed ones) and returns the input tokens, output tokens and cost, which are summed onto `documents`.
-- The worker's real `SummariseFn` calls `summarise_document` through `make_llm_client(settings, "summary")`, records the calls, and returns a `SavedSummary` (`summary.model_dump()`, markdown, type, model, prompt version). `save_success` gets `review_state="not_needed"`; Phase 3 changes that.
+- The worker's real `SummariseFn` calls `summarise_document` through `make_llm_client(settings, "summary")`, records the calls, and returns a `SavedSummary` (`summary.model_dump()`, markdown, type, model, prompt version). `save_success` gets `review_state="not_needed"` and `claimed_attempts=claimed.attempts` (the fencing token from Task 1.5); Phase 3 changes the review state.
 
 - [ ] **Step 1: Write failing tests:**
   - `test_calls_recorded_with_cost`;
