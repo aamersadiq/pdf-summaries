@@ -22,9 +22,11 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
 
    The first start downloads about 1 GB of images and the local model (about 3 GB for the default `bonsai-2:9b`), so it takes a while. Later starts are quick: the model stays in its volume and is not downloaded again.
 
-   **Until Phase 2** the worker has only the fake summariser, which writes a fixed placeholder summary. Set `LLM_PROVIDER=fake` in `.env` to run it; with any other value the worker stops at start and says why.
+   **Until Phase 2** the worker has only the fake summariser, which writes a fixed placeholder summary, and `LLM_PROVIDER=fake` is the default. A `.env` made before this change may still say `LLM_PROVIDER=ollama`: set it to `fake`. With any other value the worker stops at start and says why, and `up --wait` fails, because the worker never becomes healthy.
 
 3. Open Langfuse at http://localhost:3000 and sign in with the admin login. The `pdf-summaries` project and its API keys are already there.
+
+   The worker is healthy only while its loop runs: it touches a heartbeat file on every loop, and its healthcheck (`pdfsum healthcheck`) fails once that is older than two poll intervals.
 
 4. Drop PDFs into `input/`. Within about a minute each one is recorded in the database and moved to `processed/` or `failed/` (renamed `<document_id>_<name>`).
 
@@ -34,7 +36,11 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
 |---|---|---|
 | Start | `docker compose up -d --wait` | Kept from last time |
 | Stop | `docker compose down` | Kept: database, models and traces |
-| Remove everything | `docker compose down -v --remove-orphans` | **Deleted**: database, models and traces. Your PDFs in `input/`, `processed/` and `failed/` stay. |
+| Remove everything | `docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans` | **Deleted**: database, models, traces and the dev container's `.venv`. Your PDFs in `input/`, `processed/` and `failed/` stay. |
+
+Why the long last command: `down -v` only removes the volumes of services it knows about, in the files it loaded and the profiles that are on. Naming both files and every profile (`"*"`) also removes the dev container and its `dev-venv` volume, and `ollama-models` when `COMPOSE_PROFILES` is empty. Images stay; add `--rmi all` to remove them too (they are downloaded again on the next `up`).
+
+If the dev container is running, plain `docker compose down` stops everything else but leaves the dev container and the network (it says "Resource is still in use"). Add `--remove-orphans` to stop the dev container as well.
 
 ## The worker
 
@@ -56,12 +62,13 @@ docker compose run --rm test
 
 This runs ruff, the format check, mypy and pytest, with only Docker installed. The database tests start their own throwaway Postgres, so the test service has access to the Docker socket. It is opt-in and never runs with the app.
 
-**The stack itself.** `$env:PDFSUM_STACK_TESTS="1"; uv run pytest tests/test_stack.py` (or the same inside the dev container) checks that `docker compose up -d --wait` exits 0 with and without the `ollama` profile, and that a `down` and `up` do not download the model again. It restarts the running stack but never deletes data. To check from a clean state, run `docker compose down -v --remove-orphans` first (this **deletes** the database, the model and the traces).
+**The stack itself.** `$env:PDFSUM_STACK_TESTS="1"; uv run pytest tests/test_stack.py` (or the same inside the dev container) checks that `docker compose up -d --wait` exits 0 with and without the `ollama` profile, and that a `down` and `up` do not download the model again. It restarts the running stack but never deletes data. To check from a clean state, run `docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans` first (this **deletes** the database, the model and the traces).
 
 ## Settings
 
 All settings are in `.env` (see `.env.example`; the keys below the "Docker Compose only" line are read by Compose, not by the app).
 
+- **Linux hosts:** the worker runs as the owner of the project folder (`APP_UID` and `APP_GID`, written by `init`), so it can write `input/`, `processed/` and `failed/`. The three folders come with the clone (each holds a `.gitkeep`), so Docker never creates them as root. On Docker Desktop the worker runs as the image's own user (10001). It never runs as root.
 - **Port 3000 busy?** Set `LANGFUSE_WEB_PORT` in `.env`. It is the only port the stack publishes.
 - **Use Claude instead of Ollama:** set `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=...` and `COMPOSE_PROFILES=` (empty) in `.env`.
 - **A bigger local model:** set `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (for example `qwen3.8:27b`). The next `up` pulls it. Ollama runs on the CPU in Docker, so big models are slow.
@@ -83,6 +90,8 @@ You need Docker Desktop and VS Code with the **Dev Containers** extension. No Py
    Stop the stack's own worker first (`docker compose stop worker`) so the two do not race for the same files. Closing VS Code leaves the stack running.
 
 The dev container has its own `.venv` in a Docker volume, because the one on a Windows host cannot run in Linux.
+
+The dev container runs as root, because it needs the Docker socket for the database tests. On a Linux host, files it creates in the repo are therefore owned by root. The worker can still move PDFs the dev container dropped, because moving a file depends on the folder's permissions, not the file's.
 
 ### With uv on your machine (alternative)
 

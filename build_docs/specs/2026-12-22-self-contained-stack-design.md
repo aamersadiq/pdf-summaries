@@ -19,7 +19,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
   |---|---|---|
   | Start everything | `docker compose up -d --wait` | Kept from last time |
   | Stop everything | `docker compose down` | Kept |
-  | Remove everything | `docker compose down -v --remove-orphans` | Deleted: database, models, traces |
+  | Remove everything | `docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans` (Task 1.7 fix round 1: both files and every profile, so the dev container's volume and `ollama-models` with the profile off go too) | Deleted: database, models, traces |
 
   On a fresh clone, run `docker compose run --rm init` once first (see §4.3).
 - **No manual steps.** Models, the database schema, the Langfuse organisation, project, API keys, admin login, review queue and score config are all created automatically.
@@ -149,4 +149,6 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 - **`init` writes `.env` as root and hands it to the folder's owner.** The image runs as a non-root user (uid 10001), which cannot write into a repo folder owned by the host user on Linux. `init` runs as root only for this one-off command; `init-env` writes the file atomically with mode 0600 and chowns it to the owner of the mounted folder. This needs no host variables, and works on Linux and on Docker Desktop.
 - **`test` stays root** (designer's call 5): the Docker socket's group id differs between hosts, and passing it with `group_add` would be a manual setting. Only this opt-in service runs as root.
 - **`langfuse-web` is published on `127.0.0.1` only**, on a configurable port.
+- **The worker runs as the project folder's owner (Task 1.7 fix round 1, ruling R15).** On a Linux host the bind-mounted PDF folders belong to the host user, and the image's user (10001) could not write them. `init` writes `APP_UID` and `APP_GID` (compose-only keys) from the folder's owner, or 10001 when the folder is owned by root (Docker Desktop shows bind mounts as root), and `worker` and `migrate` run as `${APP_UID:-10001}:${APP_GID:-10001}`. The image needs no writable home; the heartbeat lives in `/tmp`. `input/`, `processed/` and `failed/` are in git with a `.gitkeep`, so Docker never creates them as root. The dev container stays root (Docker socket); files it creates are root-owned on Linux, and the worker can still move them, because a move depends on the folder's permissions.
+- **Worker healthcheck (ruling R16).** The worker touches a heartbeat file (`HEARTBEAT_FILE`, in `/tmp`) on every loop and while idle; `pdfsum healthcheck` is the compose healthcheck. So `up --wait` fails when the worker crash-loops, instead of reporting success.
 - **Pinned bases:** `python:3.12.16-slim` by digest, and every image tag is exact (see TECH_STACK.md).
