@@ -5,11 +5,20 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Row, desc, insert, select, update
+from sqlalchemy import Connection, Row, desc, func, insert, select, update
 
 from pdfsum.db.schema import DocStatus, documents
 
 _LIVE = (DocStatus.success, DocStatus.pending, DocStatus.processing)
+
+
+def find_by_file_path(conn: Connection, file_path: Path) -> Row[Any] | None:
+    return conn.execute(select(documents).where(documents.c.file_path == str(file_path))).first()
+
+
+def lock_content(conn: Connection, sha: str) -> None:
+    """Hold a transaction-long lock for this content, so only one worker decides at a time."""
+    conn.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(sha, 0))))
 
 
 def find_by_asx_id(conn: Connection, asx_id: str) -> Row[Any] | None:
@@ -21,8 +30,7 @@ def find_live_by_hash(conn: Connection, sha: str) -> Row[Any] | None:
     rows: Sequence[Row[Any]] = conn.execute(
         select(documents)
         .where(documents.c.content_sha256 == sha, documents.c.status.in_(_LIVE))
-        .order_by(documents.c.status == DocStatus.success, desc(documents.c.created_at))
-        .order_by(desc(documents.c.created_at))
+        .order_by(desc(documents.c.status == DocStatus.success), desc(documents.c.created_at))
     ).all()
     return rows[0] if rows else None
 

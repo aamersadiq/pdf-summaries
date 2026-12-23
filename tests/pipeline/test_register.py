@@ -200,23 +200,21 @@ def test_failed_move_restores_file_path(
     assert path.exists()
 
 
+@pytest.mark.parametrize(("id_a", "id_b"), [(ID_A, ID_A), (ID_A, ID_B)])
 def test_two_workers_same_content_one_new_one_duplicate(
-    engine: Engine, settings: Settings, monkeypatch: pytest.MonkeyPatch
+    engine: Engine, settings: Settings, monkeypatch: pytest.MonkeyPatch, id_a: str, id_b: str
 ) -> None:
-    a = drop(settings, f"a_{ID_A}.pdf", b"one")
-    b = drop(settings, f"b_{ID_A}.pdf", b"one")
+    a = drop(settings, f"a_{id_a}.pdf", b"one")
+    b = drop(settings, f"b_{id_b}.pdf", b"one")
     barrier = threading.Barrier(2, timeout=20)
-    seen = threading.local()
-    real = register_module._lookup
+    real = sha256_file
 
-    def synced(*args: Any, **kwargs: Any) -> Any:
-        result = real(*args, **kwargs)
-        if not getattr(seen, "waited", False):  # both read "nothing there" before either writes
-            seen.waited = True
-            barrier.wait()
-        return result
+    def synced(path: Path) -> str:
+        sha = real(path)
+        barrier.wait()  # both workers start deciding at the same moment
+        return sha
 
-    monkeypatch.setattr(register_module, "_lookup", synced)
+    monkeypatch.setattr(register_module, "sha256_file", synced)
     results: list[RegisterOutcome] = []
     errors: list[BaseException] = []
 
@@ -235,3 +233,33 @@ def test_two_workers_same_content_one_new_one_duplicate(
     assert not errors
     assert sorted(results) == [RegisterOutcome.DUPLICATE, RegisterOutcome.NEW]
     assert count(engine) == 2
+
+
+def test_registering_the_same_path_twice_is_a_no_op(
+    engine: Engine, conn: Connection, settings: Settings
+) -> None:
+    path = drop(settings, f"a_{ID_A}.pdf", b"one")
+    _, doc_id = register_file(conn, path, settings)
+    outcome, again = register_file(conn, path, settings)
+    assert outcome is RegisterOutcome.ALREADY_REGISTERED
+    assert again == doc_id
+    assert count(engine) == 1
+    assert path.exists()
+    assert row(engine, doc_id)["status"] == "pending"
+
+
+def test_duplicate_of_points_at_success_row_not_newer_pending(
+    engine: Engine, conn: Connection, settings: Settings
+) -> None:
+    _, success_id = register_file(conn, drop(settings, f"a_{ID_A}.pdf", b"one"), settings)
+    with engine.begin() as c:
+        c.execute(text("UPDATE documents SET status='success'"))
+        c.execute(
+            text(
+                "INSERT INTO documents (original_name, file_path, content_sha256, status)"
+                " SELECT 'p.pdf', 'input/p.pdf', content_sha256, 'pending' FROM documents"
+            )
+        )
+    outcome, dup = register_file(conn, drop(settings, f"b_{ID_B}.pdf", b"one"), settings)
+    assert outcome is RegisterOutcome.DUPLICATE
+    assert row(engine, dup)["duplicate_of"] == success_id
