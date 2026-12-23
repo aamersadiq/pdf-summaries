@@ -152,7 +152,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 | column | type | notes |
 |---|---|---|
 | id | uuid PK | |
-| asx_announcement_id | text null | **the lookup key the website uses**; read from the filename; unique where not null (a file with no ID, or an ambiguous one, stores NULL) |
+| asx_announcement_id | text null | **the lookup key the website uses**; read from the filename; unique where not null (a file with no ID, an ambiguous one, or an ID already used by different content stores NULL in its `failed` row, with the reason in `last_error`; a `duplicate` row also stores NULL, because the original keeps the ID) |
 | original_name | text | |
 | file_path | text | current location; always kept in step with moves |
 | content_sha256 | char(64) | indexed; unique among `success` rows |

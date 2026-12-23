@@ -1,26 +1,8 @@
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Connection
-from testcontainers.community.postgres import PostgresContainer
 from tests.db.helpers import rolled_back_connection
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture(scope="session")
-def pg_url() -> Iterator[str]:
-    """A throwaway Postgres 16 with migrations applied to head."""
-    with PostgresContainer("postgres:16", driver=None) as pg:
-        url = pg.get_connection_url()
-        cfg = Config(str(ROOT / "alembic.ini"))
-        cfg.set_main_option("script_location", str(ROOT / "migrations"))
-        cfg.attributes["url"] = url
-        command.upgrade(cfg, "head")
-        yield url
 
 
 @pytest.fixture
