@@ -1,12 +1,17 @@
 """File helpers: hashing, spotting finished copies, and moving files."""
 
+import errno
 import hashlib
 import os
 import shutil
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 _CHUNK_BYTES = 1024 * 1024
+# Errors that mean "cannot hard-link here"; anything else is a real failure.
+_NO_HARD_LINK_ERRNOS = frozenset(
+    {errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS}
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -38,7 +43,7 @@ class StabilityTracker:
         current: dict[Path, tuple[int, int, float]] = {}
         stable: list[Path] = []
         for path in sorted(input_dir.iterdir()):
-            if path.suffix.lower() != ".pdf":
+            if path.name.startswith((".", "~")) or path.suffix.lower() != ".pdf":
                 continue
             try:
                 if not path.is_file():
@@ -61,31 +66,61 @@ class StabilityTracker:
 def move_into(src: Path, dest_dir: Path, document_id: UUID) -> Path:
     """Move ``src`` to ``dest_dir/<document_id>_<name>`` and return the new path.
 
-    Never overwrites: raises ``FileExistsError`` if the target exists. A plain
-    check-then-``rename`` is not safe because on Linux ``rename`` silently
-    replaces an existing file, and another process could create the target
-    between the check and the rename. ``os.link`` fails atomically if the
-    target exists, so we hard-link to the new name, then remove the old one.
-    If the link cannot be made across folders or drives (``OSError`` other
-    than "exists"), we copy to a temporary name next to the target, link that
-    into place the same way, and then remove the temporary file and the source.
+    Never overwrites: raises ``FileExistsError`` if a different file is already
+    at the target. A plain check-then-``rename`` is not safe because on Linux
+    ``rename`` silently replaces an existing file, and another process could
+    create the target between the check and the rename. ``os.link`` fails
+    atomically if the target exists, so we hard-link to the new name, then
+    remove the old one.
+
+    Safe to retry after a crash. If the process died between the link and the
+    unlink, ``src`` and the target are the same file; the retry just removes
+    ``src`` and returns the target.
+
+    If hard links are not possible (another drive, or a share or bind mount
+    that refuses them), we create the target with ``open(..., "xb")``, which
+    is also atomic and never overwrites, copy into it, and fsync it before
+    removing ``src``, so a power cut cannot lose the file.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / f"{document_id}_{src.name}"
     try:
         os.link(src, target)
     except FileExistsError:
-        raise
-    except OSError:
+        if not os.path.samefile(src, target):
+            raise
+    except OSError as exc:
+        if exc.errno not in _NO_HARD_LINK_ERRNOS:
+            raise
         _copy_into_place(src, target)
     src.unlink()
     return target
 
 
 def _copy_into_place(src: Path, target: Path) -> None:
-    tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-    shutil.copy2(src, tmp)
+    # "xb" raises FileExistsError if the target exists (O_EXCL), so no overwrite.
+    with src.open("rb") as r, target.open("xb") as w:
+        try:
+            shutil.copyfileobj(r, w, _CHUNK_BYTES)
+            w.flush()
+            os.fsync(w.fileno())
+        except BaseException:
+            w.close()
+            target.unlink(missing_ok=True)  # never leave a partial file behind
+            raise
+    shutil.copystat(src, target)
+    _fsync_dir(target.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Flush a directory entry to disk. Not possible on every platform."""
     try:
-        os.link(tmp, target)  # raises FileExistsError if target appeared
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
     finally:
-        tmp.unlink(missing_ok=True)
+        os.close(fd)

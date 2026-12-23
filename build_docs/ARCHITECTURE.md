@@ -90,7 +90,7 @@ How one PDF moves through the system, with every decision point. It also marks w
 - **trace tag:** a label for filtering traces, such as `failed` or `held-for-review`.
 
 *Walking through it:*
-1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing for two scans.
+1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped.
 2. **Register** (span `register`). Everything from here to "Save" sits inside one `summarise-document` trace, one trace per attempt. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
 3. **Claim** (span `claim`). The worker locks the row and counts the attempt.
 4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`).
@@ -113,7 +113,7 @@ Every score is also saved in Postgres, which is the official record; Langfuse is
 
 | Component | What it does | Status |
 |---|---|---|
-| **Folders** `input/`, `processed/`, `failed/` | `input/` is where PDFs arrive. Each PDF ends up in `processed/` or `failed/`, renamed `<document_id>_<original_name>.pdf`. Local disk or a mounted share. | v1 |
+| **Folders** `input/`, `processed/`, `failed/` | `input/` is where PDFs arrive. Each PDF ends up in `processed/` or `failed/`, renamed `<document_id>_<original_name>.pdf`. Local disk or a mounted share. **Moves never overwrite a file** (`pipeline/files.py`): the worker hard-links the PDF to its new name, which fails atomically if the name is taken, then deletes the original. Where hard links are not allowed (some network shares and bind mounts), it copies into a new file created exclusively and flushes it to disk before deleting the original. A move retried after a crash finishes cleanly, because the original and the target are then the same file. | v1 |
 | **Worker** | A Python process that polls `input/` every 30s and runs each PDF through the steps: discover → register → claim → summarise → checks → save → move. It handles one document at a time; sections of a large document can run in parallel. | v1 |
 | **LLM provider** | Chosen by `LLM_PROVIDER`. **Production: Claude API.** The summary model takes PDFs natively; the judge model grades summaries. **Local development: Ollama** with free models: pages go in as images plus text, at no cost. Model names are configuration. | v1 |
 | **PostgreSQL** | The app's own container (`postgres:16.16`, volume `pgdata`, no host port). Holds documents, summaries, review state, the LLM call trace and evaluation results. It is the single source of truth. | v1 |
@@ -230,7 +230,7 @@ All configuration comes from the environment. `.env.example` documents every key
 | Secrets | `ANTHROPIC_API_KEY`, `DATABASE_URL` |
 | Folders | `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR`, `EVAL_DATASET_DIR` |
 | Announcement ID | `ASX_ID_PATTERN` (default: first 8 digits in the filename) |
-| Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900` |
+| Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS=10`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900` |
 | LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
 | Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION` |
 | Large documents | `MAX_PAGES_PER_REQUEST=100`, `SECTION_PAGES=40`, `LONG_DOC_PAGES=20` |

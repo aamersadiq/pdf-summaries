@@ -1,3 +1,4 @@
+import errno
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -121,3 +122,78 @@ def test_move_into_refuses_overwrite(tmp_path: Path) -> None:
         move_into(src, dest, doc_id)
     assert existing.read_bytes() == b"old"
     assert src.read_bytes() == b"new"
+
+
+def test_move_into_retry_after_crash_between_link_and_unlink(tmp_path: Path) -> None:
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"data")
+    dest = tmp_path / "processed"
+    dest.mkdir()
+    doc_id = uuid4()
+    target = dest / f"{doc_id}_a.pdf"
+    os.link(src, target)  # the state a crash leaves behind
+    assert move_into(src, dest, doc_id) == target
+    assert not src.exists()
+    assert target.read_bytes() == b"data"
+
+
+@pytest.mark.parametrize("code", [errno.EXDEV, errno.EPERM])
+def test_move_into_falls_back_to_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def no_link(*_a: object, **_k: object) -> None:
+        raise OSError(code, "no link")
+
+    monkeypatch.setattr("pdfsum.pipeline.files.os.link", no_link)
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"data")
+    dest = tmp_path / "processed"
+    doc_id = uuid4()
+    new = move_into(src, dest, doc_id)
+    assert new.read_bytes() == b"data"
+    assert not src.exists()
+    assert [p.name for p in dest.iterdir()] == [new.name]
+
+
+@pytest.mark.parametrize("code", [errno.EXDEV, errno.EPERM])
+def test_fallback_refuses_overwrite_and_keeps_src(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def no_link(*_a: object, **_k: object) -> None:
+        raise OSError(code, "no link")
+
+    monkeypatch.setattr("pdfsum.pipeline.files.os.link", no_link)
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"new")
+    dest = tmp_path / "processed"
+    dest.mkdir()
+    doc_id = uuid4()
+    existing = dest / f"{doc_id}_a.pdf"
+    existing.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        move_into(src, dest, doc_id)
+    assert existing.read_bytes() == b"old"
+    assert src.read_bytes() == b"new"
+    assert [p.name for p in dest.iterdir()] == [existing.name]
+
+
+def test_unrelated_oserror_is_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(*_a: object, **_k: object) -> None:
+        raise OSError(errno.EACCES, "denied")
+
+    monkeypatch.setattr("pdfsum.pipeline.files.os.link", denied)
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"data")
+    with pytest.raises(OSError, match="denied"):
+        move_into(src, tmp_path / "processed", uuid4())
+    assert src.exists()
+
+
+@pytest.mark.parametrize("name", ["~$x.pdf", "._x.pdf", ".x.pdf"])
+def test_hidden_and_lock_files_skipped(tmp_path: Path, name: str) -> None:
+    (tmp_path / name).write_bytes(b"x")
+    t = StabilityTracker()
+    t.stable_files(tmp_path, now=100.0, stable_seconds=10)
+    assert t.stable_files(tmp_path, now=110.0, stable_seconds=10) == []
