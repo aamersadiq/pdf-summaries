@@ -182,8 +182,19 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 
 - **llm_calls:** one row per model call.
   - Columns: id, document_id, kind (single, section, combine, judge), section_index, page_range, model, prompt_version, input_tokens, output_tokens, cache_read_tokens, cost_usd, latency_ms, outcome (ok or error type), error, provider_request_id, created_at.
-- **eval_runs:** id, kind (offline or online_sample), dataset_version, model, prompt_version, started_at, finished_at, aggregate_scores jsonb, passed bool.
+  - Types: `kind`, `outcome` are plain text, not enums. `cost_usd` is numeric(10,6).
+- **eval_runs:** id, kind (plain text: offline or online_sample), dataset_version, model, prompt_version, started_at, finished_at, aggregate_scores jsonb, passed bool.
 - **eval_results:** id, eval_run_id null, document_id null, test_case_id null, check_name, score numeric, passed bool, details jsonb, created_at.
+
+### Indexes
+
+| index | on | purpose |
+|---|---|---|
+| `uq_documents_asx_announcement_id` | documents(asx_announcement_id), unique | lookup key for the website; NULLs are allowed and not compared |
+| `ix_documents_content_sha256` | documents(content_sha256) | find a file by content (duplicate check) |
+| `uq_documents_content_sha256_success` | documents(content_sha256), unique, where `status='success'` | one summary per content; failed or duplicate rows may share a SHA |
+| `ix_llm_calls_document_id` | llm_calls(document_id) | list a document's model calls and sum its cost |
+| `ix_eval_results_eval_run_id` | eval_results(eval_run_id) | list the results of one eval run |
 
 ### Consistency
 
