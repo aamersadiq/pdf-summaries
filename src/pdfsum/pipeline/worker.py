@@ -9,6 +9,7 @@ The database is always updated before a file is moved (see ``reconcile``).
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 from uuid import UUID
@@ -41,14 +42,21 @@ _BEAT_SECONDS = 5.0
 FAKE_MODEL = "fake"
 
 
-class SavedSummary(NamedTuple):
-    """What the worker saves for a document. Task 2.5 builds it from ``SummaryOutcome``."""
+@dataclass(frozen=True)
+class SavedSummary:
+    """What the worker saves for a document. Task 2.5 builds it from ``SummaryOutcome``.
+
+    The summariser, not the worker, decides the review state: only ``not_needed`` and
+    ``approved`` summaries are published.
+    """
 
     summary_json: dict[str, Any]
     markdown: str
     announcement_type: str
     model: str
     prompt_version: str
+    review_state: ReviewState = ReviewState.not_needed
+    review_reasons: list[dict[str, Any]] = field(default_factory=list)
 
 
 class SummariseFn(Protocol):
@@ -69,11 +77,27 @@ _FAKE_SUMMARY: dict[str, Any] = {
 
 
 def fake_summarise(claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSummary:
-    """A fixed, valid summary with no content from the document. Tests and demos only."""
+    """A fixed, valid summary with no content from the document. Tests and demos only.
+
+    It is saved ``pending_review``, so it is never published.
+    """
     summary = {**_FAKE_SUMMARY, "key_points": list(_FAKE_SUMMARY["key_points"])}
     points = "\n".join(f"- {point}" for point in summary["key_points"])
     markdown = f"# {summary['headline']}\n\n{points}\n"
-    return SavedSummary(summary, markdown, summary["announcement_type"], FAKE_MODEL, FAKE_MODEL)
+    return SavedSummary(
+        summary,
+        markdown,
+        summary["announcement_type"],
+        FAKE_MODEL,
+        FAKE_MODEL,
+        review_state=ReviewState.pending_review,
+        review_reasons=[
+            {
+                "check": "fake_summary",
+                "detail": "made by the fake summariser (LLM_PROVIDER=fake); never publish",
+            }
+        ],
+    )
 
 
 class UnsupportedProvider(Exception):
@@ -298,8 +322,8 @@ class Worker:
                         page_count=n_pages,
                         model=saved.model,
                         prompt_version=saved.prompt_version,
-                        review_state=ReviewState.not_needed.value,
-                        review_reasons=[],
+                        review_state=saved.review_state.value,
+                        review_reasons=saved.review_reasons,
                     )
                     status = "success"
                     repo.set_file_path(conn, claimed.id, target)

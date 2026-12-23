@@ -83,6 +83,24 @@ def test_tick_processes_stable_pdf_end_to_end(db: Engine, folders: Settings) -> 
     assert summarise.calls[0][2] == 3
 
 
+def test_fake_summary_is_saved_pending_review_and_not_published(
+    db: Engine, folders: Settings
+) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+
+    assert worker.tick() == 1
+
+    row = _only_row(db)
+    assert row["status"] == "success"
+    assert row["review_state"] == "pending_review"
+    assert row["is_published"] is False
+    assert [r["check"] for r in row["review_reasons"]] == ["fake_summary"]
+    assert not pdf.exists()
+    assert (folders.processed_dir / f"{row['id']}_{pdf.name}").exists()
+
+
 def test_unstable_file_is_left_alone(db: Engine, folders: Settings) -> None:
     folders.file_stable_seconds = 10
     clock = iter([100.0, 105.0])

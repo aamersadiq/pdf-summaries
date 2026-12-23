@@ -2,7 +2,7 @@
 
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 Status: proposal, part of the design awaiting approval. Decisions made with the user are marked *(user)*; everything else is Claude's proposal.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
@@ -307,6 +307,7 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 ### 4.2 Flow
 
 1. **A summary is held,** because a Layer 1 check failed or the judge scored it 3 or below. The worker sets `review_state=pending_review` and adds the document's latest `summarise-document` trace to the queue through the Langfuse API.
+   - A summary made by the fake summariser (`LLM_PROVIDER=fake`) is also held, with review reason `fake_summary`, so it is never published (user decision, 2026-12-24). It is a stand-in, not a model's work.
 2. **The reviewer opens the queue** and sees:
    - the summary;
    - the source PDF (attachment, §2.2);

@@ -2,7 +2,7 @@
 
 How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `specs/`.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 Covers: v1 pipeline (design: [specs/2026-12-21-pdf-summaries-design.md](specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
 
 ## 1. Overview
@@ -114,7 +114,7 @@ Every score is also saved in Postgres, which is the official record; Langfuse is
 | Component | What it does | Status |
 |---|---|---|
 | **Folders** `input/`, `processed/`, `failed/` | `input/` is where PDFs arrive. Each PDF ends up in `processed/` or `failed/`, renamed `<document_id>_<original_name>.pdf`. Local disk or a mounted share. **Moves never overwrite a file** (`pipeline/files.py`): the worker hard-links the PDF to its new name, which fails atomically if the name is taken, then deletes the original. Where hard links are not allowed (some network shares and bind mounts), it copies into a new file created exclusively and flushes it to disk before deleting the original. A move retried after a crash finishes cleanly. With a hard link, the original and the target are then the same file. With the copy (the normal path in Compose, where the three folders are separate bind mounts and hard links between them always fail), the next start (the startup reconcile) sees a complete target with the source's SHA-256, written after the source, and removes the leftover source (§4, Consistency). | v1 |
-| **Worker** (`pipeline/worker.py`, `pdfsum run`) | A Python process that polls `input/` every 30s and runs each PDF through the steps: discover → register → claim → summarise → checks → save → move. It handles one document at a time; sections of a large document can run in parallel. On start it runs the **startup reconcile** (§4, Consistency) before its first scan. Each **tick**: (1) scan `input/` and register every stable file that no row names yet; (2) claim and process each claimable row **once** (a transient failure waits for the next tick, about 30s, rather than using every attempt at once); (3) retry the move of any finished row whose file is still in `input/`. Each database step is its own short transaction. A failing tick is logged and the loop goes on. The summariser is chosen by `LLM_PROVIDER`; until Phase 2 only `fake` (a fixed placeholder summary with no content from the document) exists, and any other value stops the worker at start with a message. | v1 (fake summariser until Task 2.5) |
+| **Worker** (`pipeline/worker.py`, `pdfsum run`) | A Python process that polls `input/` every 30s and runs each PDF through the steps: discover → register → claim → summarise → checks → save → move. It handles one document at a time; sections of a large document can run in parallel. On start it runs the **startup reconcile** (§4, Consistency) before its first scan. Each **tick**: (1) scan `input/` and register every stable file that no row names yet; (2) claim and process each claimable row **once** (a transient failure waits for the next tick, about 30s, rather than using every attempt at once); (3) retry the move of any finished row whose file is still in `input/`. Each database step is its own short transaction. A failing tick is logged and the loop goes on. The summariser is chosen by `LLM_PROVIDER`; until Phase 2 only `fake` (a fixed placeholder summary with no content from the document, saved `pending_review` with reason `fake_summary`, so it is never published) exists, and any other value stops the worker at start with a message. | v1 (fake summariser until Task 2.5) |
 | **LLM provider** | Chosen by `LLM_PROVIDER`. **Production: Claude API.** The summary model takes PDFs natively; the judge model grades summaries. **Local development: Ollama** with free models: pages go in as images plus text, at no cost. Model names are configuration. | v1 |
 | **PostgreSQL** | The app's own container (`postgres:16.16`, volume `pgdata`, no host port). Holds documents, summaries, review state, the LLM call trace and evaluation results. It is the single source of truth. | v1 |
 | **Online judge** | Grades a 5% sample of saved summaries off the main path. A low score unpublishes the summary until it is reviewed. | v1 |
@@ -145,7 +145,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 
 - **`status`:** `pending` → `processing` → `success` | `failed`, plus `duplicate`. `duplicate` is a final status for a file whose content was already summarised.
 - **`review_state`:** `not_needed` | `pending_review` → `approved` | `rejected`.
-- **Published:** a summary is published (`is_published`) only when `status=success` and `review_state` is `not_needed` or `approved`.
+- **Published:** a summary is published (`is_published`) only when `status=success` and `review_state` is `not_needed` or `approved`. The summariser's result sets the review state and its reasons (`review_reasons`); the worker saves them as given. A fake summary (`LLM_PROVIDER=fake`) is saved `pending_review` with reason `fake_summary`, so it is never published (user decision, 2026-12-24).
 
 ### documents
 
@@ -249,7 +249,7 @@ All configuration comes from the environment. `.env.example` documents every key
 | Folders | `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR`, `EVAL_DATASET_DIR` |
 | Announcement ID | `ASX_ID_PATTERN` (default `(?<!\d)(\d{8})(?!\d)`: exactly 8 ASCII digits in the filename; only the first capture group is used; more than one different match fails the file as `ambiguous_announcement_id`) |
 | Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS=10`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900`, `HEARTBEAT_FILE=/tmp/pdfsum-worker.heartbeat` |
-| LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama` \| `fake`; `fake` writes a fixed placeholder summary, for tests and the Phase 1 demo, and is the default until Task 2.5 switches it to `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
+| LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama` \| `fake`; `fake` writes a fixed placeholder summary (held back as `pending_review`, never published), for tests and the Phase 1 demo, and is the default until Task 2.5 switches it to `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
 | Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION` |
 | Large documents | `MAX_PAGES_PER_REQUEST=100`, `SECTION_PAGES=40`, `LONG_DOC_PAGES=20` |
 | Evaluation | `JUDGE_SAMPLE_RATE=0.05` |
