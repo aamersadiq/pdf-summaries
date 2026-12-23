@@ -26,6 +26,8 @@ Last updated: 2026-12-24
 
 ## Decided by the user
 
+- **The PDF folders sit under one parent folder:** `data/input`, `data/processed`, `data/failed`. Requested by the user 2026-12-24. Claude's call: the parent is `data/` by default and its host location is configurable (`PDF_DATA_DIR`). Task 1.7c.
+
 - **Fake (stand-in) summaries are never published:** they are saved as `pending_review` with the reason `fake_summary`. Decided by the user 2026-12-24.
 
 - **Every encrypted PDF fails** (`encrypted`), including those locked only against copying or printing (empty user password). Decided by the user 2026-12-24 (R14).
@@ -107,3 +109,4 @@ Last updated: 2026-12-24
 - 2026-12-24: The user approved the clean bring-up and Claude ran it. `down -v` (both files, every profile) left no pdfsum containers, volumes or network, and `processed/` and `failed/` were emptied. `LLM_PROVIDER=fake up -d --wait`: rc 0 in 176 s; the model downloaded again; `migrate` and `ollama-init` exited 0; the worker was healthy as 10001:10001 with 0 restarts; Langfuse returned 200 with the project `pdf-summaries`. A restart pulled nothing, and the no-profile start had rc 0 with no ollama. Demo drops: `BHP_02791234.pdf` success (2 pages, published, fake); the renamed copy a duplicate; `report.pdf` no_announcement_id; `BHP_20261221_02791234.pdf` ambiguous_announcement_id; `RIO_02795555.pdf` encrypted; `WES_02796666.pdf` corrupt. Every file was moved and `input/` is empty.
 - 2026-12-24: The user decided that every encrypted PDF keeps failing, including copy- or print-locked ones (R14 closed). The current code already does this.
 - 2026-12-24: The user decided to hold back fake summaries (never published). This is a small follow-up, Task 1.7b, built subagent-driven.
+- 2026-12-24: The user asked for the PDF folders to sit under a parent folder. Claude ruled `data/` (configurable with `PDF_DATA_DIR`) and added it as Task 1.7c, built after 1.7b by the same implementer.
