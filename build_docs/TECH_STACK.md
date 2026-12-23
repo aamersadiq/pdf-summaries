@@ -82,12 +82,14 @@ Last updated: 2026-12-23
 | Testcontainers (PostgreSQL) | Real Postgres for integration tests | Proposed |
 | Ruff | Linting and formatting | Proposed |
 | mypy | Type checking | Proposed |
+| debugpy | The Python debugger behind VS Code's launch configs (`.vscode/launch.json`); also `python -m debugpy --listen …` for attaching by hand. A dev dependency only | Decided (Task 1.7) |
 
 ## Tools
 
 | Tech | Use | Status |
 |---|---|---|
 | Git | Version control | Decided |
+| Dev Containers (VS Code extension; `@devcontainers/cli` for the command line) | Opens the project in the `dev` service of the compose stack (`.devcontainer/devcontainer.json`, `compose.dev.yaml`) | Decided (user, 2026-12-23); built in Task 1.7 |
 | draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/`. Architecture uses the C4 model (levels 1–3: context, containers, components) | Decided |
 
 ## Development environment

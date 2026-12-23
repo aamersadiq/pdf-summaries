@@ -114,7 +114,7 @@ Every score is also saved in Postgres, which is the official record; Langfuse is
 | Component | What it does | Status |
 |---|---|---|
 | **Folders** `input/`, `processed/`, `failed/` | `input/` is where PDFs arrive. Each PDF ends up in `processed/` or `failed/`, renamed `<document_id>_<original_name>.pdf`. Local disk or a mounted share. **Moves never overwrite a file** (`pipeline/files.py`): the worker hard-links the PDF to its new name, which fails atomically if the name is taken, then deletes the original. Where hard links are not allowed (some network shares and bind mounts), it copies into a new file created exclusively and flushes it to disk before deleting the original. A move retried after a crash finishes cleanly, because the original and the target are then the same file. | v1 |
-| **Worker** | A Python process that polls `input/` every 30s and runs each PDF through the steps: discover → register → claim → summarise → checks → save → move. It handles one document at a time; sections of a large document can run in parallel. | v1 |
+| **Worker** (`pipeline/worker.py`, `pdfsum run`) | A Python process that polls `input/` every 30s and runs each PDF through the steps: discover → register → claim → summarise → checks → save → move. It handles one document at a time; sections of a large document can run in parallel. On start it runs the **startup reconcile** (§4, Consistency) before its first scan. Each **tick**: (1) scan `input/` and register every stable file that no row names yet; (2) claim and process each claimable row **once** (a transient failure waits for the next tick, about 30s, rather than using every attempt at once); (3) retry the move of any finished row whose file is still in `input/`. Each database step is its own short transaction. A failing tick is logged and the loop goes on. The summariser is chosen by `LLM_PROVIDER`; until Phase 2 only `fake` (a fixed placeholder summary with no content from the document) exists, and any other value stops the worker at start with a message. | v1 (fake summariser until Task 2.5) |
 | **LLM provider** | Chosen by `LLM_PROVIDER`. **Production: Claude API.** The summary model takes PDFs natively; the judge model grades summaries. **Local development: Ollama** with free models: pages go in as images plus text, at no cost. Model names are configuration. | v1 |
 | **PostgreSQL** | The app's own container (`postgres:16.16`, volume `pgdata`, no host port). Holds documents, summaries, review state, the LLM call trace and evaluation results. It is the single source of truth. | v1 |
 | **Online judge** | Grades a 5% sample of saved summaries off the main path. A low score unpublishes the summary until it is reviewed. | v1 |
@@ -203,7 +203,21 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 - **Crashed or slow workers:** before claiming, an expired `processing` row that has already used `MAX_ATTEMPTS` becomes `failed` with `last_error='lock_expired'` and is never handed out. A reclaim below the cap also records `last_error='lock_expired'`.
 - **Fencing token:** `attempts` is the token. `Claimed.attempts` is passed back to `save_success` and `record_failed_attempt`, which only act on a `processing` row whose `attempts` still match. If the row was reclaimed meanwhile, the late call raises `LostClaim` and changes nothing. A second success with the same content raises `DuplicateSuccess`.
 - **Order of operations:** the database is updated before a file is moved.
-- **Startup check:** on startup the worker repairs any row whose `file_path` doesn't exist, by checking the other folders. If it can't find the file, it flags the row in the logs.
+- **What each failure does to a claimed row** (`pipeline/worker.py`):
+  - `PdfUnreadable` (encrypted, corrupt, no pages): failed at once, `last_error` is the reason, the model is never called.
+  - File gone after the claim: failed at once, `last_error='file_missing'`.
+  - `OSError` while reading the PDF (a lock, a share hiccup) and `TransientLLMError`: counts an attempt; failed after `MAX_ATTEMPTS`. An unexpected error from the summariser is logged with its traceback and counts the same way.
+  - `PermanentLLMError`: failed at once.
+  - `LostClaim` (another worker reclaimed the row): a warning, and this worker drops its work.
+  - `DuplicateSuccess` (the same content was summarised meanwhile): the row becomes `duplicate`, `duplicate_of` the success row, and keeps its announcement ID; the file goes to `processed/`.
+  - On success the summary and the file's final path are saved in one transaction, then the file is moved. A finished row's file goes to `processed/` (success, duplicate) or `failed/`; a file already in that folder (a retry read from `failed/`) is not moved or renamed again.
+- **Startup reconcile** (`pipeline/reconcile.py`, runs before the first scan). Because the database is always updated first, a crash can only leave a row that names a file's final place while the file is still where it was. Reconcile repairs each case, logs every step, and never lets one bad file stop the rest:
+  - **(a) Row committed, file not moved** (register or save, then a crash): the file is found in `input/` by original name and SHA-256, or in the other folder as `<document_id>_<name>`, and the move is finished. Of several rows with the same name and content, the one whose file is missing is repaired. The scan does the same check before registering a file no row names, so such a file is never registered twice.
+  - **(c) Retry reset committed, old copy not deleted:** a `failed/` file that no row names is deleted only when its SHA-256 equals its row's content and that row's own file exists. Any other unnamed file in `processed/` or `failed/` is logged at warning as an orphan and left alone.
+  - **(d) A move failed** and the row points back at `input/`: the move is retried at start and on every tick; each failure is logged as an error. Rows that `claim_next` failed (`missing_announcement_id`, `lock_expired`) are filed the same way.
+  - **(e) A partial file at the target** (a hard crash during the copy fallback): the move refuses to overwrite it (`move_blocked`, an error naming both paths) and the source stays in `input/`, with the row pointing at it. If the target holds exactly the source's bytes, the copy had finished, and the leftover source is removed instead.
+  - A row whose file cannot be found anywhere is logged as an error (`document_file_missing`) at every start.
+- **Clearing a blocked move (operator).** The log line `move_blocked` names the `source` (in `input/`) and the `target` (`processed/` or `failed/<document_id>_<name>`). Check the target: if it is shorter than the source or does not open, it is a partial copy. Delete the target; the worker finishes the move on its next scan (about 30s). Never delete the source.
 
 ## 5. Tracing and logs
 
@@ -234,7 +248,7 @@ All configuration comes from the environment. `.env.example` documents every key
 | Folders | `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR`, `EVAL_DATASET_DIR` |
 | Announcement ID | `ASX_ID_PATTERN` (default `(?<!\d)(\d{8})(?!\d)`: exactly 8 ASCII digits in the filename; only the first capture group is used; more than one different match fails the file as `ambiguous_announcement_id`) |
 | Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS=10`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900` |
-| LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
+| LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama` \| `fake`; `fake` writes a fixed placeholder summary, for tests and the Phase 1 demo), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
 | Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION` |
 | Large documents | `MAX_PAGES_PER_REQUEST=100`, `SECTION_PAGES=40`, `LONG_DOC_PAGES=20` |
 | Evaluation | `JUDGE_SAMPLE_RATE=0.05` |
@@ -263,19 +277,25 @@ All configuration comes from the environment. `.env.example` documents every key
 | `postgres` | The app database, volume `pgdata`, healthcheck | Always |
 | `ollama` | `ollama/ollama:0.40.25`, volume `ollama-models`, CPU only | Profile `ollama` (on by default) |
 | Langfuse: `langfuse-web`, `langfuse-worker`, `clickhouse`, `minio`, `redis`, `langfuse-postgres` | Official compose file, pinned v4.101.0; headless first-start set-up | Always |
+| `migrate` | App image, `alembic upgrade head`, then exits. Waits for `postgres` healthy | Every `up` (one-shot) |
+| `ollama-init` | `ollama/ollama:0.40.25`: pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` into the `ollama-models` volume only when missing (`ollama show … \|\| ollama pull …`), then exits. The first `up` downloads the model; later ones do not | Profile `ollama` (one-shot) |
+| `worker` | App image, `pdfsum run`. Bind mounts `./input`, `./processed`, `./failed` at `/data/...` (`INPUT_DIR` etc. point there). Waits for `postgres` healthy, `migrate` and `ollama-init` completed (`required: false`, so it starts without the `ollama` profile) and `langfuse-web` healthy. `restart: unless-stopped` | Always |
 | `init` | App image, run as root: `pdfsum init-env` writes `.env` (mode 0600, owned by the folder's owner) with random secrets | `docker compose run --rm init`, once |
-| `test` | App `dev` image: ruff, mypy, pytest. Mounts the Docker socket so database tests can start a throwaway Postgres | `docker compose run --rm test` |
+| `test` | App `dev` image: ruff, mypy, pytest. Mounts the Docker socket so database tests can start a throwaway Postgres. Runs as root: Docker Desktop's socket is owned by root, and on Linux the `docker` group id varies by host | `docker compose run --rm test` |
+| `dev` (`compose.dev.yaml`) | App `dev` image, `sleep infinity`: the dev container (below). Same environment and folder mounts as `worker`, plus the Docker socket (root, as for `test`). No published ports | Profile `dev`, opened by VS Code |
 
-  Still to come: `worker` (Task 1.7) and `langfuse-setup` (Task 4.2). `migrate` (`alembic upgrade head`) and `ollama-init` (pulls the models when missing) arrive with the worker in Task 1.7. `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker,.
+  Still to come: `langfuse-setup` (Task 4.2). `migrate` and `ollama-init` live with the worker because `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker.
+- **The worker's settings.** Compose sets `DATABASE_URL` (from `POSTGRES_PASSWORD`) and the three folders; every other app setting is listed with no value (`x-app-environment` in `compose.yaml`), so Compose passes it through from `.env` when it is set there, and the app default applies when it is not. A test checks that the list covers every setting and that the `dev` service has the same environment.
 - **Ports:** only `langfuse-web` is published, on `127.0.0.1:${LANGFUSE_WEB_PORT}` (default 3000). Services talk over the Compose network.
 - **Start:** `docker compose up -d --wait`. **Stop, keep data:** `docker compose down`. **Remove everything, including data:** `docker compose down -v --remove-orphans`. On a fresh clone, run `docker compose run --rm init` first. The PDF folders are bind mounts and are never deleted.
 - **Quality checks with only Docker:** `docker compose run --rm test`.
+- **Dev container** (developers only, never production). `.devcontainer/devcontainer.json` opens the project in the `dev` service (`compose.yaml` + `compose.dev.yaml`, `workspaceFolder` `/workspace`). It starts `postgres`, `migrate`, `ollama`, `ollama-init`, `langfuse-web` and `dev`, but not `worker`, so the worker run under the debugger is the only one taking files (stop the compose worker with `docker compose stop worker` if it is running). The repo is bind-mounted at `/workspace`; a named volume `dev-venv` holds `/workspace/.venv` (the host's `.venv` has Windows builds), filled by `uv sync --frozen` when the container is created. VS Code's launch configs (`.vscode/launch.json`) are "Debug worker", "Debug CLI: process file" and "Debug current test". `shutdownAction` is `none`, so closing VS Code leaves the stack running.
 - **The app image:** `Dockerfile`, Python 3.12 slim, built from `uv.lock`, non-root user. Base `python:3.12.16-slim` pinned by digest. Stage `runtime` has production libraries; stage `dev` adds the dev tools and `tests/`.
 - **Memory and CPU:** Ollama runs on the CPU here, because Docker Desktop on Windows cannot pass the GPU to containers.
 - **CLI commands:**
-  - `pdfsum run`: the worker.
-  - `pdfsum process <file>`: summarise one file.
-  - `pdfsum retry <id>`.
+  - `pdfsum run`: the worker. SIGINT and SIGTERM stop it after the current document.
+  - `pdfsum process <file>`: register one file and process it now, without the stability wait; it is filed in `processed/` or `failed/` like any other. Exits 1 if it failed.
+  - `pdfsum retry <id>`: a `failed` row goes back to `pending` with `attempts=0`; its file is read from where it is (usually `failed/`) and is not renamed again. Refused for a row with no announcement ID (rename the file and drop it again) or whose file is missing.
   - `pdfsum status`: counts by status, recent failures and items needing review. With `--exit-code` it exits non-zero when there are new failures or flags.
   - `pdfsum review list | show | approve | reject | rerun`: a backup for reviewing in Langfuse. Decisions are also posted to Langfuse.
   - `pdfsum langfuse setup`: creates the `review_decision` score config and the review queue in a new Langfuse project. Running it again is safe.
@@ -306,5 +326,7 @@ All configuration comes from the environment. `.env.example` documents every key
 | Secrets are generated by `init`, kept in `.env` (mode 0600, git-ignored) and passed to services by interpolation, not `env_file`; the Postgres password and the Langfuse project keys each have one source | No known passwords in git; no service sees secrets it does not need; one copy of each | stack design, 2026-12-22 (user approved) |
 | Langfuse's official compose is included, with marked edits: AI Gateway removed, its Postgres renamed `langfuse-postgres`, only the web port published | Upgrading Langfuse means swapping one file; nothing it does not need is exposed | stack design §8 |
 | `migrate` and `ollama-init` live with the worker (Task 1.7) | `up --wait` only treats a one-shot job as done when a long-running service waits for it | user decision A, 2026-12-22 |
+| A dev container (`compose.dev.yaml`, `.devcontainer/`) for running, testing and debugging inside the stack's network | Only Docker and VS Code needed; no extra ports published to the host | user, 2026-12-23 (option C) |
+| The worker's settings pass through from `.env` by name, except the database URL and folders | `.env` always applies, an unset key keeps the app default, and values with `{` `}` (the ID pattern) need no escaping | Task 1.7 |
 | Ollama with free models for local development; Claude in production | No API cost while developing; the eval gate stays on Claude | user, 2026-12-21 |
 | Own tracing tables in Postgres **plus** self-hosted Langfuse for viewing | Postgres is the record that can't be lost; Langfuse is the screen people look at; self-hosting keeps data on our machine | user, 2026-12-21 / this doc §5 |
