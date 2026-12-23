@@ -20,8 +20,8 @@ Last updated: 2026-12-24
    - (b) The user changes `LLM_PROVIDER` in their own `.env` from `ollama` to `fake` until Task 2.5.
    - (c) Answered by the user (2026-12-24): every encrypted PDF keeps failing, including those locked only against copying or printing.
    - (d) Answered by the user (2026-12-24): fake summaries are held back (`pending_review`, never published). Built in Task 1.7b (ea69dc0), reviewed clean.
-   - (e) Should the remove-everything command be shortened by moving `dev` into `compose.yaml`?
-3. Bring-up, demo drops, Tasks 1.7b and 1.7c are done. **Gate 1 is ready.** Still to do: the user edits `.env` (`LLM_PROVIDER=fake`; `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR` to `./data/...`), presses F5 in VS Code (step 9), answers (e), and approves Gate 1.
+   - (e) Answered by the user (2026-12-24): yes, shorten it. Task 1.7d merges `dev` into `compose.yaml`; the command becomes `docker compose --profile "*" down -v --remove-orphans`.
+3. Bring-up, demo drops, Tasks 1.7b and 1.7c are done. **Gate 1 is ready.** Still to do: the user edits `.env` (`LLM_PROVIDER=fake`; `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR` to `./data/...`), presses F5 in VS Code (step 9), and approves Gate 1 once Task 1.7d is done.
 4. Wait for the user's approval of Gate 1 before Phase 2.
 
 ## Decided by the user
@@ -111,3 +111,4 @@ Last updated: 2026-12-24
 - 2026-12-24: The user decided to hold back fake summaries (never published). This is a small follow-up, Task 1.7b, built subagent-driven.
 - 2026-12-24: The user asked for the PDF folders to sit under a parent folder. Claude ruled `data/` (configurable with `PDF_DATA_DIR`) and added it as Task 1.7c, built after 1.7b by the same implementer.
 - 2026-12-24: Tasks 1.7b (fake summaries are held back) and 1.7c (PDF folders under `data/`, `PDF_DATA_DIR`) are done and reviewed clean (ae907fe..f07bac6). The diagrams and reading texts show `data/` (cfb6997). Claude checked: 204 passed, 6 skipped; the worker is healthy with mounts `data/input`, `data/processed` and `data/failed`; a new drop was saved `pending_review` and not published. The older BHP demo row, made before the change, is still marked published. **Gate 1 is ready.**
+- 2026-12-24: The user chose the shorter remove-everything command. Task 1.7d was dispatched to merge `compose.dev.yaml` into `compose.yaml`.
