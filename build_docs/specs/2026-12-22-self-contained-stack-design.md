@@ -47,9 +47,9 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 
 **How to read the diagram.** The large grey box is the one Docker Compose project, `pdfsum`. Everything inside it shares one private network.
 - **Top row (dashed grey):** jobs that run once and exit. `init` writes `.env`, `migrate` builds the database tables, `ollama-init` downloads the local models, and `langfuse-setup` creates the review queue.
-- **Middle row:** the parts that keep running. The `worker` (blue) polls `input/`, writes to `postgres` (green) and calls a model. It calls `ollama` (orange) when `LLM_PROVIDER=ollama`, or the Claude API (red, outside) when `LLM_PROVIDER=anthropic`. The dashed `test, dev` box runs only when a developer asks: `test` runs the quality checks, and `dev` is the dev container used for debugging.
+- **Middle row:** the parts that keep running. The `worker` (blue) polls `data/input`, writes to `postgres` (green) and calls a model. It calls `ollama` (orange) when `LLM_PROVIDER=ollama`, or the Claude API (red, outside) when `LLM_PROVIDER=anthropic`. The dashed `test, dev` box runs only when a developer asks: `test` runs the quality checks, and `dev` is the dev container used for debugging.
 - **Bottom box (purple):** Langfuse's own services, from its official compose file. Only `langfuse-web` is reachable from outside, through one published port, which the reviewer's browser uses.
-- **Right side:** the project folders `input/`, `processed/` and `failed/` are mounted into the worker. Your PDFs live there and are never deleted by the clean-up command.
+- **Right side:** the PDF folders `data/input`, `data/processed` and `data/failed` are mounted into the worker. Their parent is `data/` by default; `PDF_DATA_DIR` moves it. Your PDFs live there and are never deleted by the clean-up command.
 - **Footer:** `docker compose down` keeps the data in named volumes; `down -v` deletes it.
 
 ### 4.1 Services (compose project `pdfsum`)
