@@ -44,7 +44,6 @@ def _required_variables(path: Path, *, every_variable: bool) -> set[str]:
 
 def test_env_example_documents_every_compose_variable() -> None:
     used = _required_variables(ROOT / "compose.yaml", every_variable=True)
-    used |= _required_variables(ROOT / "compose.dev.yaml", every_variable=True)
     used |= _required_variables(ROOT / "compose.langfuse.yaml", every_variable=False)
     # A key with no value is passed through from .env, so it must be documented too.
     for service in {**_services(), **_dev_services()}.values():
@@ -62,9 +61,8 @@ def _services() -> dict[str, Any]:
 
 
 def _dev_services() -> dict[str, Any]:
-    compose = yaml.safe_load((ROOT / "compose.dev.yaml").read_text(encoding="utf-8"))
-    services: dict[str, Any] = compose["services"]
-    return services
+    """The dev container: one service of compose.yaml, behind the `dev` profile."""
+    return {"dev": _services()["dev"]}
 
 
 def _environment(service: dict[str, Any]) -> dict[str, Any]:
@@ -199,7 +197,7 @@ def _named_volumes(service: dict[str, Any]) -> set[str]:
 
 
 def test_every_named_volume_is_declared_in_compose_yaml() -> None:
-    """So `docker compose down -v` (compose.yaml alone) removes every volume, dev-venv too."""
+    """So `docker compose down -v` removes every volume, dev-venv too."""
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     langfuse = yaml.safe_load((ROOT / "compose.langfuse.yaml").read_text(encoding="utf-8"))
     declared = set(compose["volumes"]) | set(langfuse.get("volumes", {}))
@@ -207,8 +205,6 @@ def test_every_named_volume_is_declared_in_compose_yaml() -> None:
     for service in {**_services(), **_dev_services(), **langfuse["services"]}.values():
         used |= _named_volumes(service)
     assert used - declared == set()
-    dev = yaml.safe_load((ROOT / "compose.dev.yaml").read_text(encoding="utf-8"))
-    assert "volumes" not in dev  # declared once, in compose.yaml
 
 
 def test_worker_gets_every_app_setting() -> None:
@@ -258,18 +254,35 @@ def test_compose_parses_without_an_env_file(tmp_path: Path, profiles: list[str])
     assert result.returncode == 0, result.stderr
 
 
-REMOVE_EVERYTHING = (
-    'docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans'
-)
+REMOVE_EVERYTHING = 'docker compose --profile "*" down -v --remove-orphans'
 
 
 def test_documented_remove_everything_command_reaches_every_volume() -> None:
     """`down -v` only removes volumes of services in the loaded files and active profiles.
 
-    So the one documented command loads both files and every profile: then the dev
-    container, `dev-venv` and (with `COMPOSE_PROFILES` empty) `ollama-models` go too.
+    So the one documented command names every profile: then the dev container,
+    `dev-venv` and (with `COMPOSE_PROFILES` empty) `ollama-models` go too.
     """
     for doc in (ROOT / "README.md", ROOT / "build_docs" / "ARCHITECTURE.md"):
         text = doc.read_text(encoding="utf-8")
         assert REMOVE_EVERYTHING in text, doc.name
         assert "`docker compose down -v --remove-orphans`" not in text, doc.name
+
+
+def test_compose_dev_yaml_is_gone_and_nothing_references_it() -> None:
+    """The `dev` service moved into compose.yaml (user decision, 2026-12-24)."""
+    old = "compose" + ".dev.yaml"
+    assert not (ROOT / old).exists()
+    files = [
+        "compose.yaml",
+        "compose.langfuse.yaml",
+        "Dockerfile",  # not copied into the test image; skipped there
+        "README.md",
+        "build_docs/ARCHITECTURE.md",
+        "build_docs/TECH_STACK.md",
+        ".devcontainer/devcontainer.json",
+    ]
+    for name in files:
+        path = ROOT / name
+        if path.is_file():
+            assert old not in path.read_text(encoding="utf-8"), name

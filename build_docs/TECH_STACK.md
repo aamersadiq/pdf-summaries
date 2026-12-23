@@ -2,7 +2,7 @@
 
 Every technology the project uses, and why. This is a living document: update it whenever a technology is added, swapped or upgraded.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 **Decided** means agreed with the user. **Proposed** means it's Claude's call and can still change until the plan is approved.
 
@@ -89,7 +89,7 @@ Last updated: 2026-12-23
 | Tech | Use | Status |
 |---|---|---|
 | Git | Version control | Decided |
-| Dev Containers (VS Code extension; `@devcontainers/cli` for the command line) | Opens the project in the `dev` service of the compose stack (`.devcontainer/devcontainer.json`, `compose.dev.yaml`) | Decided (user, 2026-12-23); built in Task 1.7 |
+| Dev Containers (VS Code extension; `@devcontainers/cli` for the command line) | Opens the project in the `dev` service of the compose stack (`.devcontainer/devcontainer.json`, the `dev` service in `compose.yaml`) | Decided (user, 2026-12-23); built in Task 1.7 |
 | draw.io | Diagrams, saved as editable `.drawio.svg` in `build_docs/diagrams/`. Architecture uses the C4 model (levels 1–3: context, containers, components) | Decided |
 
 ## Development environment
@@ -110,7 +110,7 @@ Last updated: 2026-12-23
 |---|---|
 | **uv on the developer's machine**, for quick lint and type checks and for unit tests | Optional alternative (Claude, 2026-12-22). It can't reach the running stack, since no stack service but Langfuse is published |
 | A **`test` compose service**, so anyone with only Docker runs the tests, lint and type checks with one command (`docker compose run --rm test`). The same command will run in CI later. Details: [stack design](specs/2026-12-22-self-contained-stack-design.md) §4.1 | **Decided** (user, 2026-12-22); built in Task 0.3 |
-| A **dev container** (`.devcontainer/`, a `dev` service in `compose.dev.yaml`, VS Code launch configs): VS Code (Dev Containers extension) opens the project inside the stack's network, to run, test and debug with only Docker and VS Code installed. Chosen over publishing Postgres and Ollama to the host. | **Decided** (user, 2026-12-23); built in Task 1.7 |
+| A **dev container** (`.devcontainer/`, a `dev` service in `compose.yaml`, VS Code launch configs): VS Code (Dev Containers extension) opens the project inside the stack's network, to run, test and debug with only Docker and VS Code installed. Chosen over publishing Postgres and Ollama to the host. | **Decided** (user, 2026-12-23); built in Task 1.7 |
 
 The developer's own Python version doesn't matter. For example, this machine has 3.14, and uv reads `.python-version` and uses 3.12.
 

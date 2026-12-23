@@ -19,7 +19,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
   |---|---|---|
   | Start everything | `docker compose up -d --wait` | Kept from last time |
   | Stop everything | `docker compose down` | Kept |
-  | Remove everything | `docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans` (Task 1.7 fix round 1: both files and every profile, so the dev container's volume and `ollama-models` with the profile off go too) | Deleted: database, models, traces |
+  | Remove everything | `docker compose --profile "*" down -v --remove-orphans` (every profile, so the dev container's volume and `ollama-models` with the profile off go too; shortened in Task 1.7d, see §8) | Deleted: database, models, traces |
 
   On a fresh clone, run `docker compose run --rm init` once first (see §4.3).
 - **No manual steps.** Models, the database schema, the Langfuse organisation, project, API keys, admin login, review queue and score config are all created automatically.
@@ -65,7 +65,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 | `worker` | the app image | `pdfsum run` | Always; added in Phase 1 with the worker |
 | `init` | the app image | Writes `.env` with random secrets | Only on `docker compose run --rm init` (profile `init`) |
 | `test` | the app image, `dev` stage | Lint, format check, type check and tests: `ruff check`, `ruff format --check`, `mypy`, `pytest -m "not live"` | Only on `docker compose run --rm test` (profile `test`). Added 2026-12-22 (user) |
-| `dev` | the app image, `dev` stage | The dev container: VS Code opens the code inside it and the debugger runs there | Only when a developer opens the dev container (profile `dev`, `compose.dev.yaml`). Added in Task 1.7 |
+| `dev` | the app image, `dev` stage | The dev container: VS Code opens the code inside it and the debugger runs there | Only when a developer opens the dev container (profile `dev`, in `compose.yaml`). Added in Task 1.7 |
 
 - **The app image:** one `Dockerfile` (Python 3.12 slim, multi-stage, `uv sync --frozen`, non-root user). This moves from Phase 6 to Phase 0, because `init` and `test` need it (`migrate` later). It has two final stages:
   - `runtime`: production libraries only (`--no-dev`). The worker, `migrate`, `init` and `langfuse-setup` use it.
@@ -132,7 +132,7 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
   - the `test` service and the Dockerfile's `dev` stage.
 
   `docker-compose.yml`, `docker-compose.langfuse.yml`, `.env.langfuse.example` and `scripts/check_local.py` are replaced.
-- **Task 1.7** adds the `worker` service, plus the dev container (user decision, 2026-12-23): `.devcontainer/`, a `dev` service in `compose.dev.yaml` (profile `dev`, no published ports) and VS Code launch configs, so code is run, tested and debugged inside the stack's network. **Task 4.2** adds the `langfuse-setup` service. **Task 6.1** keeps graceful shutdown and status; the Dockerfile has moved to 0.3.
+- **Task 1.7** adds the `worker` service, plus the dev container (user decision, 2026-12-23): `.devcontainer/`, a `dev` service (first in `compose.dev.yaml`, merged into `compose.yaml` in Task 1.7d; profile `dev`, no published ports) and VS Code launch configs, so code is run, tested and debugged inside the stack's network. **Task 4.2** adds the `langfuse-setup` service. **Task 6.1** keeps graceful shutdown and status; the Dockerfile has moved to 0.3.
 - **Gate 0** shows these on a clean machine state:
   1. `docker compose down -v`;
   2. `docker compose run --rm init`;
@@ -161,4 +161,6 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 - **Worker healthcheck (ruling R16).** The worker touches a heartbeat file (`HEARTBEAT_FILE`, in `/tmp`) on every loop and while idle; `pdfsum healthcheck` is the compose healthcheck. So `up --wait` fails when the worker crash-loops, instead of reporting success.
 - **Pinned bases:** `python:3.12.16-slim` by digest, and every image tag is exact (see TECH_STACK.md).
 
-- **The PDF folders sit under one parent, `data/` (Task 1.7c, ruling R18, 2026-12-24).** `data/input`, `data/processed` and `data/failed` replace the three root folders. Their host location is the compose-only key `PDF_DATA_DIR` (default `./data`), so an operator can point them at another disk or a share. Container paths stay `/data/...`, so stored `file_path` values stay valid. The folders must be writable by `APP_UID`/`APP_GID`, which `init` takes from the project folder's owner (no code for a different owner yet).
+- **The PDF folders sit under one parent, `data/` (Task 1.7c, ruling R18, 2026-12-24).** `data/input`, `data/processed` and `data/failed` replace the three root folders. Their host location is the compose-only key `PDF_DATA_DIR` (default `./data`), so an operator can point them at another disk or a share. Container paths stay `/data/...`, so stored `file_path` values stay valid. The folders must be writable by `APP_UID`/`APP_GID`, which `init` takes from the project folder's owner (no code for a different owner yet).
+
+- **The `dev` service moved into `compose.yaml`; `compose.dev.yaml` is gone (Task 1.7d, ruling by the user, 2026-12-24).** The remove-everything command was long because `down -v` only removes volumes of services in the loaded files, so it had to name both files. With one file it is `docker compose --profile "*" down -v --remove-orphans`. The service is unchanged (profile `dev`, no published ports), so plain `docker compose up -d --wait` still does not start it. `.devcontainer/devcontainer.json` lists only `../compose.yaml`.

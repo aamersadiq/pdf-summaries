@@ -365,7 +365,7 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
 
 **Files:**
 - Create: `src/pdfsum/pipeline/worker.py`, `src/pdfsum/pipeline/reconcile.py`, `tests/pipeline/test_worker.py`, `tests/pipeline/test_reconcile.py`
-- Create (dev container): `.devcontainer/devcontainer.json`, `compose.dev.yaml`, `.vscode/launch.json`, `.vscode/settings.json`.
+- Create (dev container): `.devcontainer/devcontainer.json`, `compose.dev.yaml` (later merged into `compose.yaml`, Task 1.7d), `.vscode/launch.json`, `.vscode/settings.json`.
 - Modify: `src/pdfsum/cli.py` (`run`, `process` commands), `compose.yaml` (add `migrate`, `ollama-init` and `worker`, with the definitions given under "Compose services added here" below; `worker`: app image, `command: run`, bind mounts `./input`, `./processed` and `./failed` to `/data/...`, `INPUT_DIR` and the other folder settings pointing there, `depends_on` `postgres` healthy, `migrate` completed, `ollama-init` completed (`required: false`, so it is optional when the `ollama` profile is off) and `langfuse-web` healthy, `restart: unless-stopped`)
 
 **Compose services added here.** They moved from Task 0.3 (user decision A, 2026-12-22): `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker, so `migrate` and `ollama-init` arrive with it in Task 1.7. When the worker depends on a one-shot with `required: false`, Compose ignores that dependency if the service is off (checked on Compose v5.1.4: with the profile off, `up -d --wait` exits 0 without it; with the profile on, it waits for the job and exits 0).
@@ -376,8 +376,8 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
 - Add to the Step-1 tests of this task a compose bring-up check: `docker compose up -d --wait` exits 0 with the default profiles and with `COMPOSE_PROFILES=` empty; after `down` and `up`, the model is not downloaded again.
 
 **Dev container added here** (user decision, 2026-12-23: option C, chosen over publishing Postgres and Ollama to the host). A developer with only Docker Desktop and VS Code (Dev Containers extension) runs, tests and debugs the code inside the stack's network. No Python on the host and no extra published ports.
-- `.devcontainer/devcontainer.json`: `dockerComposeFile` lists `../compose.yaml` and `../compose.dev.yaml`; `service: dev`; `workspaceFolder: /workspace`; `runServices` covers the stack the worker needs; `postCreateCommand: uv sync --frozen`; extensions `ms-python.python`, `ms-python.debugpy`, `charliermarsh.ruff`, `ms-python.mypy-type-checker`; the interpreter at `/workspace/.venv/bin/python`.
-- `compose.dev.yaml`, the `dev` service:
+- `.devcontainer/devcontainer.json`: `dockerComposeFile` lists `../compose.yaml` (it first listed a second file, `compose.dev.yaml`, merged into `compose.yaml` in Task 1.7d); `service: dev`; `workspaceFolder: /workspace`; `runServices` covers the stack the worker needs; `postCreateCommand: uv sync --frozen`; extensions `ms-python.python`, `ms-python.debugpy`, `charliermarsh.ruff`, `ms-python.mypy-type-checker`; the interpreter at `/workspace/.venv/bin/python`.
+- `compose.dev.yaml`, the `dev` service (later merged into `compose.yaml`; the file was deleted, Task 1.7d):
   - built from the Dockerfile `dev` stage, `profiles: [dev]`, `command: sleep infinity`;
   - `.:/workspace` bind mount;
   - a named volume `dev-venv` on `/workspace/.venv`, because the host `.venv` holds Windows builds that can't run in Linux;

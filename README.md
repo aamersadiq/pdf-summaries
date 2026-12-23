@@ -36,9 +36,9 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
 |---|---|---|
 | Start | `docker compose up -d --wait` | Kept from last time |
 | Stop | `docker compose down` | Kept: database, models and traces |
-| Remove everything | `docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans` | **Deleted**: database, models, traces and the dev container's `.venv`. Your PDFs in `data/` (or `PDF_DATA_DIR`) are never deleted. |
+| Remove everything | `docker compose --profile "*" down -v --remove-orphans` | **Deleted**: database, models, traces and the dev container's `.venv`. Your PDFs in `data/` (or `PDF_DATA_DIR`) are never deleted. |
 
-Why the long last command: `down -v` only removes the volumes of services it knows about, in the files it loaded and the profiles that are on. Naming both files and every profile (`"*"`) also removes the dev container and its `dev-venv` volume, and `ollama-models` when `COMPOSE_PROFILES` is empty. Images stay; add `--rmi all` to remove them too (they are downloaded again on the next `up`).
+Why `--profile "*"`: `down -v` only removes the volumes of services in the profiles that are on. Naming every profile (`"*"`) also removes the dev container and its `dev-venv` volume, and `ollama-models` when `COMPOSE_PROFILES` is empty. Images stay; add `--rmi all` to remove them too (they are downloaded again on the next `up`).
 
 If the dev container is running, plain `docker compose down` stops everything else but leaves the dev container and the network (it says "Resource is still in use"). Add `--remove-orphans` to stop the dev container as well.
 
@@ -62,7 +62,7 @@ docker compose run --rm test
 
 This runs ruff, the format check, mypy and pytest, with only Docker installed. The database tests start their own throwaway Postgres, so the test service has access to the Docker socket. It is opt-in and never runs with the app.
 
-**The stack itself.** `$env:PDFSUM_STACK_TESTS="1"; uv run pytest tests/test_stack.py` (or the same inside the dev container) checks that `docker compose up -d --wait` exits 0 with and without the `ollama` profile, and that a `down` and `up` do not download the model again. It restarts the running stack but never deletes data. To check from a clean state, run `docker compose -f compose.yaml -f compose.dev.yaml --profile "*" down -v --remove-orphans` first (this **deletes** the database, the model and the traces).
+**The stack itself.** `$env:PDFSUM_STACK_TESTS="1"; uv run pytest tests/test_stack.py` (or the same inside the dev container) checks that `docker compose up -d --wait` exits 0 with and without the `ollama` profile, and that a `down` and `up` do not download the model again. It restarts the running stack but never deletes data. To check from a clean state, run `docker compose --profile "*" down -v --remove-orphans` first (this **deletes** the database, the model and the traces).
 
 ## Settings
 

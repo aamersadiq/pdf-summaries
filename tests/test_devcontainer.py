@@ -28,10 +28,10 @@ def _services(*files: str) -> dict[str, Any]:
 def test_devcontainer_json_names_existing_service_and_files() -> None:
     config = _json(ROOT / ".devcontainer" / "devcontainer.json")
     files = config["dockerComposeFile"]
-    assert files == ["../compose.yaml", "../compose.dev.yaml"]
+    assert files == ["../compose.yaml"]
     for name in files:
         assert (ROOT / ".devcontainer" / name).resolve().is_file()
-    services = _services("compose.yaml", "compose.dev.yaml")
+    services = _services("compose.yaml")
     assert config["service"] == "dev"
     assert config["workspaceFolder"] == "/workspace"
     assert ".:/workspace" in services["dev"]["volumes"]

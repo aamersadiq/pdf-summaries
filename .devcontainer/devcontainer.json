@@ -1,6 +1,6 @@
 {
   "name": "pdfsum",
-  "dockerComposeFile": ["../compose.yaml", "../compose.dev.yaml"],
+  "dockerComposeFile": ["../compose.yaml"],
   "service": "dev",
   "runServices": ["dev", "postgres", "migrate", "ollama", "ollama-init", "langfuse-web"],
   "workspaceFolder": "/workspace",
