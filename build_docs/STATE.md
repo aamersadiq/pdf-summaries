@@ -6,16 +6,19 @@ Last updated: 2026-12-23
 
 ## Where we are
 
-- Stage: **Build, Phase 0** (see `STATUS.md`). Branch `feature/v1-pipeline`, run subagent-driven with a gate after each phase.
+- Stage: **Build, Phase 1** (see `STATUS.md`). Branch `feature/v1-pipeline`, run subagent-driven with a gate after each phase.
 - Design approved 2026-12-21; plan `plans/2026-12-21-pdf-summaries-plan.md` approved 2026-12-21; self-contained stack design `specs/2026-12-22-self-contained-stack-design.md` approved 2026-12-22.
-- Tasks 0.1–0.3 are done and reviewed clean. Task 0.3 fix round 1 is d7b2496. **Gate 0 is shown to the user and awaits approval.**
+- Tasks 0.1–0.3 are done and reviewed clean. Task 0.3 fix round 1 is d7b2496. **Gate 0 approved by the user (2026-12-23).** Phase 1 (file pipeline) is running.
 - The SDD ledger is `.superpowers/sdd/2026-12-21-pdf-summaries-plan/progress.md` (git-ignored). On resume, read it and `git log`.
 - The user is new to building LLM systems: explain LLM ideas plainly.
 
 ## Next step
 
-1. Wait for the user's Gate 0 approval. Do not start Phase 1 before it.
-2. Then Phase 1, starting with Task 1.1. Carry the deferred minors from the ledger into the dispatches: DB test modules get `pytestmark = pytest.mark.integration`. Task 1.7 also fixes the stale design text (§5 "6 GB model" on first up, §7 call 4) and the ARCHITECTURE §7 typo.
+1. Phase 1, Tasks 1.1 to 1.7, run subagent-driven. Follow the ledger for which task is current.
+2. Carry into the dispatches:
+   - DB test modules get `pytestmark = pytest.mark.integration`;
+   - Task 1.7 also fixes the stale design text (§5 "6 GB model" on first up, §7 call 4) and the ARCHITECTURE §7 typo, and builds the dev container.
+3. Then show Gate 1 to the user and wait for approval.
 
 ## Decided by the user
 
@@ -82,3 +85,4 @@ Last updated: 2026-12-23
 - 2026-12-22: User chose A: move `migrate` and `ollama-init` to Task 1.7 with the worker. Fix round 1 for Task 0.3 dispatched with all review findings. STATE "Where we are" and "Next step" rewritten (they were stale).
 - 2026-12-22: Task 0.3 fix round 1 (d7b2496): `migrate` and `ollama-init` moved to the Task 1.7 plan text, the offline model check, `init` writing `.env` atomically with mode 0600 and owned by the folder owner, the Python base pinned by digest, Langfuse bound to 127.0.0.1, ARCHITECTURE §7 and §9 updated. Re-review: all addressed. Claude verified it from clean: `down -v`; `up -d --wait` exit 0 with Ollama on and off; all services healthy; Langfuse health 200 and the "pdf-summaries" project present; data kept across down/up; host and `docker compose run --rm test` both 20 passed, 2 skipped; ruff and mypy clean. Gate 0 shown to the user.
 - 2026-12-23: The user asked for an overview of the files, then whether the layout is standard. Claude proposed a git-ignored `data/` folder for the PDFs, with prompts and rules moved inside the package; the user passed over that question, so it is not decided. The user then asked how to run and debug locally. Claude found that host debugging can't reach the stack (only Langfuse is published) and gave options A (publish ports), B (attach to the container) and C (dev container). **User chose C, added to Task 1.7** (plan, TECH_STACK, stack design updated). Gate 0 approval is still pending.
+- 2026-12-23: **Gate 0 approved by the user.** Phase 1 started with Task 1.1.
