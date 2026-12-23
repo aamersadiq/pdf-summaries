@@ -95,7 +95,7 @@ One PDF from arrival to done, with every decision point. The diagram also marks 
 - **trace tag:** a label for filtering traces, such as `failed` or `held-for-review`.
 
 *Walking through it:*
-1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing for two scans.
+1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped.
 2. **Register** (span `register`). Everything from here to "Save" sits inside one `summarise-document` trace, one trace per attempt. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
 3. **Claim** (span `claim`). The worker locks the row and counts the attempt.
 4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`).
