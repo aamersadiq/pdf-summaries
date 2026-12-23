@@ -2,7 +2,7 @@
 
 How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `specs/`.
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 Covers: v1 pipeline (design: [specs/2026-12-21-pdf-summaries-design.md](specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
 
 ## 1. Overview
@@ -152,7 +152,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 | column | type | notes |
 |---|---|---|
 | id | uuid PK | |
-| asx_announcement_id | text | **the lookup key the website uses**; unique, indexed; read from the filename |
+| asx_announcement_id | text null | **the lookup key the website uses**; read from the filename; unique where not null (a file with no ID, or an ambiguous one, stores NULL) |
 | original_name | text | |
 | file_path | text | current location; always kept in step with moves |
 | content_sha256 | char(64) | indexed; unique among `success` rows |

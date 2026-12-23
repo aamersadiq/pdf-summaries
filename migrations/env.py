@@ -3,9 +3,9 @@ from sqlalchemy import create_engine, pool
 
 from pdfsum.config import get_settings
 from pdfsum.db.engine import to_psycopg_url
+from pdfsum.db.schema import metadata
 
-# Schema tables arrive in Task 1.1; autogenerate will use their metadata then.
-target_metadata = None
+target_metadata = metadata
 
 
 def _url() -> str:
