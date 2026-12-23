@@ -2,7 +2,7 @@
 
 Read this first when starting a new session. It records where the work with the user stands, what has been decided, and what comes next.
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 ## Where we are
 
@@ -53,6 +53,8 @@ Last updated: 2026-12-22
 
 - **Run-once jobs move to Task 1.7** (user chose option A, 2026-12-22): `migrate` and `ollama-init` arrive with the worker, which waits for both. Reason: `docker compose up --wait` fails when a run-once job has already finished unless a long-running service waits for it; any stand-in for the worker would be a workaround. Gate 0 has no model download and no migration (none exist yet).
 
+- **Development happens in a dev container** (user chose option C, 2026-12-23): VS Code opens the project inside the stack's network to run, test and debug. Only Docker Desktop and VS Code (Dev Containers extension) are needed. It's built in Task 1.7 with the worker, and Gate 1 shows a breakpoint hit in the worker. Chosen over publishing Postgres and Ollama to the host. Host uv stays optional, for quick checks.
+
 ## Proposed by Claude, not objected to (confirm if in doubt)
 
 - Stack: Python, PostgreSQL, a Docker worker polling every 30s, live processing (not batch).
@@ -79,3 +81,4 @@ Last updated: 2026-12-22
 
 - 2026-12-22: User chose A: move `migrate` and `ollama-init` to Task 1.7 with the worker. Fix round 1 for Task 0.3 dispatched with all review findings. STATE "Where we are" and "Next step" rewritten (they were stale).
 - 2026-12-22: Task 0.3 fix round 1 (d7b2496): `migrate` and `ollama-init` moved to the Task 1.7 plan text, the offline model check, `init` writing `.env` atomically with mode 0600 and owned by the folder owner, the Python base pinned by digest, Langfuse bound to 127.0.0.1, ARCHITECTURE §7 and §9 updated. Re-review: all addressed. Claude verified it from clean: `down -v`; `up -d --wait` exit 0 with Ollama on and off; all services healthy; Langfuse health 200 and the "pdf-summaries" project present; data kept across down/up; host and `docker compose run --rm test` both 20 passed, 2 skipped; ruff and mypy clean. Gate 0 shown to the user.
+- 2026-12-23: The user asked for an overview of the files, then whether the layout is standard. Claude proposed a git-ignored `data/` folder for the PDFs, with prompts and rules moved inside the package; the user passed over that question, so it is not decided. The user then asked how to run and debug locally. Claude found that host debugging can't reach the stack (only Langfuse is published) and gave options A (publish ports), B (attach to the container) and C (dev container). **User chose C, added to Task 1.7** (plan, TECH_STACK, stack design updated). Gate 0 approval is still pending.

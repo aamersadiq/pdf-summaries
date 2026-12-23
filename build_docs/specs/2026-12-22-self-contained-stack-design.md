@@ -124,7 +124,7 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
   - the `test` service and the Dockerfile's `dev` stage.
 
   `docker-compose.yml`, `docker-compose.langfuse.yml`, `.env.langfuse.example` and `scripts/check_local.py` are replaced.
-- **Task 1.7** adds the `worker` service. **Task 4.2** adds the `langfuse-setup` service. **Task 6.1** keeps graceful shutdown and status; the Dockerfile has moved to 0.3.
+- **Task 1.7** adds the `worker` service, plus the dev container (user decision, 2026-12-23): `.devcontainer/`, a `dev` service in `compose.dev.yaml` (profile `dev`, no published ports) and VS Code launch configs, so code is run, tested and debugged inside the stack's network. **Task 4.2** adds the `langfuse-setup` service. **Task 6.1** keeps graceful shutdown and status; the Dockerfile has moved to 0.3.
 - **Gate 0** shows these on a clean machine state:
   1. `docker compose down -v`;
   2. `docker compose run --rm init`;
