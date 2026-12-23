@@ -39,8 +39,8 @@ Last updated: 2026-12-23
 
 | Tech | Use | Status |
 |---|---|---|
-| pypdf | Page count, splitting large PDFs, and text extraction for the numbers check | Proposed |
-| pypdfium2 | Rendering pages to images for Ollama (local only) | Proposed |
+| pypdf | Page count, encrypted/corrupt detection, splitting large PDFs, and text extraction for the numbers check | **In use** (Task 1.6, `src/pdfsum/pdf/tools.py`) |
+| pypdfium2 | Rendering pages to images for Ollama (local only). Ships no type stubs, so mypy has a scoped `ignore_missing_imports` for it | **In use** (Task 1.6) |
 
 ## Data
 
