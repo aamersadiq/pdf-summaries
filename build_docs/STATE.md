@@ -2,7 +2,7 @@
 
 Read this first when starting a new session. It records where the work with the user stands, what has been decided, and what comes next.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ## Where we are
 
