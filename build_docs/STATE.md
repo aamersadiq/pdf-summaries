@@ -18,13 +18,15 @@ Last updated: 2026-12-24
 2. Open questions for the user, asked one at a time:
    - (a) Clean bring-up: approved by the user and done (2026-12-24).
    - (b) The user changes `LLM_PROVIDER` in their own `.env` from `ollama` to `fake` until Task 2.5.
-   - (c) R14: should PDFs locked only against copying or printing (empty user password) be accepted?
+   - (c) Answered by the user (2026-12-24): every encrypted PDF keeps failing, including those locked only against copying or printing.
    - (d) Should fake summaries stay unpublished (`pending_review`)?
    - (e) Should the remove-everything command be shortened by moving `dev` into `compose.yaml`?
 3. Bring-up and demo drops are done. Still to do: the user presses F5 in VS Code by hand (step 9), and answers (c)–(e).
 4. Wait for the user's approval of Gate 1 before Phase 2.
 
 ## Decided by the user
+
+- **Every encrypted PDF fails** (`encrypted`), including those locked only against copying or printing (empty user password). Decided by the user 2026-12-24 (R14).
 
 - PDFs are picked up from an `input` folder.
 - Each PDF is a DB row holding its path, status (success, failed, ...) and summary.
@@ -101,3 +103,4 @@ Last updated: 2026-12-24
 - 2026-12-23: Task 1.7 review: needs fixes (fix round 1 running). Claude's rulings: the default `LLM_PROVIDER` is `fake` until Task 2.5, plus a worker healthcheck so `up --wait` is honest (R16); `init` records the project folder's owner as `APP_UID`/`APP_GID` and the worker runs as that user, so the PDF folders work on Linux (R15); `dev-venv` is declared in `compose.yaml` so one `down -v` removes everything; reconcile treats an identical finished copy as a completed move. **For the user at Gate 1:** change `LLM_PROVIDER` in their `.env` to `fake`; the clean bring-up (`down -v`, which deletes the stack data) needs their OK; whether to accept PDFs encrypted only against copying or printing; fake summaries currently count as published.
 - 2026-12-23: Task 1.7 is complete (8b1561a..1a28bbf, two fix rounds, review clean). Ruling R17: an identical leftover copy is removed only at startup, with a ctime guard; a re-drop gets a `duplicate` row. Claude checked the running stack: 197 tests pass on the host and in `test`; the worker is healthy as uid 10001 with 0 restarts; a new drop (`CBA_02790001.pdf`) went to `success` and `processed/` within a minute. The local-stack diagram now shows `test` and `dev`, and has a "How to read" text. Gate 1 is ready; it is waiting on the user's OK for the clean bring-up.
 - 2026-12-24: The user approved the clean bring-up and Claude ran it. `down -v` (both files, every profile) left no pdfsum containers, volumes or network, and `processed/` and `failed/` were emptied. `LLM_PROVIDER=fake up -d --wait`: rc 0 in 176 s; the model downloaded again; `migrate` and `ollama-init` exited 0; the worker was healthy as 10001:10001 with 0 restarts; Langfuse returned 200 with the project `pdf-summaries`. A restart pulled nothing, and the no-profile start had rc 0 with no ollama. Demo drops: `BHP_02791234.pdf` success (2 pages, published, fake); the renamed copy a duplicate; `report.pdf` no_announcement_id; `BHP_20261221_02791234.pdf` ambiguous_announcement_id; `RIO_02795555.pdf` encrypted; `WES_02796666.pdf` corrupt. Every file was moved and `input/` is empty.
+- 2026-12-24: The user decided that every encrypted PDF keeps failing, including copy- or print-locked ones (R14 closed). The current code already does this.
