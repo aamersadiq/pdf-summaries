@@ -58,10 +58,12 @@ COPY --from=dev-build /app/.venv /app/.venv
 COPY pyproject.toml ./
 COPY src ./src
 COPY tests ./tests
-# Config files the tests check (compose, dev container, VS Code launch configs).
+# Config files and docs the tests check (compose, dev container, VS Code, documented commands).
 COPY .env.example .gitignore compose.yaml compose.langfuse.yaml compose.dev.yaml ./
 COPY .devcontainer ./.devcontainer
 COPY .vscode/launch.json .vscode/settings.json ./.vscode/
+COPY README.md ./
+COPY build_docs/ARCHITECTURE.md ./build_docs/
 RUN chown -R pdfsum:pdfsum /app
 USER pdfsum
 ENV MYPY_CACHE_DIR=/tmp/mypy_cache \

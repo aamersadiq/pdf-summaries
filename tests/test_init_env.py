@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from pdfsum import init_env as init_env_module
 from pdfsum.cli import app
 from pdfsum.init_env import SECRET_KEYS
 
@@ -97,3 +98,36 @@ def test_init_env_gives_the_file_to_the_folders_owner_when_root(
     owner = env_path.parent.stat()
     assert chowned
     assert chowned[0][1:] == (owner.st_uid, owner.st_gid)
+
+
+@pytest.mark.parametrize(
+    ("owner", "expected"),
+    [((1000, 1001), ("1000", "1001")), ((0, 0), ("10001", "10001"))],
+    ids=["linux-host-user", "root-or-docker-desktop"],
+)
+def test_init_env_writes_the_folder_owner_as_app_uid(
+    env_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: tuple[int, int],
+    expected: tuple[str, str],
+) -> None:
+    """The worker runs as the project folder's owner, so it can write the PDF folders.
+
+    A root-owned folder (Docker Desktop shows bind mounts as root) gets the image's own
+    user instead: the worker never runs as root.
+    """
+    monkeypatch.setattr(init_env_module, "_folder_owner", lambda folder: owner)
+    runner.invoke(app, ["init-env", "--path", str(env_path)])
+    values = _values(env_path)
+    assert (values["APP_UID"], values["APP_GID"]) == expected
+
+
+def test_init_env_keeps_app_uid_set_by_hand(
+    env_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(init_env_module, "_folder_owner", lambda folder: (1000, 1000))
+    runner.invoke(app, ["init-env", "--path", str(env_path)])
+    text = env_path.read_text(encoding="utf-8").replace("APP_UID=1000", "APP_UID=2000")
+    env_path.write_text(text, encoding="utf-8")
+    runner.invoke(app, ["init-env", "--path", str(env_path)])
+    assert _values(env_path)["APP_UID"] == "2000"

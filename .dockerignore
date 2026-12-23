@@ -11,7 +11,8 @@ __pycache__
 .ruff_cache
 .superpowers
 .claude
-build_docs
+build_docs/*
+!build_docs/ARCHITECTURE.md
 input
 processed
 failed

@@ -1,5 +1,6 @@
 import signal
 import threading
+import time
 from importlib.metadata import version as package_version
 from pathlib import Path
 from types import FrameType
@@ -65,6 +66,27 @@ def _worker() -> tuple[Settings, Engine, Worker]:
         raise typer.Exit(2) from exc
     engine = make_engine(settings.database_url.get_secret_value())
     return settings, engine, Worker(settings, engine, summarise)
+
+
+# The heartbeat may be this much older than two poll intervals before the worker is unhealthy.
+_HEARTBEAT_MARGIN_SECONDS = 10
+
+
+@app.command()
+def healthcheck() -> None:
+    """Exit 0 while the worker's heartbeat is fresh, else 1 (the compose healthcheck)."""
+    settings = get_settings()
+    path = settings.heartbeat_file
+    limit = 2 * settings.poll_interval_seconds + _HEARTBEAT_MARGIN_SECONDS
+    try:
+        age = time.time() - path.stat().st_mtime
+    except FileNotFoundError:
+        typer.echo(f"No heartbeat yet at {path}: the worker has not started its loop.")
+        raise typer.Exit(1) from None
+    if age > limit:
+        typer.echo(f"Heartbeat is stale: {age:.0f}s old (limit {limit}s). The loop is stuck.")
+        raise typer.Exit(1)
+    typer.echo(f"Healthy: heartbeat {age:.0f}s old.")
 
 
 @app.command()

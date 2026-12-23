@@ -36,6 +36,8 @@ from pdfsum.tracing.tracer import NoopTracer, Tracer
 log = structlog.get_logger()
 
 FILE_MISSING = "file_missing"
+# The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
+_BEAT_SECONDS = 5.0
 FAKE_MODEL = "fake"
 
 
@@ -133,16 +135,24 @@ class Worker:
         """Reconcile, then tick every ``POLL_INTERVAL_SECONDS`` until ``stop`` is set.
 
         A failing tick (say, the database is briefly down) is logged and the loop goes on.
+        The heartbeat file is touched after startup, around every tick, after each document
+        and every few seconds while idle, so ``pdfsum healthcheck`` sees a live loop.
         """
         self.stop = stop
         self.startup()
         log.info("worker_started", poll_interval_seconds=self.settings.poll_interval_seconds)
+        self._beat()
         while not stop.is_set():
+            self._beat()
             try:
                 self.tick()
             except Exception:
                 log.exception("tick_failed")
-            stop.wait(self.settings.poll_interval_seconds)
+            self._beat()
+            deadline = time.monotonic() + self.settings.poll_interval_seconds
+            while not stop.is_set() and (left := deadline - time.monotonic()) > 0:
+                if not stop.wait(min(left, _BEAT_SECONDS)):
+                    self._beat()
         self.tracer.flush()
         log.info("worker_stopped")
 
@@ -167,6 +177,7 @@ class Worker:
                 break
             handled.add(claimed.id)
             self._process(claimed)
+            self._beat()
         # Files of rows that finished without being moved: a failed move, or a row that
         # claim_next failed (no announcement ID, lock expired at the attempt cap).
         with self.engine.connect() as conn:
@@ -189,6 +200,14 @@ class Worker:
                 row = repo.find_by_id(conn, document_id)
         assert row is not None
         return ProcessResult(row.id, str(row.status), row.file_path, row.last_error)
+
+    def _beat(self) -> None:
+        """Touch the heartbeat file. A failure is logged; the healthcheck then reports it."""
+        path = self.settings.heartbeat_file
+        try:
+            path.touch()
+        except OSError as exc:
+            log.warning("heartbeat_failed", file=str(path), error=str(exc))
 
     # --- steps ---
 

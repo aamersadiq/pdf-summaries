@@ -251,3 +251,37 @@ def test_reconcile_logs_missing_file(db: Engine, folders: Settings) -> None:
     assert [e["document_id"] for e in missing] == [str(doc_id)]
     assert missing[0]["log_level"] == "error"
     assert missing[0]["file_path"] == str(gone)
+
+
+def test_reconcile_removes_source_left_after_a_finished_copy(db: Engine, folders: Settings) -> None:
+    """The copy fallback finished (target complete) but the process died before unlink."""
+    src = folders.input_dir / "report.pdf"
+    src.write_bytes(b"the whole file")
+    doc_id = uuid.uuid4()
+    target = folders.failed_dir / f"{doc_id}_report.pdf"
+    target.write_bytes(b"the whole file")
+    _add(
+        db,
+        id=doc_id,
+        original_name="report.pdf",
+        file_path=str(target),
+        content_sha256=sha256_file(src),
+    )
+
+    with capture_logs() as logs:
+        _reconcile(db, folders)
+
+    assert not src.exists()
+    assert target.read_bytes() == b"the whole file"
+    assert len(all_rows(db)) == 1  # no phantom row
+    assert doc_row(db, doc_id)["file_path"] == str(target)
+    assert events(logs, "leftover_copy_removed")
+
+
+def test_reconcile_ignores_placeholder_files(db: Engine, folders: Settings) -> None:
+    """The folders ship with a `.gitkeep`; it is not an orphan."""
+    for folder in (folders.input_dir, folders.processed_dir, folders.failed_dir):
+        (folder / ".gitkeep").write_bytes(b"")
+    with capture_logs() as logs:
+        _reconcile(db, folders)
+    assert events(logs, "orphan_file") == []

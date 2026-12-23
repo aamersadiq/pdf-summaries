@@ -19,7 +19,8 @@ services:
     volumes:
       - .:/workspace
       # The host's .venv holds Windows builds that cannot run in Linux; the container keeps
-      # its own (filled by `uv sync --frozen` when the container is created).
+      # its own (filled by `uv sync --frozen` when the container is created). The volume is
+      # declared in compose.yaml, so `docker compose down -v` removes it.
       - dev-venv:/workspace/.venv
       - ./input:/data/input
       - ./processed:/data/processed
@@ -41,6 +42,7 @@ services:
       MAX_CONCURRENCY:
       MAX_ATTEMPTS:
       LOCK_TTL_SECONDS:
+      HEARTBEAT_FILE:
       LLM_PROVIDER:
       OLLAMA_BASE_URL:
       OLLAMA_SUMMARY_MODEL:
@@ -70,6 +72,3 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-
-volumes:
-  dev-venv:

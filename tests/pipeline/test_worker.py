@@ -485,3 +485,43 @@ def test_stop_ends_the_tick_after_the_current_document(
     assert worker.tick() == 1
     statuses = sorted(r["status"] for r in all_rows(db))
     assert statuses == ["pending", "success"]  # the second waits for the next start
+
+
+def test_leftover_after_finished_copy_is_not_registered_again(
+    db: Engine, folders: Settings
+) -> None:
+    """I5 via the scan: an identical leftover in input/ is removed, never a new row."""
+    pdf = _drop_pdf(folders, "report.pdf")
+    content = pdf.read_bytes()
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    worker.tick()  # NO_ID, moved to failed/
+    [row] = all_rows(db)
+    (folders.input_dir / "report.pdf").write_bytes(content)  # the copy's leftover source
+    _settle(worker)
+    worker.tick()
+    assert len(all_rows(db)) == 1
+    assert names(folders.input_dir) == []
+    assert Path(row["file_path"]).read_bytes() == content
+
+
+def test_heartbeat_written_by_tick_and_while_idle(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folders.heartbeat_file = folders.input_dir.parent / "hb"
+    folders.poll_interval_seconds = 1
+    worker = Worker(folders, db, Scripted())
+    stop = threading.Event()
+    beats: list[float] = []
+    real_beat = worker._beat
+
+    def beat() -> None:
+        real_beat()
+        beats.append(folders.heartbeat_file.stat().st_mtime)
+        if len(beats) >= 3:
+            stop.set()
+
+    monkeypatch.setattr(worker, "_beat", beat)
+    worker.run_forever(stop)
+    assert folders.heartbeat_file.exists()
+    assert len(beats) >= 3  # before the tick, after it, and during the idle wait

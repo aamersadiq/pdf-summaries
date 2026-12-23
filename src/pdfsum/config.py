@@ -31,9 +31,13 @@ class Settings(BaseSettings):
     max_concurrency: int = 4
     max_attempts: int = 3
     lock_ttl_seconds: int = 900
+    # Touched by the worker on every loop; `pdfsum healthcheck` (the compose healthcheck)
+    # is healthy only while it is fresh. /tmp is writable whatever user the worker runs as.
+    heartbeat_file: Path = Path("/tmp/pdfsum-worker.heartbeat")
 
-    # LLM provider ("fake" is for tests and demos only; never valid for an eval run)
-    llm_provider: Literal["anthropic", "ollama", "fake"] = "ollama"
+    # LLM provider ("fake" is for tests and demos only; never valid for an eval run).
+    # The default is "fake" until Task 2.5 builds the real summariser; switch to "ollama" then.
+    llm_provider: Literal["anthropic", "ollama", "fake"] = "fake"
     ollama_base_url: str = "http://ollama:11434"
     ollama_summary_model: str = "bonsai-2:9b"
     ollama_judge_model: str = "bonsai-2:9b"

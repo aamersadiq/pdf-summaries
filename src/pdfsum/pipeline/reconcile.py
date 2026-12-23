@@ -144,10 +144,14 @@ def finish_stranded_input(conn: Connection, settings: Settings, path: Path) -> b
     """A file in ``input/`` that no row names: is it a finished row's interrupted move?
 
     (a) A finished row with this name and content whose file is missing: finish the move.
+    A finished row whose target holds exactly these bytes: the move finished (the copy
+    fallback, which is the normal path between separate bind mounts, died after the copy
+    but before removing the source). The leftover in ``input/`` is removed; its content is
+    already filed. This also takes a re-drop of the same file under the same name, which
+    would only have been recorded as a duplicate.
     (e) One whose target holds different bytes (a partial copy): point the row at this file
     and log the error; ``retry_moves`` then tries again on every tick.
     Returns True if the file belonged to such a row (so it must not be registered again).
-    A file identical to a finished row's intact file is a genuine new drop: False.
     """
     with conn.begin():
         named = repo.terminal_rows_by_name(conn, path.name)
@@ -160,6 +164,17 @@ def finish_stranded_input(conn: Connection, settings: Settings, path: Path) -> b
         if not target.exists():
             log.warning("finishing_interrupted_move", document_id=str(row.id), source=str(path))
             complete_move(conn, row.id, path, target.parent)
+            return True
+    for row in rows:
+        target = Path(row.file_path)
+        if _is_same_content(path, target):
+            path.unlink()
+            log.warning(
+                "leftover_copy_removed",
+                document_id=str(row.id),
+                file=str(path),
+                kept=str(target),
+            )
             return True
     for row in rows:
         target = Path(row.file_path)
@@ -229,7 +244,9 @@ def _folders(settings: Settings) -> tuple[Path, Path, Path]:
 
 def _pdfs(folder: Path) -> list[Path]:
     try:
-        return sorted(p for p in folder.iterdir() if p.is_file())
+        return sorted(
+            p for p in folder.iterdir() if p.is_file() and not p.name.startswith((".", "~"))
+        )
     except OSError as exc:
         log.error("folder_unreadable", folder=str(folder), error=str(exc))
         return []
@@ -240,7 +257,7 @@ def _input_side(conn: Connection, settings: Settings) -> int:
         named = repo.file_paths_in_folder(conn, settings.input_dir)
     repaired = 0
     for path in _pdfs(settings.input_dir):
-        if str(path) in named or path.name.startswith((".", "~")):
+        if str(path) in named:
             continue
         try:
             if finish_stranded_input(conn, settings, path) and not path.exists():

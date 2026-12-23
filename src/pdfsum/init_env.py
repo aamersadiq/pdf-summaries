@@ -29,6 +29,25 @@ SECRET_KEYS: dict[str, Callable[[], str]] = {
 }
 
 
+# The user the worker runs as (compose `user:`). Filled from the project folder's owner.
+APP_ID_KEYS = ("APP_UID", "APP_GID")
+# The image's own user (Dockerfile). Used when the folder is owned by root: Docker Desktop
+# shows bind mounts as root, and the worker must never run as root.
+IMAGE_UID = IMAGE_GID = 10001
+
+
+def _folder_owner(folder: Path) -> tuple[int, int]:
+    st = folder.stat()
+    return st.st_uid, st.st_gid
+
+
+def _app_ids(folder: Path) -> dict[str, str]:
+    uid, gid = _folder_owner(folder)
+    if uid == 0:  # root-owned, or Windows (no owner ids): use the image's user
+        uid, gid = IMAGE_UID, IMAGE_GID
+    return {"APP_UID": str(uid), "APP_GID": str(gid)}
+
+
 @dataclass
 class InitResult:
     """What a run did. `generated` names the secrets made now; `values` holds every value.
@@ -53,6 +72,7 @@ def init_env(path: Path, example: Path) -> InitResult:
                 lines.append(line)
 
     result = InitResult()
+    app_ids = _app_ids(path.parent)
     out: list[str] = []
     for line in lines:
         key, sep, value = line.partition("=")
@@ -60,6 +80,8 @@ def init_env(path: Path, example: Path) -> InitResult:
             if key in SECRET_KEYS and not value.strip():
                 value = SECRET_KEYS[key]()
                 result.generated.append(key)
+            elif key in APP_ID_KEYS and not value.strip():
+                value = app_ids[key]
             result.values[key] = value
             line = f"{key}={value}"
         out.append(line)

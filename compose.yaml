@@ -33,6 +33,7 @@ x-app-environment: &app-environment
   MAX_CONCURRENCY:
   MAX_ATTEMPTS:
   LOCK_TTL_SECONDS:
+  HEARTBEAT_FILE:
   LLM_PROVIDER:
   OLLAMA_BASE_URL:
   OLLAMA_SUMMARY_MODEL:
@@ -102,6 +103,7 @@ services:
   # Brings the database schema up to date, then exits. The worker waits for it.
   migrate:
     <<: *app-image
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
     restart: "no"
     entrypoint: ["alembic"]
     command: ["upgrade", "head"]
@@ -117,8 +119,21 @@ services:
   # so a Claude-only setup (COMPOSE_PROFILES empty) starts without it.
   worker:
     <<: *app-image
+    # The project folder's owner (APP_UID/APP_GID, set by `init`), so it can write the PDF
+    # folders on a Linux host; 10001, the image's user, otherwise. Never root.
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
     command: ["run"]
     restart: unless-stopped
+    # Healthy only while the loop runs: the worker touches a heartbeat file on every loop,
+    # and `pdfsum healthcheck` fails once it is older than two poll intervals. So
+    # `up --wait` fails when the worker cannot start (it would restart again and again).
+    healthcheck:
+      test: ["CMD", "pdfsum", "healthcheck"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 120s  # covers the startup reconcile
+      start_interval: 2s
     environment: *app-environment
     volumes:
       - ./input:/data/input
@@ -176,3 +191,6 @@ services:
 volumes:
   pgdata:
   ollama-models:
+  # The dev container's own .venv (compose.dev.yaml). Declared here so the one
+  # `docker compose down -v --remove-orphans` removes it with everything else.
+  dev-venv:
