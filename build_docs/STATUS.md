@@ -42,3 +42,4 @@ Last updated: 2026-12-24
 - 2026-12-23: Phase 1 tasks 1.1–1.7 done and reviewed clean. Gate 1 is waiting for the user's approval.
 - 2026-12-24: Gate 1 checks run from a clean start (approved by the user): all passed. Waiting for the user's F5 check and approval.
 - 2026-12-24: Follow-ups 1.7b and 1.7c done and reviewed. Gate 1 ready for the user.
+- 2026-12-24: Follow-up 1.7d (shorter remove-everything command) done and reviewed. Gate 1 ready for the user.
