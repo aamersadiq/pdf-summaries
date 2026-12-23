@@ -17,7 +17,7 @@ Last updated: 2026-12-24
 | Phase | State | Gate |
 |---|---|---|
 | 0. Foundations | **Done**, Gate 0 approved by the user (2026-12-23) | Gate 0: local stack up |
-| 1. File pipeline | **Tasks done; Gate 1 waiting for the user** (started 2026-12-23) | Gate 1: rows and file moves correct |
+| 1. File pipeline | **Done; Gate 1 ready, waiting for the user's approval** (started 2026-12-23) | Gate 1: rows and file moves correct |
 | 2. Summarisation | Not started | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
 | 4. Langfuse | Not started | Gate 4: review in Langfuse syncs back |
@@ -41,3 +41,4 @@ Last updated: 2026-12-24
 - 2026-12-23: Gate 0 approved by the user. Phase 1 started.
 - 2026-12-23: Phase 1 tasks 1.1–1.7 done and reviewed clean. Gate 1 is waiting for the user's approval.
 - 2026-12-24: Gate 1 checks run from a clean start (approved by the user): all passed. Waiting for the user's F5 check and approval.
+- 2026-12-24: Follow-ups 1.7b and 1.7c done and reviewed. Gate 1 ready for the user.
