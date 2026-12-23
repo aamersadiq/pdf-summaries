@@ -1,0 +1,129 @@
+"""PDF helpers: page count, text per page, splitting, extracting and rendering pages.
+
+Every function that opens a file raises `PdfUnreadable` for a bad file, never a
+raw library error. Page numbers are 1-based and ranges are inclusive.
+"""
+
+import io
+from pathlib import Path
+from typing import Literal
+
+import pypdfium2
+from pypdf import PdfReader, PdfWriter
+
+UnreadableReason = Literal["encrypted", "corrupt", "no_pages"]
+
+MIN_TEXT_CHARS_PER_PAGE = 20
+
+
+class PdfUnreadable(Exception):
+    """The PDF cannot be processed. `reason` is `encrypted`, `corrupt` or `no_pages`."""
+
+    def __init__(self, reason: UnreadableReason, detail: str = "") -> None:
+        self.reason: UnreadableReason = reason
+        message = f"PDF is unreadable: {reason}"
+        super().__init__(f"{message} ({detail})" if detail else message)
+
+
+def _open(path: Path) -> PdfReader:
+    """Open a PDF and check it is usable: not encrypted, readable, and has pages.
+
+    Any encryption counts as `encrypted`, even when it opens with an empty
+    password: the file is sent to the model as-is, and the design says
+    encrypted PDFs fail.
+    """
+    try:
+        reader = PdfReader(str(path))
+        if reader.is_encrypted:
+            raise PdfUnreadable("encrypted")
+        n_pages = len(reader.pages)
+    except PdfUnreadable:
+        raise
+    except Exception as exc:  # pypdf raises many types for damaged files
+        raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
+    if n_pages == 0:
+        raise PdfUnreadable("no_pages")
+    return reader
+
+
+def _check_range(first: int, last: int, n_pages: int) -> None:
+    if not 1 <= first <= last <= n_pages:
+        raise ValueError(
+            f"Invalid page range {first}-{last}: the PDF has {n_pages} pages "
+            "and the range must satisfy 1 <= first <= last <= pages."
+        )
+
+
+def page_count(path: Path) -> int:
+    """Number of pages. Raises `PdfUnreadable` for a bad file."""
+    return len(_open(path).pages)
+
+
+def page_texts(path: Path) -> list[str]:
+    """Text of each page, in order. A scanned page gives an empty string."""
+    reader = _open(path)
+    try:
+        return [(page.extract_text() or "") for page in reader.pages]
+    except Exception as exc:
+        raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
+
+
+def has_text_layer(texts: list[str]) -> bool:
+    """True when at least half the pages have 20 or more non-space characters."""
+    if not texts:
+        return False
+    with_text = sum(1 for t in texts if len("".join(t.split())) >= MIN_TEXT_CHARS_PER_PAGE)
+    return with_text * 2 >= len(texts)
+
+
+def split_ranges(n_pages: int, section_pages: int) -> list[tuple[int, int]]:
+    """Cut `n_pages` into consecutive 1-based inclusive ranges of `section_pages`."""
+    if n_pages < 1:
+        raise ValueError(f"n_pages must be at least 1, got {n_pages}.")
+    if section_pages < 1:
+        raise ValueError(f"section_pages must be at least 1, got {section_pages}.")
+    return [
+        (start, min(start + section_pages - 1, n_pages))
+        for start in range(1, n_pages + 1, section_pages)
+    ]
+
+
+def extract_pages(path: Path, first: int, last: int) -> bytes:
+    """A new PDF holding only pages `first` to `last`."""
+    reader = _open(path)
+    _check_range(first, last, len(reader.pages))
+    writer = PdfWriter()
+    try:
+        for index in range(first - 1, last):
+            writer.add_page(reader.pages[index])
+        buffer = io.BytesIO()
+        writer.write(buffer)
+    except Exception as exc:
+        raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
+    return buffer.getvalue()
+
+
+def render_pages_png(path: Path, first: int, last: int, scale: float = 1.5) -> list[bytes]:
+    """Render pages `first` to `last` as PNG images (pypdfium2)."""
+    _check_range(first, last, page_count(path))
+    images: list[bytes] = []
+    try:
+        document = pypdfium2.PdfDocument(str(path))
+    except Exception as exc:
+        raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
+    try:
+        for index in range(first - 1, last):
+            page = document[index]
+            try:
+                bitmap = page.render(scale=scale)
+                pil_image = bitmap.to_pil()
+                buffer = io.BytesIO()
+                pil_image.save(buffer, format="PNG")
+                images.append(buffer.getvalue())
+            finally:
+                page.close()
+    except pypdfium2.PdfiumError as exc:
+        raise PdfUnreadable("corrupt", f"PdfiumError: {exc}") from exc
+    finally:
+        document.close()
+    return images

@@ -1,0 +1,160 @@
+from pathlib import Path
+
+import pytest
+from pypdf import PdfReader
+from tests.fixtures.pdfs import (
+    make_corrupt_pdf,
+    make_encrypted_pdf,
+    make_owner_only_encrypted_pdf,
+    make_scanned_pdf,
+    make_text_pdf,
+    make_truncated_pdf,
+    make_zero_byte_pdf,
+    make_zero_page_pdf,
+)
+
+from pdfsum.pdf.tools import (
+    PdfUnreadable,
+    extract_pages,
+    has_text_layer,
+    page_count,
+    page_texts,
+    render_pages_png,
+    split_ranges,
+)
+
+LONG_TEXT = "Revenue rose strongly during the half year to December."
+
+
+def _text_pdf(tmp_path: Path, n: int = 3) -> Path:
+    return make_text_pdf(tmp_path / "t.pdf", [f"{LONG_TEXT} page {i + 1}" for i in range(n)])
+
+
+def test_page_count_text_pdf(tmp_path: Path) -> None:
+    assert page_count(_text_pdf(tmp_path, 3)) == 3
+
+
+def test_encrypted_raises_unreadable_encrypted(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(make_encrypted_pdf(tmp_path / "e.pdf"))
+    assert exc.value.reason == "encrypted"
+
+
+def test_empty_password_encrypted_still_unreadable(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(make_owner_only_encrypted_pdf(tmp_path / "o.pdf"))
+    assert exc.value.reason == "encrypted"
+
+
+def test_corrupt_raises_unreadable_corrupt(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(make_corrupt_pdf(tmp_path / "c.pdf"))
+    assert exc.value.reason == "corrupt"
+
+
+def test_truncated_pdf_is_corrupt(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(make_truncated_pdf(tmp_path / "half.pdf"))
+    assert exc.value.reason == "corrupt"
+
+
+def test_zero_byte_file_is_corrupt(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(make_zero_byte_pdf(tmp_path / "z.pdf"))
+    assert exc.value.reason == "corrupt"
+
+
+def test_missing_file_is_corrupt(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(tmp_path / "nope.pdf")
+    assert exc.value.reason == "corrupt"
+
+
+def test_zero_page_pdf_is_no_pages(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable) as exc:
+        page_count(make_zero_page_pdf(tmp_path / "np.pdf"))
+    assert exc.value.reason == "no_pages"
+
+
+def test_page_texts_one_per_page(tmp_path: Path) -> None:
+    texts = page_texts(_text_pdf(tmp_path, 2))
+    assert len(texts) == 2
+    assert "Revenue rose" in texts[0]
+    assert "page 2" in texts[1]
+
+
+def test_page_texts_unreadable_raises(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable):
+        page_texts(make_corrupt_pdf(tmp_path / "c.pdf"))
+
+
+def test_scanned_has_no_text_layer(tmp_path: Path) -> None:
+    texts = page_texts(make_scanned_pdf(tmp_path / "s.pdf", 3))
+    assert texts == ["", "", ""]
+    assert has_text_layer(texts) is False
+
+
+def test_text_pdf_has_text_layer(tmp_path: Path) -> None:
+    assert has_text_layer(page_texts(_text_pdf(tmp_path))) is True
+
+
+def test_has_text_layer_half_threshold() -> None:
+    good = "x" * 20
+    assert has_text_layer([good, ""]) is True
+    assert has_text_layer([good, "", ""]) is False
+    assert has_text_layer([" " * 30, "x" * 19]) is False
+    assert has_text_layer([]) is False
+
+
+def test_split_ranges() -> None:
+    assert split_ranges(95, 40) == [(1, 40), (41, 80), (81, 95)]
+    assert split_ranges(40, 40) == [(1, 40)]
+    assert split_ranges(1, 40) == [(1, 1)]
+    assert split_ranges(41, 40) == [(1, 40), (41, 41)]
+
+
+@pytest.mark.parametrize(("n", "s"), [(0, 40), (-1, 40), (10, 0), (10, -5)])
+def test_split_ranges_rejects_bad_input(n: int, s: int) -> None:
+    with pytest.raises(ValueError, match="must be at least 1"):
+        split_ranges(n, s)
+
+
+def test_extract_pages_count(tmp_path: Path) -> None:
+    src = _text_pdf(tmp_path, 5)
+    data = extract_pages(src, 2, 4)
+    out = tmp_path / "out.pdf"
+    out.write_bytes(data)
+    reader = PdfReader(str(out))
+    assert len(reader.pages) == 3
+    assert "page 2" in (reader.pages[0].extract_text() or "")
+    assert "page 4" in (reader.pages[2].extract_text() or "")
+
+
+@pytest.mark.parametrize(("first", "last"), [(0, 2), (3, 2), (1, 4), (-1, 1)])
+def test_extract_pages_rejects_bad_range(tmp_path: Path, first: int, last: int) -> None:
+    with pytest.raises(ValueError, match="page range"):
+        extract_pages(_text_pdf(tmp_path, 3), first, last)
+
+
+def test_render_returns_png_bytes(tmp_path: Path) -> None:
+    images = render_pages_png(_text_pdf(tmp_path, 3), 2, 3)
+    assert len(images) == 2
+    assert all(img.startswith(b"\x89PNG") for img in images)
+
+
+def test_render_scale_changes_size(tmp_path: Path) -> None:
+    src = _text_pdf(tmp_path, 1)
+    small = render_pages_png(src, 1, 1, scale=1.0)[0]
+    big = render_pages_png(src, 1, 1, scale=2.0)[0]
+    assert len(big) > len(small)
+
+
+@pytest.mark.parametrize(("first", "last"), [(0, 1), (2, 1), (1, 4)])
+def test_render_rejects_bad_range(tmp_path: Path, first: int, last: int) -> None:
+    with pytest.raises(ValueError, match="page range"):
+        render_pages_png(_text_pdf(tmp_path, 3), first, last)
+
+
+def test_render_unreadable_raises(tmp_path: Path) -> None:
+    with pytest.raises(PdfUnreadable):
+        render_pages_png(make_truncated_pdf(tmp_path / "h.pdf"), 1, 1)

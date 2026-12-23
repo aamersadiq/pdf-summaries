@@ -62,3 +62,8 @@ mypy_path = "src:."
 files = ["src", "tests"]
 explicit_package_bases = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# pypdfium2 ships no type information (no py.typed marker).
+module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true

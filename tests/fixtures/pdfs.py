@@ -43,3 +43,40 @@ def make_encrypted_pdf(path: Path) -> Path:
 def make_corrupt_pdf(path: Path) -> Path:
     path.write_bytes(os.urandom(512))
     return path
+
+
+def make_owner_only_encrypted_pdf(path: Path) -> Path:
+    """Encrypted with an empty user password: opens anywhere, but is still encrypted."""
+    source = path.with_name(path.stem + "_plain.pdf")
+    make_text_pdf(source, ["restricted"])
+    writer = PdfWriter()
+    for page in PdfReader(str(source)).pages:
+        writer.add_page(page)
+    writer.encrypt("", owner_password="owner")
+    with path.open("wb") as f:
+        writer.write(f)
+    source.unlink()
+    return path
+
+
+def make_truncated_pdf(path: Path, pages: int = 3) -> Path:
+    """A valid PDF cut in half, like a file that is only partly copied."""
+    full = make_text_pdf(
+        path.with_name(path.stem + "_full.pdf"), [f"page {i}" for i in range(pages)]
+    )
+    data = full.read_bytes()
+    full.unlink()
+    path.write_bytes(data[: len(data) // 2])
+    return path
+
+
+def make_zero_byte_pdf(path: Path) -> Path:
+    path.write_bytes(b"")
+    return path
+
+
+def make_zero_page_pdf(path: Path) -> Path:
+    writer = PdfWriter()
+    with path.open("wb") as f:
+        writer.write(f)
+    return path
