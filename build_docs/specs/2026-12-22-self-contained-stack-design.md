@@ -56,7 +56,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 
 | Service | Image | Role | Runs |
 |---|---|---|---|
-| `postgres` | `postgres:16` | The app's database | Always; healthcheck `pg_isready` |
+| `postgres` | `postgres:16` | The app's database. Publishes `127.0.0.1:${POSTGRES_HOST_PORT:-5433}` (see §8) | Always; healthcheck `pg_isready` |
 | `migrate` | the app image | `alembic upgrade head` | Once per `up`, after `postgres` is healthy. **Added in Task 1.7 with the worker** (see below) |
 | `ollama` | `ollama/ollama:<pinned>` | Local LLM server, models kept in a named volume | When `LLM_PROVIDER=ollama` (compose profile `ollama`) |
 | `ollama-init` | `ollama/ollama:<pinned>` | Pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` when missing (`ollama show "$m" || ollama pull "$m"`) | Once per `up`; no registry call when already pulled. **Added in Task 1.7 with the worker** |
@@ -164,3 +164,5 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 - **The PDF folders sit under one parent, `data/` (Task 1.7c, ruling R18, 2026-12-24).** `data/input`, `data/processed` and `data/failed` replace the three root folders. Their host location is the compose-only key `PDF_DATA_DIR` (default `./data`), so an operator can point them at another disk or a share. Container paths stay `/data/...`, so stored `file_path` values stay valid. The folders must be writable by `APP_UID`/`APP_GID`, which `init` takes from the project folder's owner (no code for a different owner yet).
 
 - **The `dev` service moved into `compose.yaml`; `compose.dev.yaml` is gone (Task 1.7d, ruling by the user, 2026-12-24).** The remove-everything command was long because `down -v` only removes volumes of services in the loaded files, so it had to name both files. With one file it is `docker compose --profile "*" down -v --remove-orphans`. The service is unchanged (profile `dev`, no published ports), so plain `docker compose up -d --wait` still does not start it. `.devcontainer/devcontainer.json` lists only `../compose.yaml`.
+
+- **`postgres` is published on the host's loopback (Task 1.7e, user decision, 2026-12-24).** The user wants to browse the app database with a desktop tool (DBeaver, pgAdmin, DataGrip). `postgres` publishes `127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432`: loopback only, never `0.0.0.0`, and 5433 by default so it cannot clash with another Postgres on 5432. `POSTGRES_HOST_PORT` is a compose-only key (empty means 5433). Services still talk over the Compose network (`postgres:5432`). This replaces the earlier rule that `langfuse-web` is the only published port; the two published ports are now `langfuse-web` and `postgres`.

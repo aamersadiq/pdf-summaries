@@ -286,3 +286,24 @@ def test_compose_dev_yaml_is_gone_and_nothing_references_it() -> None:
         path = ROOT / name
         if path.is_file():
             assert old not in path.read_text(encoding="utf-8"), name
+
+
+def _all_services() -> dict[str, Any]:
+    langfuse = yaml.safe_load((ROOT / "compose.langfuse.yaml").read_text(encoding="utf-8"))
+    return {**_services(), **langfuse["services"]}
+
+
+def test_only_langfuse_web_and_postgres_publish_ports_on_loopback() -> None:
+    published = {n: s["ports"] for n, s in _all_services().items() if "ports" in s}
+    assert set(published) == {"langfuse-web", "postgres"}
+    for name, ports in published.items():
+        assert len(ports) == 1, name
+        assert re.fullmatch(r"127\.0\.0\.1:\$\{[A-Z_]+:-\d+\}:\d+", ports[0]), (name, ports)
+    assert published["postgres"] == ["127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"]
+
+
+def test_postgres_host_port_is_a_compose_only_key_with_an_empty_default() -> None:
+    marker = "# ==== Docker Compose only (not read by the app) ===="
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    assert "\nPOSTGRES_HOST_PORT=\n" in text.split(marker)[1]
+    assert "POSTGRES_HOST_PORT" not in text.split(marker)[0]

@@ -136,3 +136,10 @@ def test_init_env_keeps_app_uid_set_by_hand(
 def test_init_env_leaves_pdf_data_dir_empty_so_compose_uses_its_default(env_path: Path) -> None:
     runner.invoke(app, ["init-env", "--path", str(env_path)])
     assert _values(env_path)["PDF_DATA_DIR"] == ""
+
+
+def test_init_env_leaves_postgres_host_port_empty_so_compose_uses_its_default(
+    env_path: Path,
+) -> None:
+    runner.invoke(app, ["init-env", "--path", str(env_path)])
+    assert _values(env_path)["POSTGRES_HOST_PORT"] == ""

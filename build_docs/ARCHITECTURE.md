@@ -264,7 +264,8 @@ All configuration comes from the environment. `.env.example` documents every key
 | `COMPOSE_PROFILES` | `ollama` starts our own Ollama; empty for a Claude-only setup |
 | `APP_UID`, `APP_GID` | The user `worker` and `migrate` run as. `init` writes the project folder's owner, or 10001 (the image's user) when the folder is owned by root, as on Docker Desktop; empty means 10001 |
 | `PDF_DATA_DIR` | Host folder holding `input/`, `processed/` and `failed/`; bind-mounted to `/data/...` in `worker` and `dev`. Empty means `./data`. `init` leaves it empty |
-| `LANGFUSE_WEB_PORT` | The one published port (Langfuse web page); default 3000 |
+| `LANGFUSE_WEB_PORT` | Published port of the Langfuse web page (`127.0.0.1` only); default 3000 |
+| `POSTGRES_HOST_PORT` | Published port of the app database (`127.0.0.1` only), so a desktop database tool can connect; empty means 5433. `init` leaves it empty |
 | `POSTGRES_PASSWORD` | The app database password (the only copy) |
 | `LANGFUSE_POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `MINIO_ROOT_PASSWORD`, `REDIS_AUTH`, `NEXTAUTH_SECRET`, `SALT`, `ENCRYPTION_KEY` | Langfuse's own secrets. MinIO's password is also its S3 secret. |
 | `LANGFUSE_INIT_*` | The organisation, project, admin email, name and password created on Langfuse's first start. The project's API keys are `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. |
@@ -277,7 +278,7 @@ All configuration comes from the environment. `.env.example` documents every key
 
 | Service | What it is | Runs |
 |---|---|---|
-| `postgres` | The app database, volume `pgdata`, healthcheck | Always |
+| `postgres` | The app database, volume `pgdata`, healthcheck. Published on `127.0.0.1:${POSTGRES_HOST_PORT:-5433}` | Always |
 | `ollama` | `ollama/ollama:0.40.25`, volume `ollama-models`, CPU only | Profile `ollama` (on by default) |
 | Langfuse: `langfuse-web`, `langfuse-worker`, `clickhouse`, `minio`, `redis`, `langfuse-postgres` | Official compose file, pinned v4.101.0; headless first-start set-up | Always |
 | `migrate` | App image (as `APP_UID:APP_GID`), `alembic upgrade head`, then exits. Waits for `postgres` healthy | Every `up` (one-shot) |
@@ -289,7 +290,7 @@ All configuration comes from the environment. `.env.example` documents every key
 
   Still to come: `langfuse-setup` (Task 4.2). `migrate` and `ollama-init` live with the worker because `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker.
 - **The worker's settings.** Compose sets `DATABASE_URL` (from `POSTGRES_PASSWORD`) and the three folders; every other app setting is listed with no value (`x-app-environment` in `compose.yaml`), so Compose passes it through from `.env` when it is set there, and the app default applies when it is not. A test checks that the list covers every setting and that the `dev` service has the same environment.
-- **Ports:** only `langfuse-web` is published, on `127.0.0.1:${LANGFUSE_WEB_PORT}` (default 3000). Services talk over the Compose network.
+- **Ports:** two are published, both on `127.0.0.1` only: `langfuse-web` on `${LANGFUSE_WEB_PORT:-3000}` and `postgres` on `${POSTGRES_HOST_PORT:-5433}` (container port 5432), so a desktop database tool can browse the app database (user decision, 2026-12-24). Services talk over the Compose network (`postgres:5432`).
 - **Start:** `docker compose up -d --wait`. **Stop, keep data:** `docker compose down`. **Remove everything, including data:** `docker compose --profile "*" down -v --remove-orphans`. `down -v` only removes the volumes of services in active profiles, so the command names every profile; then it also takes the dev container, `dev-venv` (declared in `compose.yaml`) and `ollama-models` when the profile is off. Plain `down` with the dev container running leaves it and the network ("Resource is still in use"); `--remove-orphans` stops it too. On a fresh clone, run `docker compose run --rm init` first. The PDF folders are bind mounts and are never deleted. They are in git with a `.gitkeep` each (contents ignored), so a clone creates them owned by the host user; Docker would create missing ones as root on Linux.
 - **Quality checks with only Docker:** `docker compose run --rm test`.
 - **Dev container** (developers only, never production). `.devcontainer/devcontainer.json` opens the project in the `dev` service (`compose.yaml`, `workspaceFolder` `/workspace`). It starts `postgres`, `migrate`, `ollama`, `ollama-init`, `langfuse-web` and `dev`, but not `worker`, so the worker run under the debugger is the only one taking files (stop the compose worker with `docker compose stop worker` if it is running). The dev container runs as root (the Docker socket); on a Linux host the files it creates are root-owned, which does not stop the worker (as the host user) from moving them, since a move depends on the folder's permissions. The repo is bind-mounted at `/workspace`; a named volume `dev-venv` holds `/workspace/.venv` (the host's `.venv` has Windows builds), filled by `uv sync --frozen` when the container is created. VS Code's launch configs (`.vscode/launch.json`) are "Debug worker", "Debug CLI: process file" and "Debug current test". `shutdownAction` is `none`, so closing VS Code leaves the stack running.

@@ -69,9 +69,23 @@ This runs ruff, the format check, mypy and pytest, with only Docker installed. T
 All settings are in `.env` (see `.env.example`; the keys below the "Docker Compose only" line are read by Compose, not by the app).
 
 - **Linux hosts:** the worker runs as the owner of the project folder (`APP_UID` and `APP_GID`, written by `init`), so it can write `data/input/`, `data/processed/` and `data/failed/` (or the same folders under `PDF_DATA_DIR`, which must be writable by that user). The three folders come with the clone (each holds a `.gitkeep`), so Docker never creates them as root. On Docker Desktop the worker runs as the image's own user (10001). It never runs as root.
-- **Port 3000 busy?** Set `LANGFUSE_WEB_PORT` in `.env`. It is the only port the stack publishes.
+- **Port 3000 or 5433 busy?** Set `LANGFUSE_WEB_PORT` or `POSTGRES_HOST_PORT` in `.env`. They are the only two ports the stack publishes, both on `127.0.0.1` only.
 - **Use Claude instead of Ollama:** set `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=...` and `COMPOSE_PROFILES=` (empty) in `.env`.
 - **A bigger local model:** set `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (for example `qwen3.8:27b`). The next `up` pulls it. Ollama runs on the CPU in Docker, so big models are slow.
+
+## Connect a database tool
+
+To browse the app database with DBeaver, pgAdmin or DataGrip, use:
+
+| Field | Value |
+|---|---|
+| Host | `127.0.0.1` |
+| Port | `POSTGRES_HOST_PORT` from `.env` (default `5433`) |
+| Database | `pdfsum` |
+| User | `pdfsum` |
+| Password | `POSTGRES_PASSWORD` in `.env` |
+
+The port is open on your own machine only, not on the network.
 
 ## Developing
 
