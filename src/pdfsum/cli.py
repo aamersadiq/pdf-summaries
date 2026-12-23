@@ -17,7 +17,7 @@ from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
-from pdfsum.pipeline.worker import UnsupportedProvider, Worker, make_summarise
+from pdfsum.pipeline.worker import UnsupportedProvider, Worker, clear_heartbeat, make_summarise
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
 
@@ -92,6 +92,9 @@ def healthcheck() -> None:
 @app.command()
 def run() -> None:
     """Run the worker: repair interrupted moves, then scan input/ every POLL_INTERVAL_SECONDS."""
+    # First, before anything can fail: a restarted container keeps its /tmp, and an old
+    # heartbeat would make a worker that cannot start look healthy.
+    clear_heartbeat(get_settings())
     _, engine, worker = _worker()
     stop = threading.Event()
 

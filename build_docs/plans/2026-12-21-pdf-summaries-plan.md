@@ -563,7 +563,7 @@ Show the `documents` table. Update STATUS and STATE. **Wait for approval.**
 
 **Interfaces:**
 - Produces: `record_calls(conn, doc_id: UUID, calls: list[CallRecord], prompt_version: str, prices: dict) -> tuple[int, int, Decimal]`. It inserts one `llm_calls` row per call (including failed ones) and returns the input tokens, output tokens and cost, which are summed onto `documents`.
-- Switch the default `LLM_PROVIDER` back from `fake` to `ollama` in `Settings` and `.env.example` (fix round 1 of Task 1.7, ruling R16), and update `test_defaults_match_env_example`.
+- Switch the default `LLM_PROVIDER` back from `fake` to `ollama` in `Settings` and `.env.example` (fix round 1 of Task 1.7, ruling R16), and update `test_defaults_match_env_example`. `tests/test_stack.py::test_up_wait_fails_when_the_worker_cannot_start` uses `LLM_PROVIDER=ollama` as the provider that cannot start: give it another failing case then.
 - **Worker health during long documents** (from the Task 1.7 review). Today the heartbeat goes stale after about 70 s, so one long document marks the worker unhealthy. Don't add a background-thread beat: it would hide a stuck loop. Instead:
   - beat at each LLM call and at each section boundary;
   - set the stale limit to `max(2 × POLL_INTERVAL_SECONDS, the LLM request timeout) + margin`, so "stale" means "longer than any single call may take";

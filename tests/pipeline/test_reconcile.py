@@ -1,5 +1,6 @@
 """Startup reconcile: every crash window between "row committed" and "file moved" is repaired."""
 
+import time
 import uuid
 from pathlib import Path
 
@@ -285,3 +286,24 @@ def test_reconcile_ignores_placeholder_files(db: Engine, folders: Settings) -> N
     with capture_logs() as logs:
         _reconcile(db, folders)
     assert events(logs, "orphan_file") == []
+
+
+def test_reconcile_registers_an_identical_file_newer_than_the_target(
+    db: Engine, folders: Settings
+) -> None:
+    """A leftover existed before its copy; a file newer than the target is a re-drop."""
+    doc_id = uuid.uuid4()
+    target = folders.failed_dir / f"{doc_id}_report.pdf"
+    target.write_bytes(b"the whole file")
+    time.sleep(0.05)
+    src = folders.input_dir / "report.pdf"
+    src.write_bytes(b"the whole file")  # dropped after the target was written
+    _add(
+        db,
+        id=doc_id,
+        original_name="report.pdf",
+        file_path=str(target),
+        content_sha256=sha256_file(src),
+    )
+    _reconcile(db, folders)
+    assert src.exists()  # left for the scan, which records it

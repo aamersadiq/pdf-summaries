@@ -487,22 +487,91 @@ def test_stop_ends_the_tick_after_the_current_document(
     assert statuses == ["pending", "success"]  # the second waits for the next start
 
 
-def test_leftover_after_finished_copy_is_not_registered_again(
-    db: Engine, folders: Settings
+class _Crash(BaseException):
+    """The worker process dies: no handler runs."""
+
+
+def test_leftover_after_finished_copy_is_removed_on_restart(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """I5 via the scan: an identical leftover in input/ is removed, never a new row."""
+    """I5: the copy fallback finished, then the worker died before removing the source.
+
+    The next start (startup reconcile) removes the leftover; it never becomes a new row.
+    """
     pdf = _drop_pdf(folders, "report.pdf")
     content = pdf.read_bytes()
     worker = Worker(folders, db, Scripted())
     _settle(worker)
-    worker.tick()  # NO_ID, moved to failed/
+    real_unlink = Path.unlink
+
+    def die_before_removing_source(self: Path, missing_ok: bool = False) -> None:
+        if self == pdf:
+            raise _Crash
+        real_unlink(self, missing_ok=missing_ok)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("pdfsum.pipeline.files.os.link", _no_link)  # separate bind mounts
+        mp.setattr(Path, "unlink", die_before_removing_source)
+        with pytest.raises(_Crash):
+            worker.tick()  # NO_ID: row committed, target copied, then the crash
     [row] = all_rows(db)
-    (folders.input_dir / "report.pdf").write_bytes(content)  # the copy's leftover source
-    _settle(worker)
-    worker.tick()
+    assert pdf.exists() and Path(row["file_path"]).read_bytes() == content
+
+    restarted = Worker(folders, db, Scripted())
+    restarted.startup()
+    _settle(restarted)
+    restarted.tick()
+
     assert len(all_rows(db)) == 1
     assert names(folders.input_dir) == []
     assert Path(row["file_path"]).read_bytes() == content
+
+
+def _no_link(*_a: object, **_k: object) -> None:
+    raise OSError(18, "Invalid cross-device link")  # EXDEV
+
+
+def test_identical_redrop_while_running_is_recorded_as_duplicate(
+    db: Engine, folders: Settings
+) -> None:
+    """A person drops the same file again under the same name: a `duplicate` row, kept."""
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    content = pdf.read_bytes()
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    worker.tick()
+    [first] = all_rows(db)
+    assert first["status"] == "success"
+
+    again = folders.input_dir / pdf.name
+    again.write_bytes(content)
+    _settle(worker)
+    worker.tick()
+
+    rows = {r["id"]: r for r in all_rows(db)}
+    assert len(rows) == 2
+    [dup] = [r for r in rows.values() if r["id"] != first["id"]]
+    assert dup["status"] == "duplicate"
+    assert dup["duplicate_of"] == first["id"]
+    assert Path(dup["file_path"]).read_bytes() == content
+    assert names(folders.input_dir) == []
+
+
+def test_run_forever_clears_an_old_heartbeat_before_starting(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restarted worker that fails at start must not look healthy from its last beat."""
+    folders.heartbeat_file = folders.input_dir.parent / "hb"
+    folders.heartbeat_file.write_text("")
+    worker = Worker(folders, db, Scripted())
+
+    def broken_startup() -> int:
+        raise RuntimeError("database unreachable")
+
+    monkeypatch.setattr(worker, "startup", broken_startup)
+    with pytest.raises(RuntimeError):
+        worker.run_forever(threading.Event())
+    assert not folders.heartbeat_file.exists()
 
 
 def test_heartbeat_written_by_tick_and_while_idle(

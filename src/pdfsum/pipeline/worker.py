@@ -90,6 +90,14 @@ def make_summarise(settings: Settings) -> SummariseFn:
     )
 
 
+def clear_heartbeat(settings: Settings) -> None:
+    """Remove the heartbeat file, so the healthcheck fails until the loop beats again."""
+    try:
+        settings.heartbeat_file.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("heartbeat_clear_failed", file=str(settings.heartbeat_file), error=str(exc))
+
+
 class ProcessResult(NamedTuple):
     """Where one document ended up (``pdfsum process``)."""
 
@@ -139,6 +147,9 @@ class Worker:
         and every few seconds while idle, so ``pdfsum healthcheck`` sees a live loop.
         """
         self.stop = stop
+        # An old beat (the container's /tmp survives a restart) must not make a worker
+        # that fails at start look healthy.
+        clear_heartbeat(self.settings)
         self.startup()
         log.info("worker_started", poll_interval_seconds=self.settings.poll_interval_seconds)
         self._beat()

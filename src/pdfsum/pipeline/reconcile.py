@@ -99,6 +99,14 @@ def complete_move(conn: Connection, document_id: UUID, src: Path, dest_dir: Path
     return None
 
 
+def _existed_before(src: Path, target: Path) -> bool:
+    """True if ``src`` was there before ``target`` was written (so it is the copy's source)."""
+    try:
+        return src.stat().st_ctime <= target.stat().st_ctime
+    except OSError:
+        return False
+
+
 def _is_same_content(a: Path, b: Path) -> bool:
     try:
         return a.stat().st_size == b.stat().st_size and sha256_file(a) == sha256_file(b)
@@ -140,15 +148,20 @@ def retry_moves(conn: Connection, settings: Settings) -> int:
     return moved
 
 
-def finish_stranded_input(conn: Connection, settings: Settings, path: Path) -> bool:
+def finish_stranded_input(
+    conn: Connection, settings: Settings, path: Path, *, startup: bool = False
+) -> bool:
     """A file in ``input/`` that no row names: is it a finished row's interrupted move?
 
     (a) A finished row with this name and content whose file is missing: finish the move.
-    A finished row whose target holds exactly these bytes: the move finished (the copy
-    fallback, which is the normal path between separate bind mounts, died after the copy
-    but before removing the source). The leftover in ``input/`` is removed; its content is
-    already filed. This also takes a re-drop of the same file under the same name, which
-    would only have been recorded as a duplicate.
+    Only at ``startup``: a finished row whose target holds exactly these bytes, and this
+    file existed before the target was written (its ctime is not later). Then the move
+    finished but the worker died before removing the source (the copy fallback, the normal
+    path between separate bind mounts), so the leftover is removed: its content is filed.
+    A leftover can only exist because a worker died, and every start reconciles before its
+    first scan, so the scan never removes anything: there an identical file is a person's
+    re-drop and is registered (``duplicate``) as usual. If the ctime check fails or cannot
+    be made, the file is registered too: the guard never falls back to deleting.
     (e) One whose target holds different bytes (a partial copy): point the row at this file
     and log the error; ``retry_moves`` then tries again on every tick.
     Returns True if the file belonged to such a row (so it must not be registered again).
@@ -167,7 +180,7 @@ def finish_stranded_input(conn: Connection, settings: Settings, path: Path) -> b
             return True
     for row in rows:
         target = Path(row.file_path)
-        if _is_same_content(path, target):
+        if startup and _is_same_content(path, target) and _existed_before(path, target):
             path.unlink()
             log.warning(
                 "leftover_copy_removed",
@@ -260,7 +273,7 @@ def _input_side(conn: Connection, settings: Settings) -> int:
         if str(path) in named:
             continue
         try:
-            if finish_stranded_input(conn, settings, path) and not path.exists():
+            if finish_stranded_input(conn, settings, path, startup=True) and not path.exists():
                 repaired += 1
         except Exception:
             log.error("reconcile_file_failed", file=str(path), exc_info=True)

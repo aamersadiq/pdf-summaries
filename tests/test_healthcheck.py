@@ -40,3 +40,15 @@ def test_missing_heartbeat_is_unhealthy(heartbeat: Path) -> None:
     result = runner.invoke(app, ["healthcheck"])
     assert result.exit_code == 1
     assert "no heartbeat" in result.output.lower()
+
+
+def test_run_clears_the_heartbeat_even_when_it_cannot_start(
+    heartbeat: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real I1 case: LLM_PROVIDER has no summariser yet, so `run` exits 2 at once."""
+    heartbeat.write_text("")  # left by an earlier, healthy run of the same container
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    result = runner.invoke(app, ["run"])
+    assert result.exit_code == 2
+    assert not heartbeat.exists()
+    assert runner.invoke(app, ["healthcheck"]).exit_code == 1

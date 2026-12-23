@@ -52,6 +52,7 @@ def folders(tmp_path: Path) -> Settings:
         failed_dir=tmp_path / "failed",
         file_stable_seconds=0,
         llm_provider="fake",
+        heartbeat_file=tmp_path / "heartbeat",  # never the real /tmp one
     )
     for folder in (settings.input_dir, settings.processed_dir, settings.failed_dir):
         folder.mkdir(parents=True)

@@ -72,12 +72,21 @@ def test_model_is_not_downloaded_again_after_down_and_up() -> None:
 
 
 def test_up_wait_fails_when_the_worker_cannot_start() -> None:
-    """A worker that exits at start (here: a setting it cannot read) is never reported up."""
+    """The real I1 case: a provider with no summariser yet makes `pdfsum run` exit 2.
+
+    The healthcheck itself works (settings are valid) and sees no heartbeat, so the worker
+    never becomes healthy and `up --wait` fails instead of reporting success.
+    Task 2.5 builds the ollama summariser: then pick another provider that cannot start.
+    """
     _down()
     try:
         result = _compose(
-            "up", "-d", "--wait", "--wait-timeout", "240", env={"POLL_INTERVAL_SECONDS": "oops"}
+            "up", "-d", "--wait", "--wait-timeout", "240", env={"LLM_PROVIDER": "ollama"}
         )
         assert result.returncode != 0
+        assert "unhealthy" in result.stderr or "exited" in result.stderr.lower()
+        logs = _compose("logs", "--no-log-prefix", "worker").stdout
+        assert "LLM_PROVIDER=ollama has no summariser yet" in logs
+        assert _worker_state()["health"] != "healthy"
     finally:
         _compose("up", "-d", "--wait")  # leave the stack as it was
