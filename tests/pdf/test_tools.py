@@ -64,10 +64,31 @@ def test_zero_byte_file_is_corrupt(tmp_path: Path) -> None:
     assert exc.value.reason == "corrupt"
 
 
-def test_missing_file_is_corrupt(tmp_path: Path) -> None:
-    with pytest.raises(PdfUnreadable) as exc:
+def test_missing_file_propagates_oserror(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
         page_count(tmp_path / "nope.pdf")
-    assert exc.value.reason == "corrupt"
+
+
+def test_permission_error_propagates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = _text_pdf(tmp_path)
+
+    def locked(*args: object, **kwargs: object) -> None:
+        raise PermissionError("file is held open by another process")
+
+    monkeypatch.setattr("pdfsum.pdf.tools.PdfReader", locked)
+    with pytest.raises(PermissionError):
+        page_count(src)
+
+
+def test_programming_error_is_not_corrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = _text_pdf(tmp_path)
+
+    def buggy(*args: object, **kwargs: object) -> None:
+        raise TypeError("our bug")
+
+    monkeypatch.setattr("pdfsum.pdf.tools.PdfReader", buggy)
+    with pytest.raises(TypeError):
+        page_count(src)
 
 
 def test_zero_page_pdf_is_no_pages(tmp_path: Path) -> None:

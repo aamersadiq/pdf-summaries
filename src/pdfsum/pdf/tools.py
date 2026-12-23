@@ -5,15 +5,38 @@ raw library error. Page numbers are 1-based and ranges are inclusive.
 """
 
 import io
+import struct
+import zlib
 from pathlib import Path
 from typing import Literal
 
 import pypdfium2
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PyPdfError
 
 UnreadableReason = Literal["encrypted", "corrupt", "no_pages"]
 
 MIN_TEXT_CHARS_PER_PAGE = 20
+
+# Errors that mean "this file is damaged". Deliberately narrow:
+# - OSError (missing file, PermissionError while a copy still holds it) is NOT
+#   here: it is not the PDF's fault, so it must propagate as transient.
+# - Programming errors (TypeError, AttributeError) must propagate too.
+# - PyPdfError: pypdf's own family (PdfReadError, PdfStreamError, EmptyFileError).
+#   Our truncated, zero-byte and garbage fixtures all raise these.
+# - The stdlib types below are known to leak from pypdf's parser and filters on
+#   damaged input (not reproduced by our fixtures): ValueError and KeyError and
+#   IndexError from bad xref/object tables, struct.error and zlib.error from
+#   broken streams, RecursionError from reference loops.
+_DAMAGED_PDF_ERRORS = (
+    PyPdfError,
+    ValueError,
+    KeyError,
+    IndexError,
+    struct.error,
+    zlib.error,
+    RecursionError,
+)
 
 
 class PdfUnreadable(Exception):
@@ -39,7 +62,7 @@ def _open(path: Path) -> PdfReader:
         n_pages = len(reader.pages)
     except PdfUnreadable:
         raise
-    except Exception as exc:  # pypdf raises many types for damaged files
+    except _DAMAGED_PDF_ERRORS as exc:
         raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
     if n_pages == 0:
         raise PdfUnreadable("no_pages")
@@ -64,7 +87,7 @@ def page_texts(path: Path) -> list[str]:
     reader = _open(path)
     try:
         return [(page.extract_text() or "") for page in reader.pages]
-    except Exception as exc:
+    except _DAMAGED_PDF_ERRORS as exc:
         raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
 
 
@@ -98,7 +121,7 @@ def extract_pages(path: Path, first: int, last: int) -> bytes:
             writer.add_page(reader.pages[index])
         buffer = io.BytesIO()
         writer.write(buffer)
-    except Exception as exc:
+    except _DAMAGED_PDF_ERRORS as exc:
         raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
     return buffer.getvalue()
 
@@ -109,7 +132,7 @@ def render_pages_png(path: Path, first: int, last: int, scale: float = 1.5) -> l
     images: list[bytes] = []
     try:
         document = pypdfium2.PdfDocument(str(path))
-    except Exception as exc:
+    except pypdfium2.PdfiumError as exc:
         raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
     try:
         for index in range(first - 1, last):
