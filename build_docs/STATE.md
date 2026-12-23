@@ -88,3 +88,4 @@ Last updated: 2026-12-23
 - 2026-12-23: **Gate 0 approved by the user.** Phase 1 started with Task 1.1.
 - 2026-12-23: Task 1.1 (database schema and first migration) built in 2be36a2 and reviewed: the code is approved; a docs fix (list every index in ARCHITECTURE §4) is with the implementer.
 - 2026-12-23: Task 1.1 complete (1731e23..01ab8d9): four tables, the first migration, ARCHITECTURE §4 lists every index. Task 1.2 (file helpers) started.
+- 2026-12-23: Task 1.2 complete (4d01d7f..0498935): file hashing, the stability check (top level only, hidden and lock names skipped) and a no-overwrite move that survives a crash and works without hard links. Docs updated in all three copies of the process-flow text. Task 1.3 (announcement ID parsing) started.
