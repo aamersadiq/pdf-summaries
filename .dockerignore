@@ -13,9 +13,7 @@ __pycache__
 .claude
 build_docs/*
 !build_docs/ARCHITECTURE.md
-input
-processed
-failed
+data
 evals/dataset
 .idea
 .vscode/*

@@ -22,9 +22,9 @@ services:
       # its own (filled by `uv sync --frozen` when the container is created). The volume is
       # declared in compose.yaml, so `docker compose down -v` removes it.
       - dev-venv:/workspace/.venv
-      - ./input:/data/input
-      - ./processed:/data/processed
-      - ./failed:/data/failed
+      - ${PDF_DATA_DIR:-./data}/input:/data/input
+      - ${PDF_DATA_DIR:-./data}/processed:/data/processed
+      - ${PDF_DATA_DIR:-./data}/failed:/data/failed
       - /var/run/docker.sock:/var/run/docker.sock
     extra_hosts:
       - "host.docker.internal:host-gateway"

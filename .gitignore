@@ -19,12 +19,8 @@ build/
 
 # Runtime folders (PDFs are data, not code). The folders themselves are in git (.gitkeep),
 # so a clone creates them owned by the user; Docker would create missing ones as root.
-input/*
-!input/.gitkeep
-processed/*
-!processed/.gitkeep
-failed/*
-!failed/.gitkeep
+data/*/*
+!data/*/.gitkeep
 
 # Eval PDFs live outside git; only facts.yaml and the manifest are committed
 evals/dataset/**/*.pdf

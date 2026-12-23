@@ -136,9 +136,9 @@ services:
       start_interval: 2s
     environment: *app-environment
     volumes:
-      - ./input:/data/input
-      - ./processed:/data/processed
-      - ./failed:/data/failed
+      - ${PDF_DATA_DIR:-./data}/input:/data/input
+      - ${PDF_DATA_DIR:-./data}/processed:/data/processed
+      - ${PDF_DATA_DIR:-./data}/failed:/data/failed
     depends_on:
       postgres:
         condition: service_healthy

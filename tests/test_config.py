@@ -49,6 +49,13 @@ def _env_example_keys() -> list[str]:
     return keys
 
 
+def test_pdf_folders_default_to_one_parent_folder() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.input_dir == Path("./data/input")
+    assert settings.processed_dir == Path("./data/processed")
+    assert settings.failed_dir == Path("./data/failed")
+
+
 def test_env_example_keys_are_all_settings_fields() -> None:
     assert set(_env_example_keys()) == {name.upper() for name in Settings.model_fields}
 

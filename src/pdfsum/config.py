@@ -17,9 +17,9 @@ class Settings(BaseSettings):
     database_url: SecretStr = SecretStr("postgresql://pdfsum@postgres:5432/pdfsum")
 
     # Folders
-    input_dir: Path = Path("./input")
-    processed_dir: Path = Path("./processed")
-    failed_dir: Path = Path("./failed")
+    input_dir: Path = Path("./data/input")
+    processed_dir: Path = Path("./data/processed")
+    failed_dir: Path = Path("./data/failed")
     eval_dataset_dir: Path = Path("./evals/dataset")
 
     # Announcement ID (read from the filename)

@@ -100,7 +100,14 @@ FOLDERS = {
     "PROCESSED_DIR": "/data/processed",
     "FAILED_DIR": "/data/failed",
 }
-FOLDER_MOUNTS = ["./input:/data/input", "./processed:/data/processed", "./failed:/data/failed"]
+# The PDF folders sit under one parent. Its host location is the compose-only PDF_DATA_DIR
+# (default ./data); inside the containers the paths never change.
+PDF_DATA_DIR = "${PDF_DATA_DIR:-./data}"
+FOLDER_MOUNTS = [
+    f"{PDF_DATA_DIR}/input:/data/input",
+    f"{PDF_DATA_DIR}/processed:/data/processed",
+    f"{PDF_DATA_DIR}/failed:/data/failed",
+]
 
 
 def test_migrate_service() -> None:
@@ -154,6 +161,21 @@ def test_worker_service() -> None:
         assert env[key] == value
 
 
+def test_pdf_folder_mounts_use_pdf_data_dir_in_worker_and_dev() -> None:
+    for service in (_services()["worker"], _dev_services()["dev"]):
+        mounts = [v for v in service["volumes"] if str(v).endswith(tuple(FOLDERS.values()))]
+        assert len(mounts) == 3
+        assert all(m.startswith(PDF_DATA_DIR + "/") for m in mounts), mounts
+
+
+def test_pdf_data_dir_is_a_compose_only_key_with_an_empty_default() -> None:
+    marker = "# ==== Docker Compose only (not read by the app) ===="
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    compose_part = text.split(marker)[1]
+    assert "\nPDF_DATA_DIR=\n" in compose_part
+    assert "PDF_DATA_DIR" not in text.split(marker)[0]
+
+
 def test_worker_and_migrate_run_as_the_project_folders_owner() -> None:
     services = _services()
     for name in ("worker", "migrate"):
@@ -170,7 +192,8 @@ def _named_volumes(service: dict[str, Any]) -> set[str]:
     names = set()
     for volume in service.get("volumes", []):
         source = volume.split(":", 1)[0] if isinstance(volume, str) else volume.get("source", "")
-        if source and not source.startswith((".", "/", "~")):
+        # "${VAR:-./data}/x" is a host path (a bind mount), not a named volume.
+        if source and not source.startswith((".", "/", "~", "$")):
             names.add(source)
     return names
 
