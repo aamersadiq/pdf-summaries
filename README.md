@@ -94,7 +94,7 @@ The port is open on your own machine only, not on the network.
 You need Docker Desktop and VS Code with the **Dev Containers** extension. No Python on your machine.
 
 1. Create `.env` once (Quick start, step 1).
-2. Open this folder in VS Code and choose **Reopen in Container** (or run *Dev Containers: Reopen in Container*). VS Code starts the database, Ollama, Langfuse and a `dev` container, all on the stack's own network, and runs `uv sync --frozen` the first time. Nothing new is published to your machine.
+2. Open this folder in VS Code and choose **Reopen in Container** (or run *Dev Containers: Reopen in Container*). VS Code starts the database, Ollama, Langfuse and a `dev` container, all on the stack's own network, and runs `uv sync --frozen` the first time. The `dev` container itself publishes no ports; only Langfuse and the database (on `127.0.0.1`) are reachable from your machine, as with a normal start.
 3. Run the tests in the VS Code terminal: `uv run pytest -m "not live"`, and the checks: `uv run ruff check . ; uv run ruff format --check . ; uv run mypy`.
 4. **Debug:** set a breakpoint (for example in `Worker.tick` in `src/pdfsum/pipeline/worker.py`), open *Run and Debug* and start one of:
    - **Debug worker:** the full worker loop (`pdfsum run`). Drop a PDF into `data/input/` on your machine; the container sees it at `/data/input`.
