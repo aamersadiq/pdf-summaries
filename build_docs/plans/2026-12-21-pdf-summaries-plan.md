@@ -394,6 +394,15 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
   - start "Debug worker" and stop at a breakpoint in `Worker.tick`.
 - README "Developing" section: how to open the folder in the dev container and debug, and that host uv is the alternative.
 
+**Startup reconcile** (Ruling R12, 2026-12-23, from the Task 1.4 review). Register (Task 1.4) commits the row with its final `file_path`, then moves the file. Reconcile runs **before the first scan** and repairs every crash window:
+- **(a) Row committed, file not moved** (NO_ID, AMBIGUOUS_ID, ID_CONFLICT, DUPLICATE): the row's `file_path` is in `failed/` or `processed/`, but the file is still in `input/`. Match by `original_name` and `content_sha256`; several rows may share both (for example, two no-ID drops), so pick the row whose `file_path` is missing. Finish the move with `move_into`, which is idempotent after a crash.
+- **(b)** The test above covers (a). The old wording, "file moved but row not updated", can't happen with this order.
+- **(c) RETRY_RESET committed, crash before the old copy was deleted:** a `<id>_<name>` file is left in `failed/` with no row pointing at it, while the row points at the new file. Delete it only if its SHA-256 equals the row's `content_sha256`. Otherwise log it as an orphan at warning and leave it.
+- **(d) The move failed and `file_path` was restored to `input/`** (a terminal `failed` or `duplicate` row pointing at `input/`): retry the move on reconcile and on each tick. If it still fails, log an error. It never becomes silent.
+- **(e) A partial target after a hard crash mid-copy** (the `move_into` no-hard-link fallback): `move_into` raises `FileExistsError`. Catch it, log an error naming both paths, and leave the source in place. Document in ARCHITECTURE and the README how an operator clears it.
+- **Discover skips paths that already have a row** (register also returns `ALREADY_REGISTERED` on its own).
+- **Tests:** one integration test for each of (a), (c), (d) and (e).
+
 **Interfaces:**
 - Consumes: Tasks 1.2–1.6.
 - Produces:
@@ -413,7 +422,7 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
   - `test_tick_processes_stable_pdf_end_to_end` (row `success`, file in `processed/`, `file_path` updated);
   - `test_encrypted_pdf_fails_without_calling_summariser` (the fake asserts it was never called) *(Review Focus 3)*;
   - `test_transient_error_retries_then_fails_after_3` (the fake raises `TransientLLMError` each time; after 3 ticks the status is `failed` and the file is in `failed/`);
-  - `test_reconcile_finds_file_moved_but_row_not_updated` *(Review Focus 4)*;
+  - `test_reconcile_finishes_move_when_row_updated_but_file_not_moved` *(Review Focus 4)* (register commits the row with its final `file_path` before moving; see "Startup reconcile" below);
   - `test_reconcile_logs_missing_file`.
   - `test_file_missing_fails_with_file_missing` (the file is deleted after claim → `failed`, `last_error='file_missing'`).
   - `test_retry_command_resets_failed_row_and_processes_from_failed_dir`.
