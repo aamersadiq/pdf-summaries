@@ -50,7 +50,7 @@ def _success_args(**over: Any) -> dict[str, Any]:
 
 def test_claim_takes_pending_and_increments_attempts(conn: Connection) -> None:
     doc_id = _add(conn, asx_announcement_id="02791234", file_path="input/x.pdf", page_count=7)
-    claimed = repo.claim_next(conn, 900)
+    claimed = repo.claim_next(conn, 900, 3)
     assert claimed == repo.Claimed(doc_id, Path("input/x.pdf"), "02791234", 1, 7)
     row = _row(conn, doc_id)
     assert row.status == "processing"
@@ -66,23 +66,23 @@ def test_claim_returns_none_when_nothing_claimable(conn: Connection) -> None:
     _add(conn, status="success")
     _add(conn, status="failed")
     _add(conn, status="processing", locked_until=text("now() + interval '1 hour'"))
-    assert repo.claim_next(conn, 900) is None
+    assert repo.claim_next(conn, 900, 3) is None
 
 
 def test_expired_processing_row_is_reclaimed(conn: Connection) -> None:
     doc_id = _add(
         conn, status="processing", attempts=1, locked_until=text("now() - interval '1 s'")
     )
-    claimed = repo.claim_next(conn, 900)
+    claimed = repo.claim_next(conn, 900, 3)
     assert claimed is not None
     assert claimed.id == doc_id
     assert claimed.attempts == 2
 
 
 def test_claim_without_announcement_id_fails_that_row_and_carries_on(conn: Connection) -> None:
-    bad = _add(conn, asx_announcement_id=None)
+    bad = _add(conn, asx_announcement_id=None, created_at=text("now() - interval '1 hour'"))
     good = _add(conn, asx_announcement_id="11111111")
-    claimed = repo.claim_next(conn, 900)
+    claimed = repo.claim_next(conn, 900, 3)
     assert claimed is not None
     assert claimed.id == good
     row = _row(conn, bad)
@@ -109,9 +109,9 @@ def test_two_claims_never_return_same_row(pg_url: str, committed_pending: list[u
     try:
         with engine.connect() as a, engine.connect() as b:
             ta, tb = a.begin(), b.begin()
-            first = repo.claim_next(a, 900)
-            second = repo.claim_next(b, 900)  # a still holds its row lock
-            third = repo.claim_next(b, 900)
+            first = repo.claim_next(a, 900, 3)
+            second = repo.claim_next(b, 900, 3)  # a still holds its row lock
+            third = repo.claim_next(b, 900, 3)
             ta.rollback()
             tb.rollback()
     finally:
@@ -125,22 +125,27 @@ def test_two_claims_never_return_same_row(pg_url: str, committed_pending: list[u
 def test_transient_failure_returns_to_pending_until_max(conn: Connection) -> None:
     doc_id = _add(conn)
     for attempt in (1, 2, 3):
-        claimed = repo.claim_next(conn, 900)
+        claimed = repo.claim_next(conn, 900, 3)
         assert claimed is not None
         assert claimed.attempts == attempt
-        outcome = repo.record_failed_attempt(conn, doc_id, f"boom {attempt}", 3, False)
+        outcome = repo.record_failed_attempt(
+            conn, doc_id, f"boom {attempt}", 3, False, claimed_attempts=attempt
+        )
         assert outcome == ("pending" if attempt < 3 else "failed")
         row = _row(conn, doc_id)
         assert row.status == outcome
         assert row.last_error == f"boom {attempt}"
         assert row.locked_until is None
-    assert repo.claim_next(conn, 900) is None
+    assert repo.claim_next(conn, 900, 3) is None
 
 
 def test_permanent_failure_fails_immediately(conn: Connection) -> None:
     doc_id = _add(conn)
-    repo.claim_next(conn, 900)
-    assert repo.record_failed_attempt(conn, doc_id, "encrypted", 3, True) == "failed"
+    repo.claim_next(conn, 900, 3)
+    assert (
+        repo.record_failed_attempt(conn, doc_id, "encrypted", 3, True, claimed_attempts=1)
+        == "failed"
+    )
     row = _row(conn, doc_id)
     assert row.status == "failed"
     assert row.attempts == 1
@@ -149,8 +154,8 @@ def test_permanent_failure_fails_immediately(conn: Connection) -> None:
 
 def test_failure_leaves_summary_columns_alone(conn: Connection) -> None:
     doc_id = _add(conn, summary_json=_SUMMARY, model="m")
-    repo.claim_next(conn, 900)
-    repo.record_failed_attempt(conn, doc_id, "x", 3, False)
+    repo.claim_next(conn, 900, 3)
+    repo.record_failed_attempt(conn, doc_id, "x", 3, False, claimed_attempts=1)
     row = _row(conn, doc_id)
     assert row.summary_json == _SUMMARY
     assert row.model == "m"
@@ -159,17 +164,20 @@ def test_failure_leaves_summary_columns_alone(conn: Connection) -> None:
 def test_failure_on_row_not_processing_raises(conn: Connection) -> None:
     doc_id = _add(conn)  # still pending: nobody holds the claim
     with pytest.raises(repo.LostClaim):
-        repo.record_failed_attempt(conn, doc_id, "x", 3, False)
+        repo.record_failed_attempt(conn, doc_id, "x", 3, False, claimed_attempts=0)
     assert _row(conn, doc_id).status == "pending"
     assert _row(conn, doc_id).last_error is None
 
 
 def test_save_success_sets_completed_at_and_review_state(conn: Connection) -> None:
     doc_id = _add(conn, last_error="old")
-    repo.claim_next(conn, 900)
+    repo.claim_next(conn, 900, 3)
     reasons = [{"check": "numbers", "detail": "x"}]
     repo.save_success(
-        conn, doc_id, **_success_args(review_state="pending_review", review_reasons=reasons)
+        conn,
+        doc_id,
+        claimed_attempts=1,
+        **_success_args(review_state="pending_review", review_reasons=reasons),
     )
     row = _row(conn, doc_id)
     assert row.status == "success"
@@ -190,24 +198,24 @@ def test_save_success_sets_completed_at_and_review_state(conn: Connection) -> No
 def test_save_success_not_processing_raises(conn: Connection) -> None:
     doc_id = _add(conn)
     with pytest.raises(repo.LostClaim):
-        repo.save_success(conn, doc_id, **_success_args())
+        repo.save_success(conn, doc_id, claimed_attempts=1, **_success_args())
 
 
 def test_save_success_with_existing_success_same_sha_raises_named_error(conn: Connection) -> None:
     sha = "b" * 64
     _add(conn, status="success", content_sha256=sha)
     doc_id = _add(conn, content_sha256=sha)
-    repo.claim_next(conn, 900)
+    repo.claim_next(conn, 900, 3)
     with pytest.raises(repo.DuplicateSuccess):
-        repo.save_success(conn, doc_id, **_success_args())
+        repo.save_success(conn, doc_id, claimed_attempts=1, **_success_args())
     # The transaction is still usable and the row is still processing.
     assert _row(conn, doc_id).status == "processing"
 
 
 def test_reset_failed_to_pending_leaves_a_clean_row(conn: Connection) -> None:
     doc_id = _add(conn, asx_announcement_id="22222222")
-    repo.claim_next(conn, 900)
-    repo.record_failed_attempt(conn, doc_id, "x", 3, True)
+    repo.claim_next(conn, 900, 3)
+    repo.record_failed_attempt(conn, doc_id, "x", 3, True, claimed_attempts=1)
     # Stale values a failed row might carry.
     conn.execute(
         update(documents)
@@ -220,6 +228,7 @@ def test_reset_failed_to_pending_leaves_a_clean_row(conn: Connection) -> None:
             reviewed_by="someone",
             reviewed_at=text("now()"),
             review_note="n",
+            review_reasons=[{"check": "numbers"}],
             review_decision_score_id="s",
         )
     )
@@ -237,9 +246,53 @@ def test_reset_failed_to_pending_leaves_a_clean_row(conn: Connection) -> None:
     assert row.reviewed_by is None
     assert row.reviewed_at is None
     assert row.review_note is None
+    assert row.review_reasons == []
     assert row.review_decision_score_id is None
-    claimed = repo.claim_next(conn, 900)
+    claimed = repo.claim_next(conn, 900, 3)
     assert claimed is not None and claimed.attempts == 1
+
+
+def test_late_writes_from_old_claim_raise_lost_claim_and_change_nothing(conn: Connection) -> None:
+    doc_id = _add(conn)
+    old = repo.claim_next(conn, 900, 3)
+    assert old is not None
+    conn.execute(
+        update(documents)
+        .where(documents.c.id == doc_id)
+        .values(locked_until=text("now() - interval '1 s'"))
+    )
+    new = repo.claim_next(conn, 900, 3)  # worker B reclaims
+    assert new is not None and new.attempts == 2
+    before = _row(conn, doc_id)
+    with pytest.raises(repo.LostClaim):
+        repo.save_success(conn, doc_id, claimed_attempts=old.attempts, **_success_args())
+    with pytest.raises(repo.LostClaim):
+        repo.record_failed_attempt(conn, doc_id, "late", 3, True, claimed_attempts=old.attempts)
+    assert _row(conn, doc_id) == before
+    assert before.status == "processing"
+    # The current claim still works.
+    repo.save_success(conn, doc_id, claimed_attempts=new.attempts, **_success_args())
+    assert _row(conn, doc_id).status == "success"
+
+
+def test_expired_lock_reclaim_records_lock_expired(conn: Connection) -> None:
+    doc_id = _add(
+        conn, status="processing", attempts=1, locked_until=text("now() - interval '1 s'")
+    )
+    assert repo.claim_next(conn, 900, 3) is not None
+    assert _row(conn, doc_id).last_error == "lock_expired"
+
+
+def test_expired_lock_at_max_attempts_fails_and_is_not_returned(conn: Connection) -> None:
+    dead = _add(conn, status="processing", attempts=3, locked_until=text("now() - interval '1 s'"))
+    live = _add(conn, asx_announcement_id="33333333")
+    claimed = repo.claim_next(conn, 900, 3)
+    assert claimed is not None and claimed.id == live
+    row = _row(conn, dead)
+    assert row.status == "failed"
+    assert row.last_error == "lock_expired"
+    assert row.locked_until is None
+    assert repo.claim_next(conn, 900, 3) is None
 
 
 def test_set_file_path(conn: Connection) -> None:

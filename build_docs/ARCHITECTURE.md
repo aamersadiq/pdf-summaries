@@ -199,8 +199,9 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 
 ### Consistency
 
-- **Claiming work:** one statement picks a `pending` row, or a `processing` row whose lock has expired, with `SELECT … FOR UPDATE SKIP LOCKED`, and sets `processing`, `locked_until` (database clock, `now()` + `LOCK_TTL_SECONDS`) and `attempts + 1`. Several workers would be safe. A claimable row with no announcement ID is failed for good (`missing_announcement_id`).
-- **Failing and finishing:** every transition is guarded by `status='processing'`. If the row was reclaimed meanwhile, the call raises `LostClaim`. A second success with the same content raises `DuplicateSuccess`.
+- **Claiming work:** one statement picks a `pending` row, or a `processing` row whose lock has expired, with `SELECT … FOR UPDATE SKIP LOCKED`, and sets `processing`, `locked_until` (database clock, `now()` + `LOCK_TTL_SECONDS`) and `attempts + 1`. Several workers would be safe. A claimable row with no announcement ID is failed for good (`missing_announcement_id`, logged).
+- **Crashed or slow workers:** before claiming, an expired `processing` row that has already used `MAX_ATTEMPTS` becomes `failed` with `last_error='lock_expired'` and is never handed out. A reclaim below the cap also records `last_error='lock_expired'`.
+- **Fencing token:** `attempts` is the token. `Claimed.attempts` is passed back to `save_success` and `record_failed_attempt`, which only act on a `processing` row whose `attempts` still match. If the row was reclaimed meanwhile, the late call raises `LostClaim` and changes nothing. A second success with the same content raises `DuplicateSuccess`.
 - **Order of operations:** the database is updated before a file is moved.
 - **Startup check:** on startup the worker repairs any row whose `file_path` doesn't exist, by checking the other folders. If it can't find the file, it flags the row in the logs.
 

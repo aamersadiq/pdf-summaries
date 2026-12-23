@@ -323,9 +323,9 @@ Update STATUS (Build: Phase 0 done) and STATE. **Wait for the user's approval be
 **Interfaces:**
 - Produces:
   - `class Claimed(NamedTuple): id: UUID; file_path: Path; asx_id: str; attempts: int; page_count: int | None`.
-  - `claim_next(conn, lock_ttl_seconds: int) -> Claimed | None`. It uses `FOR UPDATE SKIP LOCKED` on `status='pending' OR (status='processing' AND locked_until < now())`, then sets `processing`, `locked_until`, `attempts+1` and `started_at`.
-  - `save_success(conn, doc_id: UUID, *, summary_json: dict, summary_markdown: str, announcement_type: str, page_count: int, model: str, prompt_version: str, review_state: str, review_reasons: list[dict]) -> None`.
-  - `record_failed_attempt(conn, doc_id: UUID, error: str, max_attempts: int, permanent: bool) -> Literal["pending","failed"]`.
+  - `claim_next(conn, lock_ttl_seconds: int, max_attempts: int) -> Claimed | None`. It uses `FOR UPDATE SKIP LOCKED` on `status='pending' OR (status='processing' AND locked_until < now())`, then sets `processing`, `locked_until`, `attempts+1` and `started_at`. First, expired `processing` rows with `attempts >= max_attempts` become `failed` (`last_error='lock_expired'`) and are not returned; a reclaim below the cap also records `lock_expired`. `Claimed.attempts` is the fencing token for the two calls below.
+  - `save_success(conn, doc_id: UUID, *, claimed_attempts: int, summary_json: dict, summary_markdown: str, announcement_type: str, page_count: int, model: str, prompt_version: str, review_state: str, review_reasons: list[dict]) -> None`.
+  - `record_failed_attempt(conn, doc_id: UUID, error: str, max_attempts: int, permanent: bool, *, claimed_attempts: int) -> Literal["pending","failed"]`.
   - `set_file_path(conn, doc_id: UUID, path: Path) -> None`.
 
 - [ ] **Step 1: Write failing tests** (integration):
