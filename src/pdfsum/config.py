@@ -1,8 +1,9 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -58,6 +59,15 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_review_queue: str = "Summary review"
     review_sync_seconds: int = 60
+
+    @field_validator("asx_id_pattern")
+    @classmethod
+    def _valid_regex(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"ASX_ID_PATTERN is not a valid regular expression: {exc}") from exc
+        return value
 
 
 @lru_cache
