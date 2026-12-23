@@ -17,6 +17,41 @@ x-app-image: &app-image
   # Rebuild when the code changed; Docker's cache makes an unchanged build take seconds.
   pull_policy: build
 
+# Every app setting the worker reads. Compose sets the database URL and the folders; a key with
+# no value is passed through from .env when it is set there, otherwise the app default applies.
+# compose.dev.yaml repeats this list for the dev container (a test keeps the two the same).
+x-app-environment: &app-environment
+  DATABASE_URL: postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum
+  INPUT_DIR: /data/input
+  PROCESSED_DIR: /data/processed
+  FAILED_DIR: /data/failed
+  ANTHROPIC_API_KEY:
+  EVAL_DATASET_DIR:
+  ASX_ID_PATTERN:
+  POLL_INTERVAL_SECONDS:
+  FILE_STABLE_SECONDS:
+  MAX_CONCURRENCY:
+  MAX_ATTEMPTS:
+  LOCK_TTL_SECONDS:
+  LLM_PROVIDER:
+  OLLAMA_BASE_URL:
+  OLLAMA_SUMMARY_MODEL:
+  OLLAMA_JUDGE_MODEL:
+  OLLAMA_MAX_PAGES_PER_REQUEST:
+  SUMMARY_MODEL:
+  JUDGE_MODEL:
+  PROMPT_VERSION:
+  MAX_PAGES_PER_REQUEST:
+  SECTION_PAGES:
+  LONG_DOC_PAGES:
+  JUDGE_SAMPLE_RATE:
+  LANGFUSE_ENABLED:
+  LANGFUSE_HOST:
+  LANGFUSE_PUBLIC_KEY:
+  LANGFUSE_SECRET_KEY:
+  LANGFUSE_REVIEW_QUEUE:
+  REVIEW_SYNC_SECONDS:
+
 services:
   postgres:
     image: postgres:16.16
@@ -46,6 +81,60 @@ services:
       retries: 12
       start_period: 10s
 
+  # Pulls the local models into the `ollama-models` volume, only when they are missing, so the
+  # first `up` downloads them and later ones do not.
+  ollama-init:
+    image: ollama/ollama:0.40.25
+    profiles: [ollama]
+    restart: "no"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_SUMMARY_MODEL: ${OLLAMA_SUMMARY_MODEL:-bonsai-2:9b}
+      OLLAMA_JUDGE_MODEL: ${OLLAMA_JUDGE_MODEL:-bonsai-2:9b}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint:
+      - sh
+      - -c
+      - 'set -e; for model in "$$OLLAMA_SUMMARY_MODEL" "$$OLLAMA_JUDGE_MODEL"; do ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model"; done'
+
+  # Brings the database schema up to date, then exits. The worker waits for it.
+  migrate:
+    <<: *app-image
+    restart: "no"
+    entrypoint: ["alembic"]
+    command: ["upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The pipeline: scans input/ every POLL_INTERVAL_SECONDS and files each PDF in processed/ or
+  # failed/. It is also the long-running service that `up --wait` needs before it treats the
+  # one-shot jobs (migrate, ollama-init) as done. ollama-init is optional (`required: false`),
+  # so a Claude-only setup (COMPOSE_PROFILES empty) starts without it.
+  worker:
+    <<: *app-image
+    command: ["run"]
+    restart: unless-stopped
+    environment: *app-environment
+    volumes:
+      - ./input:/data/input
+      - ./processed:/data/processed
+      - ./failed:/data/failed
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      ollama-init:
+        condition: service_completed_successfully
+        required: false
+      langfuse-web:
+        condition: service_healthy
+
   # `docker compose run --rm init`: writes .env with random secrets. Run it once.
   init:
     <<: *app-image
@@ -70,8 +159,9 @@ services:
     pull_policy: build
     profiles: [test]
     restart: "no"
-    # Root: the socket's group id differs between hosts (Docker Desktop, Linux), and a group
-    # id would be a manual setting. Only this opt-in service runs as root.
+    # Root, to use the Docker socket: on Docker Desktop the socket is owned by root, and on
+    # Linux its group id (the `docker` group) differs from host to host, so a fixed group would
+    # be a manual setting. Only this and the dev container (also opt-in) run as root.
     user: root
     working_dir: /app
     volumes:

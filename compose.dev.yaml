@@ -1,0 +1,75 @@
+# The dev container: a developer tool only, never used in production. It joins the `pdfsum`
+# stack's network, so code run and debugged here reaches postgres, ollama and langfuse-web by
+# service name, and nothing extra is published to the host. Opened by VS Code (Dev Containers)
+# through .devcontainer/devcontainer.json, which names this file after compose.yaml.
+services:
+  dev:
+    build:
+      context: .
+      target: dev
+    image: pdfsum-app-dev:local
+    pull_policy: build
+    profiles: [dev]
+    restart: "no"
+    # Root, for the same reason as the `test` service (compose.yaml): the Docker socket, for
+    # the Testcontainers database tests. Opt-in, like `test`.
+    user: root
+    working_dir: /workspace
+    command: ["sleep", "infinity"]
+    volumes:
+      - .:/workspace
+      # The host's .venv holds Windows builds that cannot run in Linux; the container keeps
+      # its own (filled by `uv sync --frozen` when the container is created).
+      - dev-venv:/workspace/.venv
+      - ./input:/data/input
+      - ./processed:/data/processed
+      - ./failed:/data/failed
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # The worker's environment (compose.yaml, x-app-environment), plus the dev tools' own.
+    environment:
+      DATABASE_URL: postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum
+      INPUT_DIR: /data/input
+      PROCESSED_DIR: /data/processed
+      FAILED_DIR: /data/failed
+      ANTHROPIC_API_KEY:
+      EVAL_DATASET_DIR:
+      ASX_ID_PATTERN:
+      POLL_INTERVAL_SECONDS:
+      FILE_STABLE_SECONDS:
+      MAX_CONCURRENCY:
+      MAX_ATTEMPTS:
+      LOCK_TTL_SECONDS:
+      LLM_PROVIDER:
+      OLLAMA_BASE_URL:
+      OLLAMA_SUMMARY_MODEL:
+      OLLAMA_JUDGE_MODEL:
+      OLLAMA_MAX_PAGES_PER_REQUEST:
+      SUMMARY_MODEL:
+      JUDGE_MODEL:
+      PROMPT_VERSION:
+      MAX_PAGES_PER_REQUEST:
+      SECTION_PAGES:
+      LONG_DOC_PAGES:
+      JUDGE_SAMPLE_RATE:
+      LANGFUSE_ENABLED:
+      LANGFUSE_HOST:
+      LANGFUSE_PUBLIC_KEY:
+      LANGFUSE_SECRET_KEY:
+      LANGFUSE_REVIEW_QUEUE:
+      REVIEW_SYNC_SECONDS:
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
+      # Use the workspace's own environment, not the copy baked into the image.
+      VIRTUAL_ENV: /workspace/.venv
+      PATH: /workspace/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      UV_LINK_MODE: copy
+      UV_PYTHON_DOWNLOADS: never
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  dev-venv:

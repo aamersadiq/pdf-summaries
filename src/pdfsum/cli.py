@@ -135,3 +135,7 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
     if not Path(row.file_path).exists():
         return f"Its file is missing: {row.file_path}."
     return None
+
+
+if __name__ == "__main__":  # `python -m pdfsum.cli`, as the VS Code launch configs run it
+    app()

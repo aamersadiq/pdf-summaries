@@ -1,0 +1,40 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug worker",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pdfsum.cli",
+      "args": ["run"],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Debug CLI: process file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pdfsum.cli",
+      "args": ["process", "${input:pdf}"],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Debug current test",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["${file}", "-x", "-q"],
+      "console": "integratedTerminal",
+      "justMyCode": false
+    }
+  ],
+  "inputs": [
+    {
+      "id": "pdf",
+      "type": "promptString",
+      "description": "Path of the PDF to process (inside the container)",
+      "default": "/data/input/"
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # The app image. Built from the lock file, so every build installs the same versions.
 #   runtime: production libraries only. The worker, migrate and init use it.
-#   dev:     adds the development tools and tests/. Only `docker compose run --rm test` uses it.
+#   dev:     adds the development tools, uv, git and tests/. `docker compose run --rm test` and
+#            the dev container (compose.dev.yaml) use it.
 
 # Python 3.12.16, pinned by digest. To upgrade, change both the tag and the digest.
 ARG PYTHON_IMAGE=python:3.12.16-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
@@ -48,11 +49,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM runtime AS dev
 USER root
+# git for the editor's source control; uv so the dev container can `uv sync` its own .venv.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=dev-build /app/.venv /app/.venv
 COPY pyproject.toml ./
 COPY src ./src
 COPY tests ./tests
-COPY .env.example compose.yaml compose.langfuse.yaml ./
+# Config files the tests check (compose, dev container, VS Code launch configs).
+COPY .env.example .gitignore compose.yaml compose.langfuse.yaml compose.dev.yaml ./
+COPY .devcontainer ./.devcontainer
+COPY .vscode/launch.json .vscode/settings.json ./.vscode/
 RUN chown -R pdfsum:pdfsum /app
 USER pdfsum
 ENV MYPY_CACHE_DIR=/tmp/mypy_cache \

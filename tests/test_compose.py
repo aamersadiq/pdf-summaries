@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 import yaml
 
+from pdfsum.config import Settings
+
 ROOT = Path(__file__).parent.parent
 ENV_EXAMPLE = ROOT / ".env.example"
 
@@ -42,7 +44,11 @@ def _required_variables(path: Path, *, every_variable: bool) -> set[str]:
 
 def test_env_example_documents_every_compose_variable() -> None:
     used = _required_variables(ROOT / "compose.yaml", every_variable=True)
+    used |= _required_variables(ROOT / "compose.dev.yaml", every_variable=True)
     used |= _required_variables(ROOT / "compose.langfuse.yaml", every_variable=False)
+    # A key with no value is passed through from .env, so it must be documented too.
+    for service in {**_services(), **_dev_services()}.values():
+        used |= {k for k, v in _environment(service).items() if v is None}
     missing = used - _env_example_keys()
     assert not missing, f"add these to .env.example: {sorted(missing)}"
 
@@ -55,20 +61,130 @@ def _services() -> dict[str, Any]:
     return services
 
 
+def _dev_services() -> dict[str, Any]:
+    compose = yaml.safe_load((ROOT / "compose.dev.yaml").read_text(encoding="utf-8"))
+    services: dict[str, Any] = compose["services"]
+    return services
+
+
+def _environment(service: dict[str, Any]) -> dict[str, Any]:
+    env = service.get("environment", {})
+    if isinstance(env, list):
+        return dict((item.split("=", 1) + [None])[:2] for item in env)
+    return dict(env)
+
+
 def _mounts_docker_socket(service: dict[str, Any]) -> bool:
     return any("/var/run/docker.sock" in str(volume) for volume in service.get("volumes", []))
 
 
-def test_only_test_service_mounts_docker_socket() -> None:
+def test_only_test_and_dev_services_mount_docker_socket() -> None:
     services = _services()
+    dev = _dev_services()
     assert services["test"]["profiles"] == ["test"]
     assert _mounts_docker_socket(services["test"])
+    assert _mounts_docker_socket(dev["dev"])
     langfuse = yaml.safe_load((ROOT / "compose.langfuse.yaml").read_text(encoding="utf-8"))
-    everything = {**services, **langfuse["services"]}
+    everything = {**services, **dev, **langfuse["services"]}
     others = [
-        name for name, svc in everything.items() if name != "test" and _mounts_docker_socket(svc)
+        name
+        for name, svc in everything.items()
+        if name not in ("test", "dev") and _mounts_docker_socket(svc)
     ]
     assert others == []
+
+
+DB_URL = "postgresql://pdfsum:${POSTGRES_PASSWORD:-}@postgres:5432/pdfsum"
+FOLDERS = {
+    "INPUT_DIR": "/data/input",
+    "PROCESSED_DIR": "/data/processed",
+    "FAILED_DIR": "/data/failed",
+}
+FOLDER_MOUNTS = ["./input:/data/input", "./processed:/data/processed", "./failed:/data/failed"]
+
+
+def test_migrate_service() -> None:
+    migrate = _services()["migrate"]
+    assert migrate["image"] == "pdfsum-app:local"
+    assert migrate["build"]["target"] == "runtime"
+    assert migrate["entrypoint"] == ["alembic"]
+    assert migrate["command"] == ["upgrade", "head"]
+    assert migrate["restart"] == "no"
+    assert migrate["environment"] == {"DATABASE_URL": DB_URL}
+    assert migrate["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+    assert "profiles" not in migrate
+
+
+def test_ollama_init_pulls_only_missing_models() -> None:
+    init = _services()["ollama-init"]
+    assert init["image"] == _services()["ollama"]["image"] == "ollama/ollama:0.40.25"
+    assert init["profiles"] == ["ollama"]
+    assert init["restart"] == "no"
+    assert init["environment"] == {
+        "OLLAMA_HOST": "http://ollama:11434",
+        "OLLAMA_SUMMARY_MODEL": "${OLLAMA_SUMMARY_MODEL:-bonsai-2:9b}",
+        "OLLAMA_JUDGE_MODEL": "${OLLAMA_JUDGE_MODEL:-bonsai-2:9b}",
+    }
+    assert init["depends_on"] == {"ollama": {"condition": "service_healthy"}}
+    assert init["entrypoint"] == [
+        "sh",
+        "-c",
+        'set -e; for model in "$$OLLAMA_SUMMARY_MODEL" "$$OLLAMA_JUDGE_MODEL"; do '
+        'ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model"; done',
+    ]
+
+
+def test_worker_service() -> None:
+    worker = _services()["worker"]
+    assert worker["image"] == "pdfsum-app:local"
+    assert worker["build"]["target"] == "runtime"
+    assert worker["command"] == ["run"]
+    assert worker["restart"] == "unless-stopped"
+    assert worker["volumes"] == FOLDER_MOUNTS
+    assert "ports" not in worker and "profiles" not in worker
+    assert worker["depends_on"] == {
+        "postgres": {"condition": "service_healthy"},
+        "migrate": {"condition": "service_completed_successfully"},
+        "ollama-init": {"condition": "service_completed_successfully", "required": False},
+        "langfuse-web": {"condition": "service_healthy"},
+    }
+    env = _environment(worker)
+    assert env["DATABASE_URL"] == DB_URL
+    for key, value in FOLDERS.items():
+        assert env[key] == value
+
+
+def test_worker_gets_every_app_setting() -> None:
+    """Each setting is set by Compose or passed through from .env, so .env always applies."""
+    settings = {name.upper() for name in Settings.model_fields}
+    assert set(_environment(_services()["worker"])) == settings
+
+
+def test_dev_service_is_profile_only_and_publishes_no_ports() -> None:
+    dev = _dev_services()["dev"]
+    assert dev["profiles"] == ["dev"]
+    assert dev["build"]["target"] == "dev"
+    assert dev["command"] == ["sleep", "infinity"]
+    assert "ports" not in dev and "expose" not in dev
+    assert ".:/workspace" in dev["volumes"]
+    assert "dev-venv:/workspace/.venv" in dev["volumes"]
+    for mount in FOLDER_MOUNTS:
+        assert mount in dev["volumes"]
+    assert dev["user"] == "root"
+    assert dev["environment"]["TESTCONTAINERS_HOST_OVERRIDE"] == "host.docker.internal"
+    assert dev["extra_hosts"] == ["host.docker.internal:host-gateway"]
+    assert dev["depends_on"] == {
+        "postgres": {"condition": "service_healthy"},
+        "migrate": {"condition": "service_completed_successfully"},
+    }
+    compose = yaml.safe_load((ROOT / "compose.dev.yaml").read_text(encoding="utf-8"))
+    assert "dev-venv" in compose["volumes"]
+
+
+def test_dev_service_has_the_worker_environment() -> None:
+    worker = _environment(_services()["worker"])
+    dev = _environment(_dev_services()["dev"])
+    assert {k: dev.get(k, "<missing>") for k in worker} == worker
 
 
 @pytest.mark.integration

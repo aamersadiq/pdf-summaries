@@ -17,4 +17,6 @@ processed
 failed
 evals/dataset
 .idea
-.vscode
+.vscode/*
+!.vscode/launch.json
+!.vscode/settings.json
