@@ -4,8 +4,9 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from structlog.testing import capture_logs
 
-from pdfsum.pipeline.files import StabilityTracker, move_into, sha256_file
+from pdfsum.pipeline.files import StabilityTracker, move_into, sha256_file, target_path
 
 
 def test_sha256_known_value(tmp_path: Path) -> None:
@@ -197,3 +198,52 @@ def test_hidden_and_lock_files_skipped(tmp_path: Path, name: str) -> None:
     t = StabilityTracker()
     t.stable_files(tmp_path, now=100.0, stable_seconds=10)
     assert t.stable_files(tmp_path, now=110.0, stable_seconds=10) == []
+
+
+def test_stat_error_on_one_file_skips_it_and_keeps_scanning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = tmp_path / "bad.pdf"
+    good = tmp_path / "good.pdf"
+    bad.write_bytes(b"x")
+    good.write_bytes(b"y")
+    real_stat = Path.stat
+
+    def flaky_stat(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+        if self.name == "bad.pdf":
+            raise PermissionError(errno.EACCES, "denied", str(self))
+        return real_stat(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
+    t = StabilityTracker()
+    with capture_logs() as logs:
+        t.stable_files(tmp_path, now=100.0, stable_seconds=10)
+        assert t.stable_files(tmp_path, now=110.0, stable_seconds=10) == [good]
+    assert any(
+        e["event"] == "scan_stat_failed" and e["log_level"] == "warning" and e["file"] == str(bad)
+        for e in logs
+    )
+
+
+def test_target_path_prefixes_id_once(tmp_path: Path) -> None:
+    doc_id = uuid4()
+    assert target_path(tmp_path / "a.pdf", tmp_path / "out", doc_id) == (
+        tmp_path / "out" / f"{doc_id}_a.pdf"
+    )
+    already = tmp_path / "failed" / f"{doc_id}_a.pdf"
+    assert target_path(already, tmp_path / "out", doc_id) == tmp_path / "out" / f"{doc_id}_a.pdf"
+    # Another document's prefix is part of the name and is kept.
+    other = uuid4()
+    named = tmp_path / f"{other}_a.pdf"
+    assert target_path(named, tmp_path / "out", doc_id).name == f"{doc_id}_{other}_a.pdf"
+
+
+def test_move_into_does_not_prefix_twice(tmp_path: Path) -> None:
+    doc_id = uuid4()
+    failed = tmp_path / "failed"
+    failed.mkdir()
+    src = failed / f"{doc_id}_a.pdf"
+    src.write_bytes(b"data")
+    new = move_into(src, tmp_path / "processed", doc_id)
+    assert new == tmp_path / "processed" / f"{doc_id}_a.pdf"
+    assert new.read_bytes() == b"data"

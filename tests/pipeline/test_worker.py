@@ -1,0 +1,468 @@
+"""The worker loop end to end, with a scripted summariser and a real Postgres."""
+
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import pytest
+from sqlalchemy import Engine, text, update
+from structlog.testing import capture_logs
+from tests.fixtures.pdfs import make_corrupt_pdf, make_encrypted_pdf, make_text_pdf
+from tests.pipeline.helpers import all_rows, doc_row, events, names
+
+from pdfsum.config import Settings
+from pdfsum.db import documents as repo
+from pdfsum.db.documents import Claimed
+from pdfsum.db.schema import documents
+from pdfsum.llm.base import PermanentLLMError, TransientLLMError
+from pdfsum.pipeline import worker as worker_module
+from pdfsum.pipeline.register import register_file
+from pdfsum.pipeline.worker import SavedSummary, Worker, fake_summarise
+
+pytestmark = pytest.mark.integration
+
+ID = "02791234"
+
+
+class Scripted:
+    """A summariser that records its calls and does what the test says."""
+
+    def __init__(self, action: Callable[[Claimed, Path, int], SavedSummary] = fake_summarise):
+        self.action = action
+        self.calls: list[tuple[Claimed, Path, int]] = []
+
+    def __call__(self, claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSummary:
+        self.calls.append((claimed, pdf_path, n_pages))
+        return self.action(claimed, pdf_path, n_pages)
+
+
+def _raise(exc: Exception) -> Callable[[Claimed, Path, int], SavedSummary]:
+    def action(_c: Claimed, _p: Path, _n: int) -> SavedSummary:
+        raise exc
+
+    return action
+
+
+def _drop_pdf(settings: Settings, name: str, pages: int = 2) -> Path:
+    return make_text_pdf(settings.input_dir / name, [f"{name} page {i}" for i in range(pages)])
+
+
+def _only_row(engine: Engine) -> Any:
+    rows = all_rows(engine)
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def _settle(worker: Worker) -> None:
+    """The first scan only notes each file; the next one (0 s later here) finds it stable."""
+    assert worker.tick() == 0
+
+
+def test_tick_processes_stable_pdf_end_to_end(db: Engine, folders: Settings) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf", pages=3)
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    assert worker.tick() == 1
+
+    row = _only_row(db)
+    target = folders.processed_dir / f"{row['id']}_{pdf.name}"
+    assert row["status"] == "success"
+    assert row["file_path"] == str(target)
+    assert row["page_count"] == 3
+    assert row["asx_announcement_id"] == ID
+    assert row["model"] == "fake"
+    assert row["summary_markdown"].startswith("# ")
+    assert row["completed_at"] is not None
+    assert target.exists() and not pdf.exists()
+    assert len(summarise.calls) == 1
+    assert summarise.calls[0][1] == pdf
+    assert summarise.calls[0][2] == 3
+
+
+def test_unstable_file_is_left_alone(db: Engine, folders: Settings) -> None:
+    folders.file_stable_seconds = 10
+    clock = iter([100.0, 105.0])
+    worker = Worker(folders, db, Scripted(), clock=lambda: next(clock))
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    assert worker.tick() == 0
+    assert worker.tick() == 0  # only 5 s later
+    assert all_rows(db) == []
+
+
+def test_encrypted_pdf_fails_without_calling_summariser(db: Engine, folders: Settings) -> None:
+    pdf = make_encrypted_pdf(folders.input_dir / f"BHP_{ID}.pdf")
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    worker.tick()
+
+    row = _only_row(db)
+    assert row["status"] == "failed"
+    assert row["last_error"] == "encrypted"
+    assert row["attempts"] == 1  # failed at once, not after 3 tries
+    assert summarise.calls == []
+    assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_{pdf.name}")
+    assert names(folders.failed_dir) == [f"{row['id']}_{pdf.name}"]
+
+
+def test_corrupt_pdf_fails_at_once(db: Engine, folders: Settings) -> None:
+    make_corrupt_pdf(folders.input_dir / f"BHP_{ID}.pdf")
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+    worker.tick()
+    row = _only_row(db)
+    assert (row["status"], row["last_error"], row["attempts"]) == ("failed", "corrupt", 1)
+    assert summarise.calls == []
+
+
+def test_transient_error_retries_then_fails_after_3(db: Engine, folders: Settings) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    summarise = Scripted(_raise(TransientLLMError("rate limited")))
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    for attempt in (1, 2):
+        assert worker.tick() == 1  # one attempt per tick, never all three at once
+        row = _only_row(db)
+        assert (row["status"], row["attempts"]) == ("pending", attempt)
+        assert pdf.exists()
+    worker.tick()
+
+    row = _only_row(db)
+    assert row["status"] == "failed"
+    assert row["attempts"] == 3
+    assert "rate limited" in row["last_error"]
+    assert len(summarise.calls) == 3
+    assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_{pdf.name}")
+    assert Path(row["file_path"]).exists() and not pdf.exists()
+
+
+def test_permanent_llm_error_fails_at_once(db: Engine, folders: Settings) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted(_raise(PermanentLLMError("refused"))))
+    _settle(worker)
+    worker.tick()
+    row = _only_row(db)
+    assert (row["status"], row["attempts"]) == ("failed", 1)
+    assert "refused" in row["last_error"]
+
+
+def test_unexpected_summariser_error_counts_as_an_attempt(db: Engine, folders: Settings) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted(_raise(RuntimeError("bug"))))
+    _settle(worker)
+    with capture_logs() as logs:
+        worker.tick()
+    row = _only_row(db)
+    assert (row["status"], row["attempts"]) == ("pending", 1)
+    assert "RuntimeError" in row["last_error"]
+    assert events(logs, "summarise_crashed")
+
+
+def test_os_error_reading_pdf_is_transient(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    def locked(_path: Path) -> int:
+        raise PermissionError(13, "file is locked")
+
+    monkeypatch.setattr(worker_module, "page_count", locked)
+    worker.tick()
+    row = _only_row(db)
+    assert (row["status"], row["attempts"]) == ("pending", 1)
+    assert "file is locked" in row["last_error"]
+    assert summarise.calls == []
+
+
+def test_file_missing_fails_with_file_missing(db: Engine, folders: Settings) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+    real_claim = repo.claim_next
+
+    def claim_then_delete(*args: Any, **kwargs: Any) -> Claimed | None:
+        claimed = real_claim(*args, **kwargs)
+        if claimed is not None:
+            pdf.unlink()  # someone removes the file after the claim
+        return claimed
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(repo, "claim_next", claim_then_delete)
+        worker.tick()
+
+    row = _only_row(db)
+    assert row["status"] == "failed"
+    assert row["last_error"] == "file_missing"
+    assert row["attempts"] == 1
+    assert summarise.calls == []
+
+
+def test_same_content_saved_meanwhile_becomes_duplicate(db: Engine, folders: Settings) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    # A success row with the same content appears after register (another worker's).
+    sha = None
+
+    def save_other_first(claimed: Claimed, path: Path, n: int) -> SavedSummary:
+        nonlocal sha
+        with db.begin() as c:
+            sha = c.execute(
+                text("select content_sha256 from documents where id = :i"), {"i": claimed.id}
+            ).scalar_one()
+            c.execute(
+                text(
+                    "insert into documents (original_name, file_path, content_sha256, status) "
+                    "values ('other.pdf', 'processed/other.pdf', :s, 'success')"
+                ),
+                {"s": sha},
+            )
+        return fake_summarise(claimed, path, n)
+
+    worker.summarise = Scripted(save_other_first)
+    worker.tick()
+
+    rows = {r["original_name"]: r for r in all_rows(db)}
+    mine, other = rows[pdf.name], rows["other.pdf"]
+    assert mine["status"] == "duplicate"
+    assert mine["duplicate_of"] == other["id"]
+    assert mine["file_path"] == str(folders.processed_dir / f"{mine['id']}_{pdf.name}")
+    assert Path(mine["file_path"]).exists()
+
+
+def test_lost_claim_drops_the_work_and_keeps_running(db: Engine, folders: Settings) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+
+    def reclaimed_meanwhile(claimed: Claimed, path: Path, n: int) -> SavedSummary:
+        with db.begin() as c:  # another worker took the row over (attempts moved on)
+            c.execute(
+                update(documents)
+                .where(documents.c.id == claimed.id)
+                .values(attempts=documents.c.attempts + 1)
+            )
+        return fake_summarise(claimed, path, n)
+
+    worker.summarise = Scripted(reclaimed_meanwhile)
+    with capture_logs() as logs:
+        worker.tick()
+
+    row = _only_row(db)
+    assert row["status"] == "processing"  # the other worker owns it
+    assert pdf.exists()  # nothing moved
+    assert events(logs, "claim_lost")
+
+
+def test_row_failed_inside_claim_has_its_file_moved(db: Engine, folders: Settings) -> None:
+    """A pending row with no ID (should not exist) is failed by claim_next; its file is filed."""
+    pdf = _drop_pdf(folders, "odd.pdf")
+    with db.begin() as c:
+        c.execute(
+            text(
+                "insert into documents (original_name, file_path, content_sha256, status) "
+                "values (:n, :p, :s, 'pending')"
+            ),
+            {"n": pdf.name, "p": str(pdf), "s": "1" * 64},
+        )
+    worker = Worker(folders, db, Scripted())
+    worker.tick()
+    row = _only_row(db)
+    assert row["last_error"] == "missing_announcement_id"
+    assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_odd.pdf")
+    assert names(folders.input_dir) == []
+
+
+def test_scan_registers_no_id_and_ambiguous_files(db: Engine, folders: Settings) -> None:
+    _drop_pdf(folders, "report.pdf")
+    _drop_pdf(folders, f"BHP_20261221_{ID}.pdf")
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    worker.tick()
+    reasons = sorted(r["last_error"] for r in all_rows(db))
+    assert reasons == ["ambiguous_announcement_id", "no_announcement_id"]
+    assert names(folders.input_dir) == []
+    assert len(names(folders.failed_dir)) == 2
+
+
+def test_scan_skips_known_paths_without_rehashing(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted(_raise(TransientLLMError("x"))))
+    _settle(worker)
+    worker.tick()  # registered; stays in input/ as pending
+    calls: list[Path] = []
+
+    def spy(_conn: Any, path: Path, _settings: Settings) -> None:
+        calls.append(path)
+
+    monkeypatch.setattr("pdfsum.pipeline.worker.register_file", spy)
+    worker.tick()
+    assert calls == []
+
+
+def test_one_bad_file_does_not_stop_the_scan(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = _drop_pdf(folders, "BHP_02790000.pdf")
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    real = register_file
+
+    def flaky(conn: Any, path: Path, settings: Settings) -> Any:
+        if path == bad:
+            raise PermissionError(13, "denied")
+        return real(conn, path, settings)
+
+    monkeypatch.setattr("pdfsum.pipeline.worker.register_file", flaky)
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    with capture_logs() as logs:
+        assert worker.tick() == 1
+    assert _only_row(db)["asx_announcement_id"] == ID
+    assert events(logs, "register_failed")
+
+
+def test_partial_target_blocks_until_operator_clears_it(db: Engine, folders: Settings) -> None:
+    """(e) via the worker: the move is retried every tick and reported, never silent."""
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    content = pdf.read_bytes()
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    real_save = worker_module.Worker._save_and_file
+
+    planted: list[Path] = []
+
+    def plant_then_save(self: Worker, claimed: Claimed, path: Path, n: int, s: Any) -> None:
+        target = self.settings.processed_dir / f"{claimed.id}_{path.name}"
+        target.write_bytes(b"partial")
+        planted.append(target)
+        real_save(self, claimed, path, n, s)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(worker_module.Worker, "_save_and_file", plant_then_save)
+        with capture_logs() as logs:
+            worker.tick()
+    row = _only_row(db)
+    assert row["status"] == "success"
+    assert row["file_path"] == str(pdf)  # says where the file really is
+    assert events(logs, "move_blocked")
+
+    with capture_logs() as logs:
+        worker.tick()
+    assert events(logs, "move_blocked")  # reported again on every tick
+    assert len(all_rows(db)) == 1  # never re-registered
+
+    planted[0].unlink()  # the operator removes the partial file
+    worker.tick()
+    row = _only_row(db)
+    assert row["file_path"] == str(planted[0])
+    assert planted[0].read_bytes() == content
+    assert not pdf.exists()
+
+
+def test_run_forever_reconciles_before_the_first_scan(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    def reconcile(_conn: Any, _settings: Settings) -> int:
+        order.append("reconcile")
+        return 0
+
+    monkeypatch.setattr(worker_module, "reconcile_paths", reconcile)
+    stop = threading.Event()
+    worker = Worker(folders, db, Scripted())
+    real_tick = worker.tick
+
+    def tick() -> int:
+        order.append("tick")
+        stop.set()
+        return real_tick()
+
+    monkeypatch.setattr(worker, "tick", tick)
+    worker.run_forever(stop)
+    assert order == ["reconcile", "tick"]
+
+
+def test_run_forever_survives_a_failing_tick(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folders.poll_interval_seconds = 0
+    stop = threading.Event()
+    worker = Worker(folders, db, Scripted())
+    ticks = 0
+
+    def tick() -> int:
+        nonlocal ticks
+        ticks += 1
+        if ticks == 1:
+            raise RuntimeError("database went away")
+        stop.set()
+        return 0
+
+    monkeypatch.setattr(worker, "tick", tick)
+    with capture_logs() as logs:
+        worker.run_forever(stop)
+    assert ticks == 2
+    assert events(logs, "tick_failed")
+
+
+def test_process_file_handles_one_file_now(db: Engine, folders: Settings) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted())
+    result = worker.process_file(pdf)
+    assert result.status == "success"
+    assert Path(result.file_path).parent == folders.processed_dir
+    assert _only_row(db)["status"] == "success"
+
+
+def test_retry_moves_success_from_failed_dir_without_renaming_twice(
+    db: Engine, folders: Settings
+) -> None:
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted(_raise(PermanentLLMError("no"))))
+    _settle(worker)
+    worker.tick()
+    row = _only_row(db)
+    in_failed = Path(row["file_path"])
+    assert in_failed.parent == folders.failed_dir
+
+    with db.begin() as c:
+        assert repo.reset_for_retry(c, row["id"])
+    worker.summarise = Scripted()
+    worker.tick()
+
+    row = doc_row(db, row["id"])
+    assert row["status"] == "success"
+    assert row["file_path"] == str(folders.processed_dir / f"{row['id']}_{pdf.name}")
+    assert names(folders.failed_dir) == []
+
+
+def test_final_failure_of_a_file_already_in_failed_dir_is_not_moved(
+    db: Engine, folders: Settings
+) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, Scripted(_raise(PermanentLLMError("no"))))
+    _settle(worker)
+    worker.tick()
+    doc_id: UUID = _only_row(db)["id"]
+    before = doc_row(db, doc_id)["file_path"]
+    with db.begin() as c:
+        repo.reset_for_retry(c, doc_id)
+    worker.tick()
+    row = doc_row(db, doc_id)
+    assert row["status"] == "failed"
+    assert row["file_path"] == before
+    assert names(folders.failed_dir) == [Path(before).name]

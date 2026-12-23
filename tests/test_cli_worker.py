@@ -1,0 +1,113 @@
+"""The worker's CLI commands: run, process and retry."""
+
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine
+from tests.fixtures.pdfs import make_text_pdf
+from tests.pipeline.helpers import all_rows, doc_row, names
+from typer.testing import CliRunner
+
+from pdfsum.cli import app
+from pdfsum.config import Settings
+from pdfsum.db.documents import Claimed
+from pdfsum.llm.base import PermanentLLMError
+from pdfsum.pipeline import worker as worker_module
+from pdfsum.pipeline.worker import Worker
+
+pytestmark = pytest.mark.integration
+
+runner = CliRunner()
+ID = "02791234"
+
+
+@pytest.fixture
+def cli_env(
+    pg_url: str, db: Engine, folders: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Settings:
+    """The CLI reads its settings from the environment, as in the container."""
+    monkeypatch.chdir(tmp_path)  # so the repo's own .env is not read
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    monkeypatch.setenv("INPUT_DIR", str(folders.input_dir))
+    monkeypatch.setenv("PROCESSED_DIR", str(folders.processed_dir))
+    monkeypatch.setenv("FAILED_DIR", str(folders.failed_dir))
+    monkeypatch.setenv("LLM_PROVIDER", "fake")
+    return folders
+
+
+def _fails_once(claimed: Claimed, pdf_path: Path, n_pages: int) -> worker_module.SavedSummary:
+    raise PermanentLLMError("model refused")
+
+
+def test_retry_command_resets_failed_row_and_processes_from_failed_dir(
+    db: Engine, cli_env: Settings
+) -> None:
+    pdf = make_text_pdf(cli_env.input_dir / f"BHP_{ID}.pdf", ["one"])
+    result = Worker(cli_env, db, _fails_once).process_file(pdf)
+    assert result.status == "failed"
+    in_failed = Path(result.file_path)
+    assert in_failed.parent == cli_env.failed_dir
+
+    out = runner.invoke(app, ["retry", str(result.document_id)])
+
+    assert out.exit_code == 0, out.output
+    row = doc_row(db, result.document_id)
+    assert (row["status"], row["attempts"], row["last_error"]) == ("pending", 0, None)
+    assert row["file_path"] == str(in_failed)  # read from failed/ where it is
+
+    worker = Worker(cli_env, db, worker_module.fake_summarise)
+    assert worker.tick() == 1
+    row = doc_row(db, result.document_id)
+    assert row["status"] == "success"
+    assert row["file_path"] == str(cli_env.processed_dir / f"{row['id']}_{pdf.name}")
+    assert names(cli_env.failed_dir) == []
+
+
+def test_retry_refuses_a_row_that_is_not_failed(db: Engine, cli_env: Settings) -> None:
+    pdf = make_text_pdf(cli_env.input_dir / f"BHP_{ID}.pdf", ["one"])
+    result = Worker(cli_env, db, worker_module.fake_summarise).process_file(pdf)
+    out = runner.invoke(app, ["retry", str(result.document_id)])
+    assert out.exit_code == 1
+    assert "success" in out.output
+
+
+def test_retry_refuses_a_row_without_announcement_id(db: Engine, cli_env: Settings) -> None:
+    pdf = make_text_pdf(cli_env.input_dir / "report.pdf", ["one"])
+    result = Worker(cli_env, db, worker_module.fake_summarise).process_file(pdf)
+    assert result.last_error == "no_announcement_id"
+    out = runner.invoke(app, ["retry", str(result.document_id)])
+    assert out.exit_code == 1
+    assert "announcement ID" in out.output
+    assert doc_row(db, result.document_id)["status"] == "failed"
+
+
+def test_retry_unknown_id(cli_env: Settings) -> None:
+    out = runner.invoke(app, ["retry", "00000000-0000-0000-0000-000000000000"])
+    assert out.exit_code == 1
+    assert "No document" in out.output
+
+
+def test_process_command_summarises_one_file(db: Engine, cli_env: Settings) -> None:
+    pdf = make_text_pdf(cli_env.input_dir / f"BHP_{ID}.pdf", ["one", "two"])
+    out = runner.invoke(app, ["process", str(pdf)])
+    assert out.exit_code == 0, out.output
+    assert "success" in out.output
+    [row] = all_rows(db)
+    assert row["status"] == "success"
+    assert row["page_count"] == 2
+
+
+def test_process_command_exits_1_when_the_file_fails(db: Engine, cli_env: Settings) -> None:
+    pdf = make_text_pdf(cli_env.input_dir / "report.pdf", ["one"])
+    out = runner.invoke(app, ["process", str(pdf)])
+    assert out.exit_code == 1
+    assert "no_announcement_id" in out.output
+
+
+def test_run_refuses_a_provider_with_no_summariser_yet(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    out = runner.invoke(app, ["run"])
+    assert out.exit_code == 2
+    assert "LLM_PROVIDER=ollama" in out.output

@@ -1,0 +1,253 @@
+"""Startup reconcile: every crash window between "row committed" and "file moved" is repaired."""
+
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine, insert
+from structlog.testing import capture_logs
+from tests.pipeline.helpers import all_rows, doc_row, events, names
+
+from pdfsum.config import Settings
+from pdfsum.db.schema import documents
+from pdfsum.pipeline import reconcile as reconcile_module
+from pdfsum.pipeline import register as register_module
+from pdfsum.pipeline.files import sha256_file
+from pdfsum.pipeline.reconcile import reconcile_paths
+from pdfsum.pipeline.register import RegisterOutcome, register_file
+
+pytestmark = pytest.mark.integration
+
+
+class Crash(BaseException):
+    """Stands in for the process dying: nothing after it runs, no handler catches it."""
+
+
+def _crash(*_args: object, **_kwargs: object) -> None:
+    raise Crash
+
+
+def _add(engine: Engine, **values: object) -> uuid.UUID:
+    base: dict[str, object] = {
+        "id": uuid.uuid4(),
+        "asx_announcement_id": None,
+        "original_name": "a.pdf",
+        "content_sha256": "0" * 64,
+        "status": "failed",
+    }
+    base.update(values)
+    with engine.begin() as c:
+        c.execute(insert(documents).values(**base))
+    return base["id"]  # type: ignore[return-value]
+
+
+def _reconcile(engine: Engine, settings: Settings) -> int:
+    with engine.connect() as conn:
+        return reconcile_paths(conn, settings)
+
+
+def test_reconcile_finishes_move_when_row_updated_but_file_not_moved(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(a) Register committed the row with its final path, then died before the move.
+
+    Two no-ID drops of the same file share name and content; the row whose file is
+    missing is the one repaired.
+    """
+    first = folders.input_dir / "report.pdf"
+    first.write_bytes(b"same bytes")
+    with db.connect() as conn:
+        outcome, first_id = register_file(conn, first, folders)
+    assert outcome is RegisterOutcome.NO_ID
+    first_target = Path(doc_row(db, first_id)["file_path"])
+    assert first_target.exists()
+
+    again = folders.input_dir / "report.pdf"
+    again.write_bytes(b"same bytes")
+    monkeypatch.setattr(register_module, "move_into", _crash)
+    with db.connect() as conn, pytest.raises(Crash):
+        register_file(conn, again, folders)
+    monkeypatch.undo()
+    second = next(r for r in all_rows(db) if r["id"] != first_id)
+    assert Path(second["file_path"]).parent == folders.failed_dir
+    assert again.exists()  # the crash left it in input/
+
+    assert _reconcile(db, folders) == 1
+
+    assert names(folders.input_dir) == []
+    assert Path(second["file_path"]).read_bytes() == b"same bytes"
+    assert first_target.read_bytes() == b"same bytes"
+    assert sorted(names(folders.failed_dir)) == sorted(
+        [first_target.name, Path(second["file_path"]).name]
+    )
+    assert _reconcile(db, folders) == 0  # nothing left to do
+
+
+def test_reconcile_finishes_move_for_a_success_saved_from_failed_dir(
+    db: Engine, folders: Settings
+) -> None:
+    """A retried file (read from failed/) was saved as success, then the worker died."""
+    doc_id = uuid.uuid4()
+    stranded = folders.failed_dir / f"{doc_id}_a.pdf"
+    stranded.write_bytes(b"pdf")
+    target = folders.processed_dir / f"{doc_id}_a.pdf"
+    _add(
+        db,
+        id=doc_id,
+        status="success",
+        asx_announcement_id="02791234",
+        file_path=str(target),
+        content_sha256=sha256_file(stranded),
+    )
+    assert _reconcile(db, folders) == 1
+    assert target.read_bytes() == b"pdf"
+    assert not stranded.exists()
+
+
+def test_reconcile_deletes_old_failed_copy_left_by_retry_reset(
+    db: Engine, folders: Settings
+) -> None:
+    """(c) RETRY_RESET committed (row points at the new file), then died before the delete."""
+    new = folders.input_dir / "BHP_02791234.pdf"
+    new.write_bytes(b"pdf bytes")
+    doc_id = _add(
+        db,
+        status="pending",
+        asx_announcement_id="02791234",
+        original_name=new.name,
+        file_path=str(new),
+        content_sha256=sha256_file(new),
+    )
+    old = folders.failed_dir / f"{doc_id}_{new.name}"
+    old.write_bytes(b"pdf bytes")
+
+    with capture_logs() as logs:
+        _reconcile(db, folders)
+
+    assert not old.exists()
+    assert new.exists()
+    assert events(logs, "stale_copy_removed")
+
+
+def test_reconcile_keeps_and_reports_an_orphan_with_different_content(
+    db: Engine, folders: Settings
+) -> None:
+    new = folders.input_dir / "BHP_02791234.pdf"
+    new.write_bytes(b"pdf bytes")
+    doc_id = _add(
+        db,
+        status="pending",
+        asx_announcement_id="02791234",
+        original_name=new.name,
+        file_path=str(new),
+        content_sha256=sha256_file(new),
+    )
+    other = folders.failed_dir / f"{doc_id}_{new.name}"
+    other.write_bytes(b"something else")
+    stray = folders.failed_dir / "no-prefix.pdf"
+    stray.write_bytes(b"x")
+
+    with capture_logs() as logs:
+        _reconcile(db, folders)
+
+    assert other.read_bytes() == b"something else"
+    assert stray.exists()
+    orphans = events(logs, "orphan_file")
+    assert {e["file"] for e in orphans} == {str(other), str(stray)}
+    assert all(e["log_level"] == "warning" for e in orphans)
+
+
+def test_reconcile_never_deletes_the_only_copy(db: Engine, folders: Settings) -> None:
+    """An unreferenced failed/ file whose row's file is missing is that row's file: keep it."""
+    doc_id = uuid.uuid4()
+    only_copy = folders.failed_dir / f"{doc_id}_a.pdf"
+    only_copy.write_bytes(b"pdf")
+    _add(
+        db,
+        id=doc_id,
+        status="pending",
+        asx_announcement_id="02791234",
+        file_path=str(folders.input_dir / "a.pdf"),  # gone
+        content_sha256=sha256_file(only_copy),
+    )
+    assert _reconcile(db, folders) == 1
+    assert only_copy.exists()
+    assert doc_row(db, doc_id)["file_path"] == str(only_copy)
+
+
+def test_reconcile_retries_a_failed_move_back_to_input(db: Engine, folders: Settings) -> None:
+    """(d) The move failed and register put file_path back to input/: retry it."""
+    stuck = folders.input_dir / "report.pdf"
+    stuck.write_bytes(b"pdf")
+    dup = folders.input_dir / "copy.pdf"
+    dup.write_bytes(b"dup")
+    failed_id = _add(db, status="failed", file_path=str(stuck), last_error="no_announcement_id")
+    dup_id = _add(db, status="duplicate", original_name="copy.pdf", file_path=str(dup))
+
+    assert _reconcile(db, folders) == 2
+
+    failed_target = folders.failed_dir / f"{failed_id}_report.pdf"
+    assert doc_row(db, failed_id)["file_path"] == str(failed_target)
+    assert doc_row(db, dup_id)["file_path"] == str(folders.processed_dir / f"{dup_id}_copy.pdf")
+    assert names(folders.input_dir) == []
+
+
+def test_reconcile_logs_error_when_the_retried_move_fails_again(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck = folders.input_dir / "report.pdf"
+    stuck.write_bytes(b"pdf")
+    doc_id = _add(db, status="failed", file_path=str(stuck))
+
+    def denied(*_a: object, **_k: object) -> Path:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(reconcile_module, "move_into", denied)
+    with capture_logs() as logs:
+        assert _reconcile(db, folders) == 0
+
+    assert stuck.exists()
+    assert doc_row(db, doc_id)["file_path"] == str(stuck)  # still says where it really is
+    failures = events(logs, "move_failed")
+    assert failures and failures[0]["log_level"] == "error"
+
+
+def test_reconcile_reports_partial_target_and_leaves_source(db: Engine, folders: Settings) -> None:
+    """(e) A hard crash mid-copy left a partial target; the source is still in input/."""
+    src = folders.input_dir / "report.pdf"
+    src.write_bytes(b"the whole file")
+    doc_id = uuid.uuid4()
+    partial = folders.failed_dir / f"{doc_id}_report.pdf"
+    partial.write_bytes(b"the wh")
+    _add(
+        db,
+        id=doc_id,
+        original_name="report.pdf",
+        file_path=str(partial),
+        content_sha256=sha256_file(src),
+    )
+
+    with capture_logs() as logs:
+        _reconcile(db, folders)
+
+    assert src.read_bytes() == b"the whole file"
+    assert partial.read_bytes() == b"the wh"
+    blocked = events(logs, "move_blocked")
+    assert blocked and blocked[0]["log_level"] == "error"
+    assert blocked[0]["source"] == str(src)
+    assert blocked[0]["target"] == str(partial)
+    # The row now says where the file really is, so the next scan neither loses nor
+    # re-registers it, and every tick retries the move.
+    assert doc_row(db, doc_id)["file_path"] == str(src)
+    assert len(all_rows(db)) == 1
+
+
+def test_reconcile_logs_missing_file(db: Engine, folders: Settings) -> None:
+    gone = folders.processed_dir / "x_gone.pdf"
+    doc_id = _add(db, status="success", asx_announcement_id="02791234", file_path=str(gone))
+    with capture_logs() as logs:
+        assert _reconcile(db, folders) == 0
+    missing = events(logs, "document_file_missing")
+    assert [e["document_id"] for e in missing] == [str(doc_id)]
+    assert missing[0]["log_level"] == "error"
+    assert missing[0]["file_path"] == str(gone)

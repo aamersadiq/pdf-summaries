@@ -1,0 +1,318 @@
+"""The worker loop: discover, register, claim, summarise, save, move. One document at a time.
+
+Each tick scans ``input/``, registers every file that has finished copying, then claims and
+processes every claimable row once. Each database step is its own short transaction: the
+claim's lock time comes from the database clock, and a long transaction would shorten it.
+The database is always updated before a file is moved (see ``reconcile``).
+"""
+
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, NamedTuple, Protocol
+from uuid import UUID
+
+import structlog
+from sqlalchemy import Connection, Engine
+
+from pdfsum.config import Settings
+from pdfsum.db import documents as repo
+from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
+from pdfsum.db.schema import ReviewState
+from pdfsum.llm.base import PermanentLLMError, TransientLLMError
+from pdfsum.pdf.tools import PdfUnreadable, page_count
+from pdfsum.pipeline.files import StabilityTracker, target_path
+from pdfsum.pipeline.reconcile import (
+    complete_move,
+    finish_stranded_input,
+    move_recorded,
+    reconcile_paths,
+    retry_moves,
+)
+from pdfsum.pipeline.register import register_file
+from pdfsum.tracing.tracer import NoopTracer, Tracer
+
+log = structlog.get_logger()
+
+FILE_MISSING = "file_missing"
+FAKE_MODEL = "fake"
+
+
+class SavedSummary(NamedTuple):
+    """What the worker saves for a document. Task 2.5 builds it from ``SummaryOutcome``."""
+
+    summary_json: dict[str, Any]
+    markdown: str
+    announcement_type: str
+    model: str
+    prompt_version: str
+
+
+class SummariseFn(Protocol):
+    def __call__(self, claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSummary: ...
+
+
+_FAKE_SUMMARY: dict[str, Any] = {
+    "headline": "Placeholder summary from the fake summariser",
+    "announcement_type": "other",
+    "key_points": [
+        "This text was written by the fake summariser, not by a model.",
+        "It says nothing about the document's content.",
+        "It exists to test the file pipeline (LLM_PROVIDER=fake).",
+    ],
+    "key_figures": [],
+    "sections": [],
+}
+
+
+def fake_summarise(claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSummary:
+    """A fixed, valid summary with no content from the document. Tests and demos only."""
+    summary = {**_FAKE_SUMMARY, "key_points": list(_FAKE_SUMMARY["key_points"])}
+    points = "\n".join(f"- {point}" for point in summary["key_points"])
+    markdown = f"# {summary['headline']}\n\n{points}\n"
+    return SavedSummary(summary, markdown, summary["announcement_type"], FAKE_MODEL, FAKE_MODEL)
+
+
+class UnsupportedProvider(Exception):
+    """``LLM_PROVIDER`` names a provider whose summariser is not built yet."""
+
+
+def make_summarise(settings: Settings) -> SummariseFn:
+    """The summariser for ``LLM_PROVIDER``. Phase 1 has only the fake one."""
+    if settings.llm_provider == "fake":
+        return fake_summarise
+    raise UnsupportedProvider(
+        f"LLM_PROVIDER={settings.llm_provider} has no summariser yet: it arrives in Phase 2 "
+        "(Task 2.5). Until then set LLM_PROVIDER=fake to run the file pipeline."
+    )
+
+
+class ProcessResult(NamedTuple):
+    """Where one document ended up (``pdfsum process``)."""
+
+    document_id: UUID
+    status: str
+    file_path: str
+    last_error: str | None
+
+
+class Worker:
+    def __init__(
+        self,
+        settings: Settings,
+        engine: Engine,
+        summarise: SummariseFn,
+        tracer: Tracer | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.settings = settings
+        self.engine = engine
+        self.summarise = summarise
+        self.tracer: Tracer = tracer if tracer is not None else NoopTracer()
+        self._clock = clock
+        self._tracker = StabilityTracker()
+
+    # --- the loop ---
+
+    def startup(self) -> int:
+        """Create the folders and repair every interrupted move. Returns rows repaired."""
+        for folder in (
+            self.settings.input_dir,
+            self.settings.processed_dir,
+            self.settings.failed_dir,
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+        with self.engine.connect() as conn:
+            return reconcile_paths(conn, self.settings)
+
+    def run_forever(self, stop: threading.Event) -> None:
+        """Reconcile, then tick every ``POLL_INTERVAL_SECONDS`` until ``stop`` is set.
+
+        A failing tick (say, the database is briefly down) is logged and the loop goes on.
+        """
+        self.startup()
+        log.info("worker_started", poll_interval_seconds=self.settings.poll_interval_seconds)
+        while not stop.is_set():
+            try:
+                self.tick()
+            except Exception:
+                log.exception("tick_failed")
+            stop.wait(self.settings.poll_interval_seconds)
+        self.tracer.flush()
+        log.info("worker_stopped")
+
+    def tick(self) -> int:
+        """One scan, then every claimable row once. Returns the number of rows processed.
+
+        A row is handled at most once per tick, so a transient failure waits for the next
+        tick (about ``POLL_INTERVAL_SECONDS``) instead of using up every attempt at once.
+        """
+        self._discover()
+        handled: set[UUID] = set()
+        while True:
+            with self.engine.begin() as conn:
+                claimed = repo.claim_next(
+                    conn,
+                    self.settings.lock_ttl_seconds,
+                    self.settings.max_attempts,
+                    exclude=handled,
+                )
+            if claimed is None:
+                break
+            handled.add(claimed.id)
+            self._process(claimed)
+        # Files of rows that finished without being moved: a failed move, or a row that
+        # claim_next failed (no announcement ID, lock expired at the attempt cap).
+        with self.engine.connect() as conn:
+            retry_moves(conn, self.settings)
+        return len(handled)
+
+    def process_file(self, path: Path) -> ProcessResult:
+        """Register one file and process it now, without waiting for it to be stable."""
+        with self.engine.connect() as conn:
+            _, document_id = register_file(conn, path, self.settings)
+        with self.engine.begin() as conn:
+            claimed = repo.claim_next(
+                conn, self.settings.lock_ttl_seconds, self.settings.max_attempts, only=document_id
+            )
+        if claimed is not None:
+            self._process(claimed)
+        with self.engine.connect() as conn:
+            retry_moves(conn, self.settings)
+            with conn.begin():
+                row = repo.find_by_id(conn, document_id)
+        assert row is not None
+        return ProcessResult(row.id, str(row.status), row.file_path, row.last_error)
+
+    # --- steps ---
+
+    def _discover(self) -> None:
+        """Register every stable file in ``input/`` that no row names yet."""
+        try:
+            stable = self._tracker.stable_files(
+                self.settings.input_dir, self._clock(), self.settings.file_stable_seconds
+            )
+        except OSError as exc:
+            log.error("scan_failed", folder=str(self.settings.input_dir), error=str(exc))
+            return
+        for path in stable:
+            try:
+                with self.engine.connect() as conn:
+                    with conn.begin():
+                        known = repo.find_by_file_path(conn, path) is not None
+                    if known:
+                        continue  # a pending file waits in input/; no need to hash it again
+                    if finish_stranded_input(conn, self.settings, path):
+                        continue
+                    register_file(conn, path, self.settings)
+            except Exception:
+                # One bad file never stops the scan; it is tried again on the next one.
+                log.exception("register_failed", file=str(path))
+
+    def _process(self, claimed: Claimed) -> None:
+        with structlog.contextvars.bound_contextvars(
+            document_id=str(claimed.id), attempt=claimed.attempts
+        ):
+            self._process_claimed(claimed)
+
+    def _process_claimed(self, claimed: Claimed) -> None:
+        path = claimed.file_path
+        log.info("document_claimed", stage="claim", file_path=str(path))
+        try:
+            n_pages = page_count(path)
+        except FileNotFoundError:
+            self._fail(claimed, FILE_MISSING, permanent=True)
+            return
+        except PdfUnreadable as exc:
+            self._fail(claimed, exc.reason, permanent=True)
+            return
+        except OSError as exc:  # not the PDF's fault (a lock, a share hiccup): try again
+            self._fail(claimed, f"file_unreadable: {exc}", permanent=False)
+            return
+        try:
+            saved = self.summarise(claimed, path, n_pages)
+        except TransientLLMError as exc:
+            self._fail(claimed, f"llm_transient: {exc}", permanent=False)
+            return
+        except PermanentLLMError as exc:
+            self._fail(claimed, f"llm_permanent: {exc}", permanent=True)
+            return
+        except Exception as exc:
+            log.exception("summarise_crashed", stage="summarise")
+            self._fail(claimed, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False)
+            return
+        self._save_and_file(claimed, path, n_pages, saved)
+
+    def _save_and_file(
+        self, claimed: Claimed, path: Path, n_pages: int, saved: SavedSummary
+    ) -> None:
+        """Save the summary and the file's final path in one transaction, then move it."""
+        dest = self.settings.processed_dir
+        target = target_path(path, dest, claimed.id)
+        try:
+            with self.engine.begin() as conn:
+                try:
+                    repo.save_success(
+                        conn,
+                        claimed.id,
+                        claimed_attempts=claimed.attempts,
+                        summary_json=saved.summary_json,
+                        summary_markdown=saved.markdown,
+                        announcement_type=saved.announcement_type,
+                        page_count=n_pages,
+                        model=saved.model,
+                        prompt_version=saved.prompt_version,
+                        review_state=ReviewState.not_needed.value,
+                        review_reasons=[],
+                    )
+                    status = "success"
+                    repo.set_file_path(conn, claimed.id, target)
+                except DuplicateSuccess:
+                    original = self._success_with_same_content(conn, claimed.id)
+                    repo.mark_duplicate_of_success(
+                        conn,
+                        claimed.id,
+                        claimed_attempts=claimed.attempts,
+                        duplicate_of=original,
+                        file_path=target,
+                    )
+                    status = "duplicate"
+        except LostClaim:
+            log.warning("claim_lost", stage="save")
+            return
+        log.info("document_saved", stage="save", status=status, page_count=n_pages)
+        with self.engine.connect() as conn:
+            if target != path:
+                complete_move(conn, claimed.id, path, dest)
+
+    @staticmethod
+    def _success_with_same_content(conn: Connection, document_id: UUID) -> UUID:
+        row = repo.find_by_id(conn, document_id)
+        assert row is not None
+        original = repo.find_live_by_hash(conn, row.content_sha256)
+        assert original is not None and original.id != document_id
+        return UUID(str(original.id))
+
+    def _fail(self, claimed: Claimed, error: str, *, permanent: bool) -> None:
+        try:
+            with self.engine.begin() as conn:
+                status = repo.record_failed_attempt(
+                    conn,
+                    claimed.id,
+                    error,
+                    self.settings.max_attempts,
+                    permanent,
+                    claimed_attempts=claimed.attempts,
+                )
+        except LostClaim:
+            log.warning("claim_lost", stage="fail")
+            return
+        if status == "pending":
+            log.warning("attempt_failed", stage="summarise", error=error, will_retry=True)
+            return
+        log.error("document_failed", stage="summarise", error=error)
+        if claimed.file_path.exists():
+            with self.engine.connect() as conn:
+                move_recorded(conn, claimed.id, claimed.file_path, self.settings.failed_dir)

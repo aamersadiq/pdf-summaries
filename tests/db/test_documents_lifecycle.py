@@ -299,3 +299,87 @@ def test_set_file_path(conn: Connection) -> None:
     doc_id = _add(conn)
     repo.set_file_path(conn, doc_id, Path("processed/x.pdf"))
     assert _row(conn, doc_id).file_path == str(Path("processed/x.pdf"))
+
+
+def test_claim_skips_excluded_rows(conn: Connection) -> None:
+    first = _add(conn, created_at=text("now() - interval '1 hour'"))
+    second = _add(conn)
+    claimed = repo.claim_next(conn, 900, 3, exclude={first})
+    assert claimed is not None and claimed.id == second
+    assert _row(conn, first).status == "pending"
+    assert repo.claim_next(conn, 900, 3, exclude={first, second}) is None
+
+
+def test_claim_only_takes_the_named_row(conn: Connection) -> None:
+    _add(conn, created_at=text("now() - interval '1 hour'"))
+    wanted = _add(conn)
+    claimed = repo.claim_next(conn, 900, 3, only=wanted)
+    assert claimed is not None and claimed.id == wanted
+    assert repo.claim_next(conn, 900, 3, only=wanted) is None  # now processing, lock live
+
+
+def test_mark_duplicate_of_success(conn: Connection) -> None:
+    sha = "c" * 64
+    original = _add(conn, status="success", content_sha256=sha)
+    doc_id = _add(conn, content_sha256=sha, asx_announcement_id="44444444")
+    claimed = repo.claim_next(conn, 900, 3, only=doc_id)
+    assert claimed is not None
+    repo.mark_duplicate_of_success(
+        conn,
+        doc_id,
+        claimed_attempts=claimed.attempts,
+        duplicate_of=original,
+        file_path=Path("processed/d.pdf"),
+    )
+    row = _row(conn, doc_id)
+    assert row.status == "duplicate"
+    assert row.duplicate_of == original
+    assert row.file_path == str(Path("processed/d.pdf"))
+    assert row.locked_until is None
+    assert row.completed_at is not None
+    assert row.asx_announcement_id == "44444444"  # kept: it names this announcement
+
+
+def test_mark_duplicate_after_reclaim_raises_lost_claim(conn: Connection) -> None:
+    original = _add(conn, status="success")
+    doc_id = _add(conn)
+    claimed = repo.claim_next(conn, 900, 3, only=doc_id)
+    assert claimed is not None
+    with pytest.raises(repo.LostClaim):
+        repo.mark_duplicate_of_success(
+            conn,
+            doc_id,
+            claimed_attempts=claimed.attempts + 1,
+            duplicate_of=original,
+            file_path=Path("processed/d.pdf"),
+        )
+    assert _row(conn, doc_id).status == "processing"
+
+
+def test_reset_for_retry_keeps_file_where_it_is(conn: Connection) -> None:
+    doc_id = _add(
+        conn,
+        status="failed",
+        attempts=3,
+        last_error="timeout",
+        file_path="failed/x_a.pdf",
+        completed_at=text("now()"),
+    )
+    assert repo.reset_for_retry(conn, doc_id)
+    row = _row(conn, doc_id)
+    assert row.status == "pending"
+    assert row.attempts == 0
+    assert row.last_error is None
+    assert row.completed_at is None
+    assert row.file_path == "failed/x_a.pdf"
+    assert not repo.reset_for_retry(conn, doc_id)  # only failed rows
+
+
+def test_terminal_rows_in_folder(conn: Connection) -> None:
+    folder = Path("in")
+    stuck = _add(conn, status="failed", file_path=str(folder / "a.pdf"))
+    _add(conn, status="pending", file_path=str(folder / "b.pdf"))
+    _add(conn, status="failed", file_path=str(Path("failed") / "c.pdf"))
+    _add(conn, status="failed", file_path=str(Path("in_other") / "d.pdf"))
+    rows = repo.terminal_rows_in_folder(conn, folder)
+    assert [r.id for r in rows] == [stuck]

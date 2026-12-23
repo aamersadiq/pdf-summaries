@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import Engine, text
 from testcontainers.community.postgres import PostgresContainer
 
-from pdfsum.config import get_settings
+from pdfsum.config import Settings, get_settings
+from pdfsum.db.engine import make_engine
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,3 +30,29 @@ def pg_url() -> Iterator[str]:
         cfg.attributes["url"] = url
         command.upgrade(cfg, "head")
         yield url
+
+
+@pytest.fixture
+def db(pg_url: str) -> Iterator[Engine]:
+    """An engine on an empty ``documents`` table (rows are committed, as in production)."""
+    eng = make_engine(pg_url)
+    with eng.begin() as c:
+        c.execute(text("TRUNCATE documents CASCADE"))
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def folders(tmp_path: Path) -> Settings:
+    """Settings with real, empty folders, a zero stability wait and the fake summariser."""
+    settings = Settings(
+        _env_file=None,
+        input_dir=tmp_path / "input",
+        processed_dir=tmp_path / "processed",
+        failed_dir=tmp_path / "failed",
+        file_stable_seconds=0,
+        llm_provider="fake",
+    )
+    for folder in (settings.input_dir, settings.processed_dir, settings.failed_dir):
+        folder.mkdir(parents=True)
+    return settings

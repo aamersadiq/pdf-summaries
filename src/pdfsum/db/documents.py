@@ -1,8 +1,9 @@
 """Document repository: register, claim, and the success and failure transitions."""
 
-from collections.abc import Sequence
+import os
+from collections.abc import Collection, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 from uuid import UUID
 
 import structlog
@@ -17,6 +18,8 @@ LOCK_EXPIRED = "lock_expired"
 log = structlog.get_logger()
 
 _LIVE = (DocStatus.success, DocStatus.pending, DocStatus.processing)
+# A row whose journey is over: its file belongs in processed/ or failed/.
+TERMINAL = (DocStatus.success, DocStatus.failed, DocStatus.duplicate)
 
 
 def find_by_file_path(conn: Connection, file_path: Path) -> Row[Any] | None:
@@ -149,7 +152,9 @@ _CLAIM = text(
     """
     WITH next AS (
         SELECT id FROM documents
-        WHERE status = 'pending' OR (status = 'processing' AND locked_until < now())
+        WHERE (status = 'pending' OR (status = 'processing' AND locked_until < now()))
+          AND NOT (id = ANY(CAST(:exclude AS uuid[])))
+          AND (CAST(:only AS uuid) IS NULL OR id = CAST(:only AS uuid))
         ORDER BY created_at, id
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -167,8 +172,19 @@ _CLAIM = text(
 )
 
 
-def claim_next(conn: Connection, lock_ttl_seconds: int, max_attempts: int) -> Claimed | None:
+def claim_next(
+    conn: Connection,
+    lock_ttl_seconds: int,
+    max_attempts: int,
+    *,
+    exclude: Collection[UUID] = (),
+    only: UUID | None = None,
+) -> Claimed | None:
     """Claim one ``pending`` row, or a ``processing`` row whose lock has expired.
+
+    ``exclude`` skips rows (the worker passes the rows it already handled in this tick, so
+    a transient failure waits for the next tick instead of using up every attempt at once).
+    ``only`` claims that row or nothing (``pdfsum process``).
 
     A claimable row with no announcement ID should not exist. If one turns up, it is
     failed for good (``missing_announcement_id``) and the next row is tried.
@@ -181,7 +197,13 @@ def claim_next(conn: Connection, lock_ttl_seconds: int, max_attempts: int) -> Cl
     for dead in conn.execute(_FAIL_EXHAUSTED, {"err": LOCK_EXPIRED, "max_attempts": max_attempts}):
         log.warning("document_lock_expired_failed", document_id=str(dead.id))
     while True:
-        row = conn.execute(_CLAIM, {"ttl": lock_ttl_seconds, "err": LOCK_EXPIRED}).first()
+        params = {
+            "ttl": lock_ttl_seconds,
+            "err": LOCK_EXPIRED,
+            "exclude": [str(doc_id) for doc_id in exclude],
+            "only": str(only) if only is not None else None,
+        }
+        row = conn.execute(_CLAIM, params).first()
         if row is None:
             return None
         if row.asx_announcement_id is None:
@@ -287,3 +309,107 @@ def record_failed_attempt(
         raise LostClaim(str(doc_id))
     status: Literal["pending", "failed"] = "failed" if row.status == DocStatus.failed else "pending"
     return status
+
+
+def mark_duplicate_of_success(
+    conn: Connection,
+    doc_id: UUID,
+    *,
+    claimed_attempts: int,
+    duplicate_of: UUID,
+    file_path: Path,
+) -> None:
+    """A claimed row turned out to have the same content as a ``success`` row.
+
+    Sets ``duplicate`` (pointing at that row) and the file's final path in ``processed/``.
+    The announcement ID is kept: it names this announcement, and no other row holds it.
+    Fenced like ``save_success``: raises ``LostClaim`` if the row was reclaimed.
+    """
+    result = conn.execute(
+        update(documents)
+        .where(
+            documents.c.id == doc_id,
+            documents.c.status == DocStatus.processing,
+            documents.c.attempts == claimed_attempts,
+        )
+        .values(
+            status=DocStatus.duplicate,
+            duplicate_of=duplicate_of,
+            file_path=str(file_path),
+            last_error=None,
+            locked_until=None,
+            completed_at=func.now(),
+        )
+    )
+    if result.rowcount != 1:
+        raise LostClaim(str(doc_id))
+
+
+def reset_for_retry(conn: Connection, doc_id: UUID) -> bool:
+    """``pdfsum retry``: put a ``failed`` row back to ``pending`` with ``attempts=0``.
+
+    The file stays where it is (usually ``failed/``) and is read from there. Returns False
+    if the row is not ``failed``.
+    """
+    result = conn.execute(
+        update(documents)
+        .where(documents.c.id == doc_id, documents.c.status == DocStatus.failed)
+        .values(
+            status=DocStatus.pending,
+            attempts=0,
+            last_error=None,
+            locked_until=None,
+            started_at=None,
+            completed_at=None,
+        )
+    )
+    return result.rowcount == 1
+
+
+def find_by_id(conn: Connection, doc_id: UUID) -> Row[Any] | None:
+    return conn.execute(select(documents).where(documents.c.id == doc_id)).first()
+
+
+def _in_folder(folder: Path) -> Any:
+    return documents.c.file_path.startswith(str(folder) + os.sep, autoescape=True)
+
+
+def terminal_rows_in_folder(conn: Connection, folder: Path) -> list[Row[Any]]:
+    """Finished rows (success, failed, duplicate) whose file is still directly in ``folder``."""
+    rows = conn.execute(
+        select(documents)
+        .where(documents.c.status.in_(TERMINAL), _in_folder(folder))
+        .order_by(documents.c.created_at, documents.c.id)
+    ).all()
+    return [r for r in rows if Path(r.file_path).parent == folder]
+
+
+def file_paths_in_folder(conn: Connection, folder: Path) -> set[str]:
+    """Every recorded ``file_path`` directly in ``folder``."""
+    paths = conn.execute(select(documents.c.file_path).where(_in_folder(folder))).scalars()
+    return {p for p in paths if Path(p).parent == folder}
+
+
+def terminal_rows_by_name(conn: Connection, name: str) -> list[Row[Any]]:
+    """Finished rows for a file with this original name, oldest first."""
+    return list(
+        conn.execute(
+            select(documents)
+            .where(documents.c.original_name == name, documents.c.status.in_(TERMINAL))
+            .order_by(documents.c.created_at, documents.c.id)
+        ).all()
+    )
+
+
+def all_file_rows(conn: Connection) -> list[Row[Any]]:
+    """id, original_name, file_path, content_sha256 and status of every row."""
+    rows = conn.execute(
+        select(
+            documents.c.id,
+            documents.c.original_name,
+            documents.c.file_path,
+            documents.c.content_sha256,
+            documents.c.status,
+        ).order_by(documents.c.created_at, documents.c.id)
+    ).all()
+    return cast(list[Row[Any]], list(rows))

@@ -7,6 +7,10 @@ import shutil
 from pathlib import Path
 from uuid import UUID
 
+import structlog
+
+log = structlog.get_logger()
+
 _CHUNK_BYTES = 1024 * 1024
 # Errors that mean "cannot hard-link here"; anything else is a real failure.
 _NO_HARD_LINK_ERRNOS = frozenset(
@@ -32,7 +36,8 @@ class StabilityTracker:
     A file counts as stable once its (size, modified time) has been the same
     at an earlier scan at least ``stable_seconds`` ago. Any change restarts
     the clock. Files that vanish are forgotten. Only the top level of the
-    folder is scanned.
+    folder is scanned. A file that cannot be read (stat fails) is logged and
+    skipped, so one bad entry never stops the scan.
     """
 
     def __init__(self) -> None:
@@ -51,6 +56,9 @@ class StabilityTracker:
                 st = path.stat()
             except FileNotFoundError:  # removed while scanning
                 continue
+            except OSError as exc:  # one unreadable entry must not stop the scan
+                log.warning("scan_stat_failed", file=str(path), error=str(exc))
+                continue
             previous = self._seen.get(path)
             if previous is not None and previous[:2] == (st.st_size, st.st_mtime_ns):
                 first_seen = previous[2]
@@ -63,8 +71,19 @@ class StabilityTracker:
         return stable
 
 
+def target_path(src: Path, dest_dir: Path, document_id: UUID) -> Path:
+    """Where ``move_into`` puts ``src``: ``dest_dir/<document_id>_<name>``.
+
+    A name that already starts with this document's prefix (a retried file read from
+    ``failed/``) keeps it, so a file is never renamed twice.
+    """
+    prefix = f"{document_id}_"
+    name = src.name if src.name.startswith(prefix) else prefix + src.name
+    return dest_dir / name
+
+
 def move_into(src: Path, dest_dir: Path, document_id: UUID) -> Path:
-    """Move ``src`` to ``dest_dir/<document_id>_<name>`` and return the new path.
+    """Move ``src`` to ``target_path(src, dest_dir, document_id)`` and return the new path.
 
     Never overwrites: raises ``FileExistsError`` if a different file is already
     at the target. A plain check-then-``rename`` is not safe because on Linux
@@ -83,7 +102,7 @@ def move_into(src: Path, dest_dir: Path, document_id: UUID) -> Path:
     removing ``src``, so a power cut cannot lose the file.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
-    target = dest_dir / f"{document_id}_{src.name}"
+    target = target_path(src, dest_dir, document_id)
     try:
         os.link(src, target)
     except FileExistsError:

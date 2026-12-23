@@ -1,10 +1,22 @@
+import signal
+import threading
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Annotated
+from types import FrameType
+from typing import Annotated, Any
+from uuid import UUID
 
+import structlog
 import typer
+from sqlalchemy import Engine, Row
 
+from pdfsum.config import Settings, get_settings
+from pdfsum.db import documents as repo
+from pdfsum.db.engine import make_engine
+from pdfsum.db.schema import DocStatus
 from pdfsum.init_env import init_env as write_env
+from pdfsum.logging import configure_logging
+from pdfsum.pipeline.worker import UnsupportedProvider, Worker, make_summarise
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
 
@@ -40,3 +52,86 @@ def init_env(
         typer.echo(f"Admin password: {values['LANGFUSE_INIT_USER_PASSWORD']} (shown once)")
     else:
         typer.echo("Admin password: unchanged, see LANGFUSE_INIT_USER_PASSWORD in .env")
+
+
+def _worker() -> tuple[Settings, Engine, Worker]:
+    """Logging, settings, database and summariser, as every worker command needs them."""
+    configure_logging()
+    settings = get_settings()
+    try:
+        summarise = make_summarise(settings)
+    except UnsupportedProvider as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    engine = make_engine(settings.database_url.get_secret_value())
+    return settings, engine, Worker(settings, engine, summarise)
+
+
+@app.command()
+def run() -> None:
+    """Run the worker: repair interrupted moves, then scan input/ every POLL_INTERVAL_SECONDS."""
+    _, engine, worker = _worker()
+    stop = threading.Event()
+
+    def request_stop(signum: int, _frame: FrameType | None) -> None:
+        structlog.get_logger().info("stop_requested", signal=signal.Signals(signum).name)
+        stop.set()
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    try:
+        worker.run_forever(stop)
+    finally:
+        engine.dispose()
+
+
+@app.command()
+def process(
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The PDF.")],
+) -> None:
+    """Summarise one file now, then file it in processed/ or failed/ like any other."""
+    _, engine, worker = _worker()
+    try:
+        result = worker.process_file(file)
+    finally:
+        engine.dispose()
+    typer.echo(f"{result.document_id}: {result.status}")
+    if result.last_error:
+        typer.echo(f"Reason: {result.last_error}")
+    typer.echo(f"File: {result.file_path}")
+    if result.status == DocStatus.failed:
+        raise typer.Exit(1)
+
+
+@app.command()
+def retry(document_id: Annotated[UUID, typer.Argument(help="The document's id.")]) -> None:
+    """Try a failed document again. Its file is read from where it is (usually failed/)."""
+    configure_logging()
+    engine = make_engine(get_settings().database_url.get_secret_value())
+    try:
+        with engine.begin() as conn:
+            row = repo.find_by_id(conn, document_id)
+            problem = _cannot_retry(row)
+            if problem is None:
+                repo.reset_for_retry(conn, document_id)
+    finally:
+        engine.dispose()
+    if problem is not None:
+        typer.echo(problem, err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{document_id}: pending. The worker picks it up on its next scan.")
+
+
+def _cannot_retry(row: Row[Any] | None) -> str | None:
+    if row is None:
+        return "No document has that id."
+    if row.status != DocStatus.failed:
+        return f"The document is {row.status}. Only failed documents can be retried."
+    if row.asx_announcement_id is None:
+        return (
+            f"The document has no announcement ID ({row.last_error}). "
+            "Rename the file so it holds the ID and drop it into input/ again."
+        )
+    if not Path(row.file_path).exists():
+        return f"Its file is missing: {row.file_path}."
+    return None
