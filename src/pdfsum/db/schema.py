@@ -110,6 +110,13 @@ documents = Table(
         unique=True,
         postgresql_where=text("status = 'success'"),
     ),
+    # Serves the claim query: only rows that can still be claimed are indexed.
+    Index(
+        "ix_documents_claimable",
+        "status",
+        "locked_until",
+        postgresql_where=text("status IN ('pending', 'processing')"),
+    ),
 )
 
 llm_calls = Table(

@@ -193,12 +193,14 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 | `uq_documents_asx_announcement_id` | documents(asx_announcement_id), unique | lookup key for the website; NULLs are allowed and not compared |
 | `ix_documents_content_sha256` | documents(content_sha256) | find a file by content (duplicate check) |
 | `uq_documents_content_sha256_success` | documents(content_sha256), unique, where `status='success'` | one summary per content; failed or duplicate rows may share a SHA |
+| `ix_documents_claimable` | documents(status, locked_until), where `status IN ('pending','processing')` | the claim query: finds pending rows and expired locks without scanning finished rows |
 | `ix_llm_calls_document_id` | llm_calls(document_id) | list a document's model calls and sum its cost |
 | `ix_eval_results_eval_run_id` | eval_results(eval_run_id) | list the results of one eval run |
 
 ### Consistency
 
-- **Claiming work:** the worker claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so several workers would be safe.
+- **Claiming work:** one statement picks a `pending` row, or a `processing` row whose lock has expired, with `SELECT … FOR UPDATE SKIP LOCKED`, and sets `processing`, `locked_until` (database clock, `now()` + `LOCK_TTL_SECONDS`) and `attempts + 1`. Several workers would be safe. A claimable row with no announcement ID is failed for good (`missing_announcement_id`).
+- **Failing and finishing:** every transition is guarded by `status='processing'`. If the row was reclaimed meanwhile, the call raises `LostClaim`. A second success with the same content raises `DuplicateSuccess`.
 - **Order of operations:** the database is updated before a file is moved.
 - **Startup check:** on startup the worker repairs any row whose `file_path` doesn't exist, by checking the other folders. If it can't find the file, it flags the row in the logs.
 
