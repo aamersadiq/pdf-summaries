@@ -16,7 +16,7 @@ Last updated: 2026-12-24
 
 1. Phase 2 code is done: Tasks 2.1–2.5 are built and reviewed clean.
 2. Done: `lfm3-vl:2b-q4_K_M` is the default local model (user decision 2026-12-24); the user's `.env` is on `LLM_PROVIDER=ollama`.
-3. **Asked the user (2026-12-24): revisit the encrypted-PDF rule?** All five real ASX announcements Claude downloaded are encrypted but open without a password (locked only against copying or printing). Under the current rule every one of them fails. Claude recommends: process PDFs that open without a password; keep failing those that need one. Gate 2 waits on this. Run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. Gate 2 needs the user's 3–5 real announcement PDFs.
+3. **Answered by the user (2026-12-24):** PDFs that open without a password are processed; ones that need a password keep failing. Task 2.7 builds it (adds `cryptography`). Then Claude drops the five downloaded ASX files into `data/input`. Run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. Gate 2 needs the user's 3–5 real announcement PDFs.
 4. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
 
 ## Decided by the user
@@ -27,7 +27,7 @@ Last updated: 2026-12-24
 
 - **Fake (stand-in) summaries are never published:** they are saved as `pending_review` with the reason `fake_summary`. Decided by the user 2026-12-24.
 
-- **Every encrypted PDF fails** (`encrypted`), including those locked only against copying or printing (empty user password). Decided by the user 2026-12-24 (R14).
+- **Password-protected PDFs fail** (`encrypted`). **PDFs that open without a password are processed**, even if locked against copying or printing. Revised by the user 2026-12-24, because every real ASX announcement checked is encrypted this way (was: every encrypted PDF fails, R14).
 
 - PDFs are picked up from an `input` folder.
 - Each PDF is a DB row holding its path, status (success, failed, ...) and summary.
@@ -125,3 +125,4 @@ Last updated: 2026-12-24
 - 2026-12-24: First real end-to-end run on Ollama found a bug: the worker image has no Pillow (it was a dev-only dependency), so page rendering failed and the test PDF `BHP_02790777.pdf` went to `failed/` (`ModuleNotFoundError: PIL`). A fix (Pillow as a runtime dependency, plus a test that every import in `src/` is a runtime dependency) is being built. After it, Claude restarts the worker and retries that PDF.
 - 2026-12-24: Pillow fix done (fc56ea7; `httpx` also declared; TECH_STACK updated). Claude restarted the worker and retried `BHP_02790777.pdf`: success in 260 s on `lfm3-vl:2b-q4_K_M`, all three figures right, one `llm_calls` row (2,745 in / 252 out tokens, cost 0), file in `processed/`. It again added a section to a 2-page document. It shows as published because Phase 2 has no checks yet (Phase 3 adds them). **Gate 2 is ready: waiting for the user's 3–5 real PDFs.**
 - 2026-12-24: At the user's request Claude downloaded five of today's price-sensitive ASX announcements (WDS 2 pages, TRE 3, RCM 1, PBL 52, NPM 25) to a scratch folder. **All five are encrypted**, though they open without a password. Under the user's earlier rule (every encrypted PDF fails) all would fail. Also found: without the `cryptography` package, such files crash as `unexpected_error` instead of failing as `encrypted`. Asked the user whether to revisit the rule.
+- 2026-12-24: **The user revised the encrypted-PDF rule:** PDFs that open without a password are processed; password-protected ones keep failing. Task 2.7 dispatched.
