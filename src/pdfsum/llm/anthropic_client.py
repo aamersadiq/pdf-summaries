@@ -60,6 +60,7 @@ class AnthropicClient:
         self, settings: Settings, *, sdk_client: anthropic.Anthropic | None = None
     ) -> None:
         self._settings = settings
+        self.max_pages = settings.max_pages_per_request
         self._client = sdk_client or anthropic.Anthropic(
             api_key=settings.anthropic_api_key.get_secret_value(),
             timeout=settings.llm_timeout_seconds,

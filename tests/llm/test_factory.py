@@ -24,3 +24,12 @@ def test_factory_picks_provider_and_model() -> None:
 def test_factory_rejects_fake() -> None:
     with pytest.raises(ValueError, match="fake"):
         make_llm_client(_s(llm_provider="fake"), "summary")
+
+
+def test_clients_expose_their_page_limit() -> None:
+    from pdfsum.llm.anthropic_client import AnthropicClient
+    from pdfsum.llm.ollama_client import OllamaClient
+
+    s = Settings(_env_file=None, anthropic_api_key="k")
+    assert AnthropicClient(s).max_pages == s.max_pages_per_request
+    assert OllamaClient(s).max_pages == s.ollama_max_pages_per_request

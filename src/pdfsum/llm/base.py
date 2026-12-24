@@ -93,6 +93,8 @@ class LLMClient(Protocol):
     """One model provider. Raises ``TransientLLMError``, ``PermanentLLMError``, ``SchemaError``."""
 
     provider: str
+    max_pages: int
+    """The most pages one request may carry (a section is never bigger)."""
 
     def generate(
         self,

@@ -1,7 +1,8 @@
 """A scripted LLM client for unit tests. Never calls a model."""
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from pydantic import BaseModel
 
@@ -17,13 +18,19 @@ class RecordedCall(NamedTuple):
 
 
 class FakeLLMClient:
-    """Returns the scripted items in order: a model is returned, an exception is raised."""
+    """Returns the scripted items in order.
+
+    A model is wrapped in an ``LLMResult`` with zero usage, a ready ``LLMResult`` is returned as-is,
+    an exception is raised.
+    """
 
     provider = "fake"
 
-    def __init__(self, script: list[BaseModel | Exception], max_pages: int = 100) -> None:
+    def __init__(
+        self, script: Sequence[BaseModel | LLMResult[Any] | Exception], max_pages: int = 100
+    ) -> None:
         self._script = list(script)
-        self._max_pages = max_pages
+        self.max_pages = max_pages
         self.calls: list[RecordedCall] = []
 
     def generate(
@@ -40,6 +47,8 @@ class FakeLLMClient:
         item = self._script.pop(0)
         if isinstance(item, Exception):
             raise item
+        if isinstance(item, LLMResult):
+            return cast(LLMResult[T], item)
         return LLMResult(
             parsed=cast(T, item),
             raw=item.model_dump_json(),
@@ -50,4 +59,4 @@ class FakeLLMClient:
         )
 
     def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:
-        return n_pages <= self._max_pages
+        return n_pages <= self.max_pages

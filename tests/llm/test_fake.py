@@ -5,10 +5,12 @@ from pydantic import BaseModel
 
 from pdfsum.llm.base import (
     LLMClient,
+    LLMResult,
     PdfInput,
     PermanentLLMError,
     SchemaError,
     TransientLLMError,
+    Usage,
 )
 from pdfsum.llm.fake import FakeLLMClient
 
@@ -61,3 +63,18 @@ def test_permanent_error_carries_a_reason() -> None:
 def test_schema_error_keeps_raw_and_error() -> None:
     err = SchemaError("{bad", "not json")
     assert err.raw == "{bad" and err.error == "not json"
+
+
+def test_fake_returns_a_ready_llm_result_as_is() -> None:
+    ready = LLMResult(
+        parsed=Out(text="r"),
+        raw="{}",
+        usage=Usage(10, 5, 2),
+        latency_ms=123,
+        model="m",
+        provider="fake",
+    )
+    fake = FakeLLMClient([ready])
+    got = fake.generate(kind="judge", prompt="p", schema=Out, model="m")
+    assert got is ready
+    assert [c.kind for c in fake.calls] == ["judge"]
