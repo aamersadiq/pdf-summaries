@@ -97,7 +97,7 @@ How one PDF moves through the system, with every decision point. It also marks w
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
 6. **Programmatic checks** (teal; a span and a score each):
    - **format:** the agreed shape: headline 1–120 characters, 3–6 key points, at most 6 key figures with pages inside the document, and sections by length (none up to `LONG_DOC_PAGES`, otherwise 3–7 with 2–5 points each). A scanned or unreadable document must have all of these lists empty. Each problem is listed as a sentence;
-   - **numbers:** every number is in the PDF;
+   - **numbers:** every number is in the PDF (`checks/numbers.py`). Numbers are normalised first (`$25m` = `25,000,000`, `42c` = `$0.42`), and years, dates and period labels such as `FY26` or `30 June` are ignored. Headline, key point and section numbers may be on any page; a key figure's must be on its page or the page either side. A scanned PDF gives `unverifiable`. Details in [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md);
    - **tone:** no advice or opinion words.
 7. **Save and move** (spans `save`, `move`). The summary is stored and the PDF moves to `processed/`.
 8. **Publish or hold.** If every check passed, the summary is published. If any failed, it is held, the trace is tagged `held-for-review` and added to the Langfuse review queue.

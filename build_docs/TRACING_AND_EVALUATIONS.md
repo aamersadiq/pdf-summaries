@@ -185,15 +185,22 @@ These run inside the worker after every summary. They're plain code: fast, free 
 - A failure lists each problem as a readable sentence in `details["problems"]`; the list is empty on a pass.
 - The JSON schema and the `announcement_type` list are enforced when the model output is parsed, before this check.
 
-**Numbers in source**
-1. Pull every number out of the summary, including sections and key figures.
-2. Normalise each one: `$25m` = `$25.0 million` = `25,000,000`; `12%` = `12 per cent`; `$0.42` = `42c` = `42 cents`. Thousands separators and trailing zeros are ignored.
-3. Extract the PDF's text with pypdf and normalise every number in it the same way.
-4. Each summary number must be found in the source. For key figures, it must be on the page cited, or the page either side.
-5. Results:
+**Numbers in source** (`checks/numbers.py`, `check_numbers` in `checks/checks.py`)
+1. Pull every number out of the headline, key points, section titles and points, and key figure values.
+2. Give each one a canonical value (an exact `Decimal`, trailing zeros dropped, so `25.0` = `25`):
+   - `$25m` = `$25.0 million` = `A$25 million` = `25,000,000`; `$1.2bn` = `1,200 million`; `59.5m` = `59,500,000`.
+   - Currency marks (`$`, `A$`, `AU$`, `US$`, `NZ$`, `C$`, `€`, `£`, and codes such as `XOF`) are dropped. Scale words are `k`, `thousand`, `m`, `mn`, `million`, `b`, `bn`, `billion`, in any case, attached or spaced.
+   - `12%` = `12 per cent` = `12 percent` = `12`. `$0.42` = `42c` = `42 cents` = `0.42`.
+   - Brackets mean negative: `(3.4)` = `-3.4`. Because summaries write "a loss of 3.4", a bracketed number in the source also counts as its positive value.
+   - A ratio such as `XOF 570:US$1.00` gives `570` and `1.00`.
+3. **Not figures, so ignored** (in the summary and in the source): a bare whole number from 1900 to 2100 with no comma, currency mark or scale word (a year); the day in a date (`30 June 2032`, `June 30`, `1 December`, `30/06/2032`); period labels (`Q1`–`Q4`, `H1`, `H2`, `1H26`, `FY26`, `FY2026`, `FY26-27`); ordinals (`3rd`). Numbers written as words ("six-year") are not found.
+4. Do the same to the PDF's text (pypdf, page by page).
+5. A headline, key point or section number must be found on any page. A key figure's number must be on the page cited, or the page either side (page ±1).
+6. Results:
    - **pass:** all numbers found.
-   - **fail:** the summary lists the numbers that weren't found.
+   - **fail:** `details["missing"]` lists each number not found: `{"text": "$26m", "where": "headline" | "key_point" | "section" | "key_figure"}`, plus `"page"` for a key figure.
    - **unverifiable:** the PDF has no text layer (scanned). This doesn't count as a fail, but it's flagged so the judge always grades scanned documents.
+7. Known limits: a figure split by odd spacing in the PDF (`96 153 845`), a minus sign, and `(3.4) million` (scale outside the brackets) are not recognised.
 
 **Tone**
 - A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (buy, sell, attractive, compelling, strong buy, undervalued, we recommend, …).
