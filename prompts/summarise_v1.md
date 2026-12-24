@@ -17,7 +17,7 @@ Return only JSON that matches the schema you were given.
 - `headline`: one line, at most 120 characters, in your own words and in sentence case (not all capitals). Say what happened: include the company name and the main figure if there is one. Do not copy the document's title.
 - `announcement_type`: one of `results`, `quarterly_activity`, `capital_raising`, `exploration_drilling`, `director_change`, `trading_halt`, `annual_report`, `investor_presentation`, `other`. Use `other` if none fits.
 - `key_points`: 3 to 6 short points, most important first. Together they must stand alone as the quick read. For a deal (a sale, purchase, merger or investment), say what changes hands, the price, and who holds what afterwards.
-- `key_figures`: the main numbers, each as `label`, `value` (with its unit, as written) and `page`. The `label` says in words what the number measures (for example "Facility size", "Shares issued in tranche 1"). It never repeats the number. Do not list a number whose meaning the document does not make clear.
+- `key_figures`: at most 6 of the main numbers, most important first, each as `label`, `value` (with its unit, as written) and `page`. The `label` says in words what the number measures (for example "Facility size", "Shares issued in tranche 1"). It never repeats the number. Do not list a number whose meaning the document does not make clear.
 - `sections`: see below.
 
 ## Length
