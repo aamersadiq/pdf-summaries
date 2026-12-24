@@ -114,6 +114,7 @@ The alternative was fixed local-only values in `.env.example`, which would mean 
 - Default local models: `bonsai-2:9b` for both summary and judge, because the CPU-only container (§5) would take minutes per document with `qwen3.8:27b`.
 - `qwen3.8:27b` stays an option: set it in `.env`, and the next `up` pulls it.
 - This changes the earlier default (qwen). It is a development-only setting, and the evaluation gate counts only on Claude.
+- **Update 2026-12-24 (user decision):** the default is now `lfm3-vl:2b-q4_K_M`. `bonsai-2:9b` proved far too slow on this CPU-only machine (0.38 tokens a second written). See TECH_STACK.md.
 
 ## 5. Constraints and risks
 

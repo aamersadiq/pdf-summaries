@@ -15,8 +15,8 @@ Last updated: 2026-12-24
 ## Next step
 
 1. Phase 2 code is done: Tasks 2.1–2.5 are built and reviewed clean.
-2. The user approved trying a faster local model. `lfm3-vl:2b-q4_K_M` is about 50 times faster and its test summary had the right figures. **Asked the user:** make it the default local model (summary and judge), in place of `bonsai-2:9b`?
-3. Then run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. The user's `.env` still says `LLM_PROVIDER=fake`; it must change to `ollama` for Gate 2.
+2. Done: `lfm3-vl:2b-q4_K_M` is the default local model (user decision 2026-12-24); the user's `.env` is on `LLM_PROVIDER=ollama`.
+3. Then run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. Gate 2 needs the user's 3–5 real announcement PDFs.
 4. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
 
 ## Decided by the user
@@ -44,7 +44,7 @@ Last updated: 2026-12-24
 - The test set's "must include" facts are **drafted by the model**, then checked by a person.
 - Build docs live in `build_docs/` (specs in `specs/`, plans in `plans/`).
 - `STATUS.md` and this `STATE.md` must be kept current.
-- **Local development uses Ollama with free models**; production uses Claude. Answered 2026-12-21. Claude's calls: local model `qwen3.8:27b` (fits this machine's 31 GB RAM but is slow) or `bonsai-2:9b` (faster, lower quality); pages are sent to Ollama as images plus text, at most 10 per request; the eval gate counts only on Claude.
+- **Local development uses Ollama with free models** (default model `lfm3-vl:2b-q4_K_M`, chosen by the user 2026-12-24, replacing `bonsai-2:9b`); production uses Claude. Answered 2026-12-21. Claude's calls: local model `qwen3.8:27b` (fits this machine's 31 GB RAM but is slow) or `bonsai-2:9b` (faster, lower quality); pages are sent to Ollama as images plus text, at most 10 per request; the eval gate counts only on Claude.
 - A living `TECH_STACK.md` lists all technology; keep it current.
 - **Language: Python**, chosen over Node/TypeScript after a pros-and-cons comparison. Answered 2026-12-21.
 - **Langfuse for viewing traces and logs** (no longer optional). Answered 2026-12-21. **Self-hosted** (answered 2026-12-21). Docs, `.env.example` and the diagram are updated. Note: Langfuse's compose stack is 7 services and it recommends 16 GB of memory; it's tight next to the 18 GB local model, so use `bonsai-2:9b` while it runs. Production Langfuse hosting (Helm or cloud) is to be decided with production hosting.
@@ -121,3 +121,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Task 2.4 (summariser: one call, or split into parts of at most min(`SECTION_PAGES`, the model's page limit) and combine) is done and reviewed clean after one test-only fix round (9c5d9ae..a8e98e2). Task 2.5 (wire it into the worker, record every model call, keep the worker healthy and its lock alive during long documents) is dispatched. Claude's rulings: failed calls still get `llm_calls` rows; the lock is renewed during long documents; stale-health limit = max(2 × poll, LLM timeout) + 60 s; the default provider goes back to `ollama`, but the user's own `.env` stays on `fake`.
 - 2026-12-24: Task 2.5 (summariser wired into the worker; every model call recorded in `llm_calls`, in the same transaction as the summary; lock renewed and heartbeat beaten during long documents; stale limit max(2 × poll, LLM timeout) + 60 s; default provider back to `ollama`) is done and reviewed clean after one fix round (a8e98e2..c4c4e10). Claude checked: 316 passed, 6 skipped; ruff and mypy clean; the worker restarted on the new code and is healthy (still on `fake` per the user's `.env`). **Phase 2 code is done; Gate 2 waits on the local-model question.**
 - 2026-12-24: The user said yes to trying one faster local model. Claude downloaded `lfm3-vl:2b-q4_K_M` (1.5 GB) into the project's Ollama. It reads 76 and writes 19 tokens a second (`bonsai-2:9b`: 2.7 and 0.38). The live Ollama test passed in 2 min 11 s. A 2-page test summary took 127 s with all three figures right, but it added a section a short document shouldn't have (the Phase 3 format check will hold such summaries).
+- 2026-12-24: **The user made `lfm3-vl:2b-q4_K_M` the default local model.** Changed in settings, `.env.example`, compose, tests and docs (9287996); the stack design notes the change. At the user's request, Claude switched their `.env` to `LLM_PROVIDER=ollama` and the new model (no secrets touched or shown).
