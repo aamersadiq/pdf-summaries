@@ -1,9 +1,10 @@
 """Automatic checks on a summary. Each returns a `CheckResult`."""
 
+import re
 from decimal import Decimal
 from typing import Any, Literal, NamedTuple
 
-from pdfsum.checks.numbers import extract_figures
+from pdfsum.checks.numbers import Figure, extract_figures
 from pdfsum.pdf.tools import has_text_layer
 from pdfsum.summarise.schema import Summary
 
@@ -96,10 +97,43 @@ def _check_sections(
             )
 
 
+_LOSS_WORDS = re.compile(
+    r"\b(?:loss(?:es)?|deficits?|decreas\w*|declin\w*|fell|fall(?:s|en|ing)?|down|negative"
+    r"|outflows?|lower)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_END = re.compile(r"[.!?;](?=\s|$)|\n")
+
+
 def _page_values(text: str) -> set[Decimal]:
-    """Values in a page. A bracketed loss (3.4) also counts as 3.4, for "a loss of 3.4"."""
-    values = {figure.value for figure in extract_figures(text)}
-    return values | {abs(value) for value in values}
+    """Every reading of every figure on a page (a bare "m" may be metres or millions)."""
+    values: set[Decimal] = set()
+    for figure in extract_figures(text):
+        values.add(figure.value)
+        values.update(figure.other)
+    return values
+
+
+def _sentence_at(text: str, position: int) -> str:
+    start = 0
+    for end in _SENTENCE_END.finditer(text):
+        if end.end() > position:
+            return text[start : end.end()]
+        start = end.end()
+    return text[start:]
+
+
+def _is_found(figure: Figure, context: str, pool: set[Decimal]) -> bool:
+    """Is the figure in the pool of source values?
+
+    A positive figure also matches a source figure that is negative (a loss written as
+    "(3.4m)"), but only when the same sentence says it is a loss or a decline.
+    """
+    if figure.value in pool:
+        return True
+    if figure.value > 0 and -figure.value in pool:
+        return bool(_LOSS_WORDS.search(context))
+    return False
 
 
 def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
@@ -117,7 +151,7 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
 
     def _look_in_document(text: str, where: str) -> None:
         for figure in extract_figures(text):
-            if figure.value not in anywhere:
+            if not _is_found(figure, _sentence_at(text, figure.start), anywhere):
                 missing.append({"text": figure.text, "where": where})
 
     _look_in_document(summary.headline, "headline")
@@ -132,8 +166,9 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
         nearby: set[Decimal] = set().union(
             *per_page[max(key_figure.page - 2, 0) : max(key_figure.page + 1, 0)]
         )
+        context = f"{key_figure.label}. {key_figure.value}"
         for figure in extract_figures(key_figure.value):
-            if figure.value not in nearby:
+            if not _is_found(figure, context, nearby):
                 missing.append(
                     {"text": figure.text, "where": "key_figure", "page": key_figure.page}
                 )

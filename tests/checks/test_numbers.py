@@ -269,3 +269,121 @@ def test_negative_summary_needs_negative_source() -> None:
     texts = _pages("Net profit 3.4 million")
     summary = _summary(headline="Result ($3.4m)", key_points=["a", "b", "c"], key_figures=[])
     assert check_numbers(summary, texts).status == "fail"
+
+
+# --- fix round 1 -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("H1 12.5m", "12500000"),
+        ("H1 12%", "12"),
+        ("2H 15%", "15"),
+        ("1H 12.5m", "12500000"),
+        ("H2 150 tonnes", "150"),
+        ("FY 12.5m", "12500000"),
+        ("HY 25%", "25"),
+        ("CY 30 holes", "30"),
+    ],
+)
+def test_c1_period_label_does_not_swallow_next_figure(text: str, expected: str) -> None:
+    assert extract_numbers(text) == [D(expected)]
+
+
+@pytest.mark.parametrize("text", ["FY26", "FY 2026", "1H26", "H1 FY26", "Q3 2027"])
+def test_c1_period_labels_still_ignored(text: str) -> None:
+    assert extract_numbers(text) == []
+
+
+def test_c1_spaced_fy_year_that_is_a_figure_is_kept() -> None:
+    assert extract_numbers("FY 2000 million") == [D("2000000000")]
+
+
+def test_i1_metres_with_unit_cue_are_not_millions() -> None:
+    assert extract_numbers("12 m @ 3.4 g/t Au") == [D("12"), D("3.4")]
+    assert extract_numbers("12m @ 3.4g/t Au") == [D("12"), D("3.4")]
+    assert extract_numbers("15 m downhole") == [D("15")]
+
+
+def test_i1_spaced_single_letter_is_a_scale_only_after_currency() -> None:
+    assert extract_numbers("5 m") == [D("5")]
+    assert extract_numbers("$5 m") == [D("5000000")]
+    assert extract_numbers("5 million") == [D("5000000")]
+
+
+def test_i1_source_metres_match_summary_metres() -> None:
+    texts = _pages("drilled 2,150 m in total")
+    summary = _summary(headline="2,150 metres drilled", key_points=["a", "b", "c"], key_figures=[])
+    assert check_numbers(summary, texts).status == "pass"
+
+
+def test_i1_summary_millions_do_not_match_metres() -> None:
+    texts = _pages("hole intersected 15 m @ 2 g/t")
+    summary = _summary(headline="$15m raised", key_points=["a", "b", "c"], key_figures=[])
+    assert check_numbers(summary, texts).status == "fail"
+
+
+def test_i1_source_ambiguous_m_gives_both_readings() -> None:
+    texts = _pages("drilled 2,150 m")
+    summary = _summary(headline="2,150,000,000 total", key_points=["a", "b", "c"], key_figures=[])
+    assert check_numbers(summary, texts).status == "pass"
+
+
+def test_i1_dollar_source_matches_spelled_out_summary() -> None:
+    texts = _pages("raised $25m")
+    summary = _summary(headline="25 million raised", key_points=["a", "b", "c"], key_figures=[])
+    assert check_numbers(summary, texts).status == "pass"
+
+
+def test_i2_leading_minus_is_negative() -> None:
+    assert extract_numbers("-3.4%") == [D("-3.4")]
+    assert extract_numbers("\u22123.4m") == [D("-3400000")]
+    assert extract_numbers("-$3.4m") == [D("-3400000")]
+    assert extract_numbers("10-12%") == [D("10"), D("12")]
+
+
+def _one_point(point: str) -> Summary:
+    return _summary(headline="Headline", key_points=[point, "b", "c"], key_figures=[])
+
+
+def test_i2_profit_does_not_match_source_loss() -> None:
+    texts = _pages("Net loss (3.4m)")
+    assert check_numbers(_one_point("Profit of $3.4m"), texts).status == "fail"
+
+
+def test_i2_loss_word_lets_positive_match_source_loss() -> None:
+    texts = _pages("Net loss (3.4m)")
+    assert check_numbers(_one_point("Loss of $3.4m"), texts).status == "pass"
+
+
+def test_i2_growth_does_not_match_negative_percent() -> None:
+    texts = _pages("Revenue -3.4% on the prior year")
+    assert check_numbers(_one_point("revenue grew 3.4%"), texts).status == "fail"
+    assert check_numbers(_one_point("revenue fell 3.4%"), texts).status == "pass"
+
+
+def test_i2_loss_word_must_be_in_the_same_sentence() -> None:
+    texts = _pages("Net loss (3.4m)")
+    assert check_numbers(_one_point("Loss was seen. Profit of $3.4m"), texts).status == "fail"
+
+
+def test_i2_key_figure_label_can_carry_the_loss_word() -> None:
+    texts = _pages("Net loss (3.4m)")
+    figure = KeyFigure(label="Net loss", value="$3.4m", page=1)
+    summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
+    assert check_numbers(summary, texts).status == "pass"
+
+
+@pytest.mark.parametrize("text", ["(3.4) million", "(3.4)m", "$(3.4)m"])
+def test_i3_scale_after_the_bracket(text: str) -> None:
+    assert extract_numbers(text) == [D("-3400000")]
+
+
+def test_i4_currency_code_defeats_the_year_rule() -> None:
+    assert extract_numbers("XOF 2000") == [D("2000")]
+    assert extract_numbers("USD 1950 per tonne") == [D("1950")]
+
+
+def test_i4_lowercase_word_is_not_a_currency_code() -> None:
+    assert extract_numbers("the 2000") == []

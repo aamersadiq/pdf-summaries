@@ -27,6 +27,9 @@ _MONTH = (
     r"|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b\.?"
 )
 _DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_SCALE_WORDS = r"thousand|million|billion|mn|bn"
+# What can follow a number to show it is a figure and not a year.
+_FIGURE_TAIL = rf"[.,]\d|\s?%|\s?per\s?cent|\s?percent|\s?(?:{_SCALE_WORDS})\b|[kmb]\b"
 # Things that look like figures but are not. Each match is blanked out before extraction.
 _NOT_FIGURES = re.compile(
     "|".join(
@@ -36,37 +39,48 @@ _NOT_FIGURES = re.compile(
             r"\b\d{1,2}/\d{1,2}/\d{2,4}\b",  # 30/06/2032
             r"\b\d{4}-\d{2}-\d{2}\b",  # 2032-06-30
             r"\b(?:19|20)\d{2}[-\u2013/]\d{2}\b",  # 2026-27
-            r"\b(?:FY|CY|HY)\s?\d{2,4}(?:[-\u2013/]\d{2,4})?\b",  # FY26, FY2026, FY26-27
-            r"\b[12]H\s?(?:FY\s?)?\d{2,4}\b",  # 1H26, 2H26, 1H FY27
-            r"\bH[12]\b(?:\s?(?:FY\s?)?\d{2,4}\b)?",  # H1, H2 FY26
+            # FY26, FY2026, FY 2026, FY26-27. A space is allowed only before a 4-digit year, and
+            # not when that "year" is really a figure ("FY 2000 million", "FY 2000%").
+            rf"\b(?:FY|CY|HY)(?:\d{{2}}(?:\d{{2}})?|\s\d{{4}}(?!{_FIGURE_TAIL}))(?:[-\u2013/]\d{{2,4}})?\b",
+            r"\b[12]H(?:\d{2}(?:\d{2})?)?\b",  # 1H, 1H26, 2H2026 (never eats a later figure)
+            r"\bH[12]\b",  # H1, H2
             r"\bQ[1-4]\b",  # Q1-Q4
         ]
     ),
     re.IGNORECASE,
 )
 
-_CURRENCY = r"(?:A\$|AU\$|US\$|NZ\$|C\$|\$|\u20ac|\u00a3)"
+_CURRENCY = r"(?:A\$|AU\$|US\$|NZ\$|C\$|\$|\u20ac|\u00a3|(?-i:\b[A-Z]{3}\b))"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+_SCALE = rf"\s?(?:{_SCALE_WORDS}|m|b|k)\b"
 _FIGURE = re.compile(
     rf"""
-    (?P<cur1>{_CURRENCY})?\s?
+    (?:(?<![\w.,])(?P<neg>[-\u2212]))?
+    (?:(?P<cur1>{_CURRENCY})\s?)?
     (?P<open>\(\s*)?
-    (?P<cur2>{_CURRENCY})?\s?
+    (?:(?P<cur2>{_CURRENCY})\s?)?
     (?<![\w.,])(?P<num>{_NUMBER})(?!\d)(?!(?:st|nd|rd|th)\b)
     (?:
-        (?P<scale>\s?(?:thousand|million|billion|mn|bn|m|b|k)\b)
+        (?P<scale>{_SCALE})
       | (?P<pct>\s?%|\s?per\s?cent\b|\s?percent\b)
       | (?P<cents>c\b|\s?cents?\b)
     )?
-    (?P<close>\s*\))?
+    (?P<close>\s*\)(?P<scale2>{_SCALE})?)?
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+# After a single letter "m", these show it means metres, not millions.
+_UNIT_CUE = re.compile(
+    r"\s*(?:@|g/t|%|ppm|downhole|deep|depth|RC\b|interval|metres?\b)", re.IGNORECASE
+)
+_SINGLE_LETTER_SCALES = {"k", "m", "b"}
 
 
 class Figure(NamedTuple):
     text: str  # as written
     value: Decimal  # canonical
+    start: int  # where it starts in the text
+    other: tuple[Decimal, ...] = ()  # other readings, when "m" could mean metres or millions
 
 
 def _canonical(value: Decimal) -> Decimal:
@@ -78,6 +92,31 @@ def _blank(match: re.Match[str]) -> str:
     return " " * len(match.group(0))
 
 
+def _scale_of(
+    text: str, scale: str | None, end: int, currency: bool
+) -> tuple[Decimal | None, Decimal | None]:
+    """The multiplier for a scale word, and the other multiplier when "m" is ambiguous.
+
+    Single letters are strict: "12m" is millions, unless a unit cue follows ("12m @ 3 g/t");
+    a spaced "5 m" is a scale only after a currency mark. A bare "m" with no currency and no
+    cue could be metres, so it also gets the other reading.
+    """
+    if not scale:
+        return None, None
+    word = scale.strip().lower()
+    multiplier = _SCALES[word]
+    if word not in _SINGLE_LETTER_SCALES:
+        return multiplier, None
+    if _UNIT_CUE.match(text, end):
+        return None, None
+    spaced = scale[0].isspace()
+    if currency:
+        return multiplier, None
+    if spaced:
+        return None, (multiplier if word == "m" else None)
+    return multiplier, (Decimal(1) if word == "m" else None)
+
+
 def extract_figures(text: str) -> list[Figure]:
     """Every figure in the text, as written and in canonical form, in order."""
     cleaned = _NOT_FIGURES.sub(_blank, text)
@@ -85,20 +124,33 @@ def extract_figures(text: str) -> list[Figure]:
     for match in _FIGURE.finditer(cleaned):
         number = match.group("num")
         currency = bool(match.group("cur1") or match.group("cur2"))
-        scale, cents = match.group("scale"), match.group("cents")
+        scale_text = match.group("scale") or match.group("scale2")
+        scale_end = match.end("scale") if match.group("scale") else match.end("scale2")
+        cents = match.group("cents")
         percent = match.group("pct")
         brackets = bool(match.group("open") and match.group("close"))
-        bare = not (currency or scale or cents or percent or brackets)
+        negative = bool(match.group("neg")) or brackets
+        bare = not (currency or scale_text or cents or percent or brackets or negative)
         if bare and re.fullmatch(r"\d{4}", number) and _MIN_YEAR <= int(number) <= _MAX_YEAR:
             continue
         value = Decimal(number.replace(",", ""))
-        if scale:
-            value *= _SCALES[scale.strip().lower()]
+        multiplier, other = _scale_of(cleaned, scale_text, scale_end, currency)
+        others: list[Decimal] = []
+        if multiplier:
+            value *= multiplier
         elif cents and not currency:
             value /= _HUNDRED
-        if brackets:
-            value = -value
-        figures.append(Figure(match.group(0).strip(), _canonical(value)))
+        if other is not None:
+            others.append(Decimal(number.replace(",", "")) * other)
+        sign = -1 if negative else 1
+        figures.append(
+            Figure(
+                match.group(0).strip(),
+                _canonical(value * sign),
+                match.start("num"),
+                tuple(_canonical(o * sign) for o in others),
+            )
+        )
     return figures
 
 

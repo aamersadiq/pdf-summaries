@@ -189,18 +189,21 @@ These run inside the worker after every summary. They're plain code: fast, free 
 1. Pull every number out of the headline, key points, section titles and points, and key figure values.
 2. Give each one a canonical value (an exact `Decimal`, trailing zeros dropped, so `25.0` = `25`):
    - `$25m` = `$25.0 million` = `A$25 million` = `25,000,000`; `$1.2bn` = `1,200 million`; `59.5m` = `59,500,000`.
-   - Currency marks (`$`, `A$`, `AU$`, `US$`, `NZ$`, `C$`, `€`, `£`, and codes such as `XOF`) are dropped. Scale words are `k`, `thousand`, `m`, `mn`, `million`, `b`, `bn`, `billion`, in any case, attached or spaced.
+   - Currency marks (`$`, `A$`, `AU$`, `US$`, `NZ$`, `C$`, `€`, `£`, and upper-case codes such as `XOF` or `USD`) are dropped. The currency code also stops a number being read as a year (`XOF 2000` is 2000).
+   - Scale words are `thousand`, `million`, `billion`, `mn`, `bn` (attached or spaced) and the single letters `k`, `m`, `b`. **Metres are not millions:** a single letter is a scale only when attached (`12m`) and not followed by a unit cue (`@`, `g/t`, `%`, `ppm`, `downhole`, `deep`, `depth`, `RC`, `interval`, `metres`). A spaced single letter (`5 m`) is a scale only after a currency mark (`$5 m`). So `12 m @ 3.4 g/t` gives 12 and 3.4.
+   - In the **source** only, a bare `m` with no currency and no unit cue (`2,150 m`) is read both ways, as 2,150 and 2,150,000,000, because the PDF may mean either. The summary is always read strictly, so a summary `$15m` does not match a source `15 m @ 2 g/t`.
    - `12%` = `12 per cent` = `12 percent` = `12`. `$0.42` = `42c` = `42 cents` = `0.42`.
-   - Brackets mean negative: `(3.4)` = `-3.4`. Because summaries write "a loss of 3.4", a bracketed number in the source also counts as its positive value.
+   - Negative: brackets, `(3.4)`, or a leading `-` or `−`. The scale may come after the bracket: `(3.4) million`, `(3.4)m` and `$(3.4)m` are all `-3,400,000`.
    - A ratio such as `XOF 570:US$1.00` gives `570` and `1.00`.
-3. **Not figures, so ignored** (in the summary and in the source): a bare whole number from 1900 to 2100 with no comma, currency mark or scale word (a year); the day in a date (`30 June 2032`, `June 30`, `1 December`, `30/06/2032`); period labels (`Q1`–`Q4`, `H1`, `H2`, `1H26`, `FY26`, `FY2026`, `FY26-27`); ordinals (`3rd`). Numbers written as words ("six-year") are not found.
+3. **Not figures, so ignored** (in the summary and in the source): a bare whole number from 1900 to 2100 with no comma, currency mark or scale word (a year); the day in a date (`30 June 2032`, `June 30`, `1 December`, `30/06/2032`); period labels (`Q1`–`Q4`, `H1`, `H2`, `1H26`, `FY26`, `FY 2026`, `FY26-27`); ordinals (`3rd`). A period label never swallows the figure after it: `H1 12.5m`, `2H 15%` and `FY 12.5m` still give their figures. Numbers written as words ("six-year") are not found.
 4. Do the same to the PDF's text (pypdf, page by page).
 5. A headline, key point or section number must be found on any page. A key figure's number must be on the page cited, or the page either side (page ±1).
+   - **Signs:** a negative source figure (a loss written `(3.4m)`) matches a positive summary figure only if the same sentence says loss, deficit, decrease, decline, fell, down, negative, outflow or lower (for a key figure, its label counts). So "Loss of $3.4m" passes but "Profit of $3.4m" fails, and "revenue fell 3.4%" passes against a source `-3.4%` but "revenue grew 3.4%" fails. A negative summary figure needs a negative source figure.
 6. Results:
    - **pass:** all numbers found.
    - **fail:** `details["missing"]` lists each number not found: `{"text": "$26m", "where": "headline" | "key_point" | "section" | "key_figure"}`, plus `"page"` for a key figure.
    - **unverifiable:** the PDF has no text layer (scanned). This doesn't count as a fail, but it's flagged so the judge always grades scanned documents.
-7. Known limits: a figure split by odd spacing in the PDF (`96 153 845`), a minus sign, and `(3.4) million` (scale outside the brackets) are not recognised.
+7. Known limit: a figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
 
 **Tone**
 - A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (buy, sell, attractive, compelling, strong buy, undervalued, we recommend, …).
