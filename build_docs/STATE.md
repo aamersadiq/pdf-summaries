@@ -6,23 +6,17 @@ Last updated: 2026-12-24
 
 ## Where we are
 
-- Stage: **Build, Phase 1** (see `STATUS.md`). Branch `feature/v1-pipeline`, run subagent-driven with a gate after each phase.
+- Stage: **Build, Phase 2** (see `STATUS.md`). Branch `feature/v1-pipeline`, run subagent-driven with a gate after each phase.
 - Design approved 2026-12-21; plan `plans/2026-12-21-pdf-summaries-plan.md` approved 2026-12-21; self-contained stack design `specs/2026-12-22-self-contained-stack-design.md` approved 2026-12-22.
-- Tasks 0.1–0.3 are done and reviewed clean. Task 0.3 fix round 1 is d7b2496. **Gate 0 approved by the user (2026-12-23).** Phase 1 (file pipeline) is built: Tasks 1.1–1.7 are done and reviewed clean. **Gate 1 is waiting for the user.**
+- Tasks 0.1–0.3 are done and reviewed clean. Task 0.3 fix round 1 is d7b2496. **Gate 0 approved by the user (2026-12-23).** Phase 1 (file pipeline) is built: Tasks 1.1–1.7e are done and reviewed clean. **Gate 1 approved by the user (2026-12-24).** Phase 2 (summarisation) is in progress.
 - The SDD ledger is `.superpowers/sdd/2026-12-21-pdf-summaries-plan/progress.md` (git-ignored). On resume, read it and `git log`.
 - The user is new to building LLM systems: explain LLM ideas plainly.
 
 ## Next step
 
-1. **Gate 1 is waiting for the user.** All Phase 1 tasks (1.1–1.7) are done and reviewed clean.
-2. Open questions for the user, asked one at a time:
-   - (a) Clean bring-up: approved by the user and done (2026-12-24).
-   - (b) The user changes `LLM_PROVIDER` in their own `.env` from `ollama` to `fake` until Task 2.5.
-   - (c) Answered by the user (2026-12-24): every encrypted PDF keeps failing, including those locked only against copying or printing.
-   - (d) Answered by the user (2026-12-24): fake summaries are held back (`pending_review`, never published). Built in Task 1.7b (ea69dc0), reviewed clean.
-   - (e) Answered by the user (2026-12-24): yes, shorten it. Task 1.7d merges `dev` into `compose.yaml`; the command becomes `docker compose --profile "*" down -v --remove-orphans`.
-3. Bring-up, demo drops, Tasks 1.7b and 1.7c are done. **Gate 1 is ready.** Still to do: the user edits `.env` (`LLM_PROVIDER=fake`; `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR` to `./data/...`), presses F5 in VS Code (step 9), and approves Gate 1. Task 1.7d is done.
-4. Wait for the user's approval of Gate 1 before Phase 2.
+1. Phase 2 (summarisation), Tasks 2.1–2.5, run subagent-driven. Resume from the ledger's last line.
+2. Then prepare Gate 2 (real summaries look right) and wait for the user's approval before Phase 3.
+3. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
 
 ## Decided by the user
 
@@ -118,3 +112,4 @@ Last updated: 2026-12-24
 - 2026-12-24: At the user's request, Claude edited `.env`: `LLM_PROVIDER=fake`, and `INPUT_DIR`, `PROCESSED_DIR`, `FAILED_DIR` set to `./data/...`. No secrets were touched or shown. A plain `up -d --wait` exits 0 and the worker is healthy. Gate 1 now waits only for the F5 check and the user's approval.
 - 2026-12-24: The user wants to browse the database with a desktop tool. Task 1.7e publishes `postgres` on `127.0.0.1:${POSTGRES_HOST_PORT:-5433}` (loopback only, configurable).
 - 2026-12-24: Task 1.7e is done and reviewed clean (819002b). The diagram and docs show the database port (5b71e0b). Claude checked: 210 passed; `docker compose port postgres 5432` gives `127.0.0.1:5433`; a host connection as `pdfsum` reads 7 `documents` rows; the worker is healthy. Gate 1 still waits for the F5 check and the user's approval.
+- 2026-12-24: Claude dropped a test PDF (`WOW_02797777.pdf`); it went to `data/processed`, success, `pending_review` (fake summary). **The user approved Gate 1 and asked to start Phase 2.**
