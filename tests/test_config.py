@@ -16,6 +16,7 @@ def test_defaults_match_env_example() -> None:
     assert s.poll_interval_seconds == 30
     assert s.max_attempts == 3
     assert s.long_doc_pages == 20
+    assert s.max_pages == 10
     assert s.judge_sample_rate == 0.05
     assert s.llm_provider == "ollama"
     assert s.ollama_max_concurrency == 1
@@ -83,3 +84,15 @@ def test_llm_timeout_must_be_shorter_than_the_lock() -> None:
         Settings(_env_file=None, llm_timeout_seconds=1000, lock_ttl_seconds=900)
     ok = Settings(_env_file=None, llm_timeout_seconds=899, lock_ttl_seconds=900)
     assert ok.llm_timeout_seconds == 899
+
+
+def test_max_pages_must_be_at_least_one() -> None:
+    with pytest.raises(ValueError, match="max_pages"):
+        Settings(_env_file=None, max_pages=0)
+    assert Settings(_env_file=None, max_pages=1).max_pages == 1
+
+
+def test_env_max_pages_zero_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_PAGES", "0")
+    with pytest.raises(ValueError, match="max_pages"):
+        Settings(_env_file=None)

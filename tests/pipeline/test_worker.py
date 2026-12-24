@@ -159,6 +159,69 @@ def test_corrupt_pdf_fails_at_once(db: Engine, folders: Settings) -> None:
     assert summarise.calls == []
 
 
+def test_pdf_over_max_pages_fails_at_once_without_summarising(
+    db: Engine, folders: Settings
+) -> None:
+    folders.max_pages = 10
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf", pages=11)
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    with capture_logs() as logs:
+        worker.tick()
+
+    row = _only_row(db)
+    assert (row["status"], row["last_error"], row["attempts"]) == ("failed", "too_many_pages", 1)
+    assert summarise.calls == []
+    assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_{pdf.name}")
+    assert names(folders.failed_dir) == [f"{row['id']}_{pdf.name}"]
+    assert not pdf.exists()
+    too_long = [e for e in logs if e["event"] == "document_too_long"]
+    assert len(too_long) == 1
+    assert (too_long[0]["pages"], too_long[0]["max_pages"]) == (11, 10)
+
+
+def test_pdf_with_exactly_max_pages_is_summarised(db: Engine, folders: Settings) -> None:
+    folders.max_pages = 10
+    _drop_pdf(folders, f"BHP_{ID}.pdf", pages=10)
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    assert worker.tick() == 1
+
+    row = _only_row(db)
+    assert row["status"] == "success"
+    assert row["page_count"] == 10
+    assert len(summarise.calls) == 1
+
+
+def test_retry_after_raising_max_pages_summarises_the_long_pdf(
+    db: Engine, folders: Settings
+) -> None:
+    folders.max_pages = 10
+    pdf = _drop_pdf(folders, f"BHP_{ID}.pdf", pages=11)
+    worker = Worker(folders, db, Scripted())
+    _settle(worker)
+    worker.tick()
+    row = _only_row(db)
+    assert row["last_error"] == "too_many_pages"
+
+    folders.max_pages = 11
+    with db.begin() as c:
+        assert repo.reset_for_retry(c, row["id"])
+    summarise = Scripted()
+    worker.summarise = summarise
+    worker.tick()
+
+    row = doc_row(db, row["id"])
+    assert row["status"] == "success"
+    assert row["page_count"] == 11
+    assert len(summarise.calls) == 1
+    assert row["file_path"] == str(folders.processed_dir / f"{row['id']}_{pdf.name}")
+
+
 def test_transient_error_retries_then_fails_after_3(db: Engine, folders: Settings) -> None:
     pdf = _drop_pdf(folders, f"BHP_{ID}.pdf")
     summarise = Scripted(_raise(TransientLLMError("rate limited")))

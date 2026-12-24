@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     prompt_version: str = "v1"
     prompts_dir: Path = Path("prompts")
     prices_file: Path = Path("config/prices.yaml")
+
+    # Only PDFs with at most this many pages are summarised; longer ones fail as
+    # too_many_pages until long-document summarising is switched on in a later phase.
+    max_pages: int = Field(default=10, ge=1)
 
     # Large documents
     max_pages_per_request: int = 100

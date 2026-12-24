@@ -2,6 +2,8 @@
 
 Summarises ASX announcement PDFs and stores the summaries in PostgreSQL. A worker watches `data/input/`, summarises each PDF with Claude (or, for local development, a free model on Ollama), records the result, and moves the file to `data/processed/` or `data/failed/`.
 
+For now only PDFs of at most `MAX_PAGES` pages (default 10) are summarised. Longer ones go to `data/failed/` with the reason `too_many_pages`; longer documents come in a later phase.
+
 Everything runs in one Docker Compose project: the database, a local LLM (Ollama), Langfuse (traces and review) and the worker. You need **Docker** and nothing else.
 
 ## Quick start

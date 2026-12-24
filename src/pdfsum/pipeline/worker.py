@@ -42,6 +42,7 @@ from pdfsum.tracing.tracer import NoopTracer, Tracer
 log = structlog.get_logger()
 
 FILE_MISSING = "file_missing"
+TOO_MANY_PAGES = "too_many_pages"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
 # A document's lock is renewed during a long summary, but no more often than this.
@@ -351,6 +352,15 @@ class Worker:
             return
         except OSError as exc:  # not the PDF's fault (a lock, a share hiccup): try again
             self._fail(claimed, f"file_unreadable: {exc}", permanent=False)
+            return
+        if n_pages > self.settings.max_pages:
+            log.error(
+                "document_too_long",
+                stage="claim",
+                pages=n_pages,
+                max_pages=self.settings.max_pages,
+            )
+            self._fail(claimed, TOO_MANY_PAGES, permanent=True)
             return
         try:
             if isinstance(self.summarise, LLMSummariser):
