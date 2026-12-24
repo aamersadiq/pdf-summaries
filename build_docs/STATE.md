@@ -2,7 +2,7 @@
 
 Read this first when starting a new session. It records where the work with the user stands, what has been decided, and what comes next.
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## Where we are
 
@@ -16,7 +16,7 @@ Last updated: 2026-12-24
 
 1. Phase 2 code is done: Tasks 2.1–2.5 are built and reviewed clean.
 2. Done: `lfm3-vl:2b-q4_K_M` is the default local model (user decision 2026-12-24); the user's `.env` is on `LLM_PROVIDER=ollama`.
-3. **Gate 3 is ready; waiting for the user's approval (2026-12-24).** Demo done with a scripted stand-in model on the dev database: `AMX_09990001.pdf` (clean) published; `BXR_09990002.pdf` (cash $12.1m, source says $11.2m) held, `numbers` names the figure; `pdfsum review list` and `show` work. The user can run `pdfsum review approve|reject 85efec96-b894-4595-9710-3a6815f06756`. Raise at the gate: plain 4-digit quantities ("2026 tonnes") are treated as years and not checked. Also done: Task 3.5, a real total time limit per model call. After approval: Phase 4 (Langfuse tracing).
+3. **Gate 3 is ready and the demo is finished; waiting for the user's approval (2026-12-25).** Stand-in model, dev database: `AMX_09990001.pdf` (correct) published by itself; `BXR_09990002.pdf` (cash $12.1m, PDF says $11.2m) held by `numbers`, then rejected, not published; `CDX_09990003.pdf` (facts right, uses "significant") held by `tone`, then approved, published. Claude made both decisions, recorded as `claude-demo`. Raise at the gate: some plain 4-digit quantities ("2026 tonnes") are treated as years and not checked. Also done: Task 3.5, a real total time limit per model call. After approval: Phase 4 (Langfuse tracing).
 4. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
 
 ## Decided by the user
@@ -143,3 +143,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Task 3.3 (tone check and check runner) done and reviewed clean (84736d3); the word list is `config/tone_denylist.txt` (setting `TONE_DENYLIST_FILE`). On the six real summaries the checks flag exactly the known problems. Task 3.4 (hold failed summaries for review; `pdfsum review` CLI) dispatched (R50).
 - 2026-12-24: Task 3.4 done after two review fix rounds (c8ce909..deb3ca9): the worker runs all three checks, holds any summary that fails (or whose check crashes) as `pending_review`, writes one `eval_results` row per check in the same transaction as the summary, and adds `pdfsum review list|show|approve|reject|rerun`. Fixes from review: checks fail closed for any summariser; a model named "fake" is never published; reviewer fields are cleared when a re-run is saved; test isolation. Task 3.5 (a real total time limit per model call) dispatched.
 - 2026-12-24: Task 3.5 done after one review fix round (7247fc9..6dd65f2): LLM_TIMEOUT_SECONDS is now a total limit per call, retries included; the connection is cut at the limit; a limit that cannot bite is logged; startup check now allows for connect time and lock renewal. Worker rebuilt and restarted. Gate 3 demo run (stand-in model, no cost). **Gate 3 ready.**
+- 2026-12-25: The user pointed out the Gate 3 demo was unfinished (no review decision had been made). Docker Desktop was stopped; Claude started it. Demo finished: one held summary rejected (stays unpublished), one false alarm approved (published). Gate 3 still waits for approval.
