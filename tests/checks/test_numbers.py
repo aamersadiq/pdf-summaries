@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 from pdfsum.checks.checks import check_numbers
-from pdfsum.checks.numbers import extract_numbers
+from pdfsum.checks.numbers import extract_figures, extract_numbers
 from pdfsum.summarise.schema import KeyFigure, Section, Summary
 
 TEXT = "This page has plenty of readable text, enough to count as a text layer for the check."
@@ -419,3 +419,50 @@ def test_r47_lender_aside_in_source_matches_key_figure() -> None:
     figure = KeyFigure(label="AFG facility", value="XOF 14.25 billion", page=2)
     summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
     assert check_numbers(summary, texts).status == "pass"
+
+
+# --- R48: real currency codes; currency beats unit cues --------------------------------
+
+
+def test_r48_unknown_uppercase_word_is_not_a_currency() -> None:
+    for text in ["DDH 15 m from surface", "THE HOLE ENDED AT 15 m", "hole ABC 15 m"]:
+        (figure,) = extract_figures(text)
+        assert figure.value == D("15"), text
+        assert figure.other == (D("15000000"),), text
+
+
+def test_r48_uppercase_word_metres_are_read_both_ways_like_lowercase() -> None:
+    # Same outcome as "drilled 2,150 m" (R46): a bare "m" in the source is read both ways, so a
+    # summary "$15m" is accepted, and so is "15 metres". A unit cue ("15 m @ 2 g/t") is strict.
+    texts = _pages("DDH 15 m from surface")
+    for headline in ["$15m raised", "15 metres drilled"]:
+        summary = _summary(headline=headline, key_points=["a", "b", "c"], key_figures=[])
+        assert check_numbers(summary, texts).status == "pass", headline
+    cued = _pages("DDH 15 m @ 2 g/t from surface")
+    summary = _summary(headline="$15m raised", key_points=["a", "b", "c"], key_figures=[])
+    assert check_numbers(summary, cued).status == "fail"
+
+
+def test_r48_agm_year_is_still_ignored() -> None:
+    assert extract_numbers("AGM 2026") == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [("XOF 2000", "2000"), ("USD 1950 per tonne", "1950"), ("AUD 25m", "25000000")],
+)
+def test_r48_real_codes_still_work(text: str, expected: str) -> None:
+    assert extract_numbers(text) == [D(expected)]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Placement of $15m @ $0.20 per share", ["15000000", "0.20"]),
+        ("a $5m RC drilling programme", ["5000000"]),
+        ("$12m interval", ["12000000"]),
+        ("12 m @ 3.4 g/t", ["12", "3.4"]),
+    ],
+)
+def test_r48_currency_beats_unit_cue(text: str, expected: list[str]) -> None:
+    assert extract_numbers(text) == [D(e) for e in expected]

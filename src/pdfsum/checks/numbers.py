@@ -50,7 +50,19 @@ _NOT_FIGURES = re.compile(
     re.IGNORECASE,
 )
 
-_CURRENCY = r"(?:A\$|AU\$|US\$|NZ\$|C\$|\$|\u20ac|\u00a3|(?-i:\b[A-Z]{3}\b))"
+# Active alphabetic currency codes of ISO 4217 (the published standard). Only these count, so
+# an upper-case word such as DDH or AGM before a number is not mistaken for money.
+_ISO_4217_CODES = frozenset(
+    """AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN
+    BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP
+    GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS
+    KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR
+    MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF
+    SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD
+    TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR ZMW ZWG""".split()
+)
+_CODES = "|".join(sorted(_ISO_4217_CODES))
+_CURRENCY = rf"(?:A\$|AU\$|US\$|NZ\$|C\$|\$|\u20ac|\u00a3|(?-i:\b(?:{_CODES})\b))"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _SCALE = rf"\s?(?:{_SCALE_WORDS}|m|b|k)\b"
 _FIGURE = re.compile(
@@ -107,12 +119,11 @@ def _scale_of(
     multiplier = _SCALES[word]
     if word not in _SINGLE_LETTER_SCALES:
         return multiplier, None
+    if currency:  # money wins over any unit cue: "$5m RC drilling" is five million dollars
+        return multiplier, None
     if _UNIT_CUE.match(text, end):
         return None, None
-    spaced = scale[0].isspace()
-    if currency:
-        return multiplier, None
-    if spaced:
+    if scale[0].isspace():
         return None, (multiplier if word == "m" else None)
     return multiplier, (Decimal(1) if word == "m" else None)
 
