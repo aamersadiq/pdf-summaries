@@ -25,6 +25,7 @@ def test_defaults_match_env_example() -> None:
     assert s.langfuse_review_queue == "Summary review"
     assert s.prompts_dir == Path("prompts")
     assert s.prices_file == Path("config/prices.yaml")
+    assert s.tone_denylist_file == Path("config/tone_denylist.txt")
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

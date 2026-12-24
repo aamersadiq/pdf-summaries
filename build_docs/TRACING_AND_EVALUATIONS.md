@@ -206,9 +206,12 @@ These run inside the worker after every summary. They're plain code: fast, free 
 7. Known limit: a figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
 
 **Tone**
-- A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (buy, sell, attractive, compelling, strong buy, undervalued, we recommend, …).
-- A word that also appears in the source is allowed. The company may call its own result "strong"; we only report that it did.
-- Results: pass, or fail with the flagged words.
+- A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (path set by `TONE_DENYLIST_FILE`): buy, sell, hold, attractive, compelling, undervalued, strong buy, must-own, and so on, plus "strong" and "significant", which the summary prompt also bans. One entry per line; blank lines and lines starting with `#` are ignored.
+- The check reads the headline, key points, key-figure labels, and section titles and points.
+- Matching is whole-word or whole-phrase, ignoring case. "holding" does not match "hold", "strongly" does not match "strong", and a phrase such as "strong buy" or "must-own" matches only as a whole.
+- A word or phrase that also appears in the source (any page, same whole-word match) is allowed. The company may call its own result "strong"; we only report that it did.
+- Results: pass, or fail with `details["words"]`: the flagged entries, each once, sorted, in lower case.
+- `run_checks` runs format, numbers and tone and always returns all three results, in that order. `needs_review` is true only if some result is `fail` (`unverifiable` alone is not).
 
 **What happens next:** any fail holds the summary for review (§4). Every result is saved to `eval_results` and posted to the Langfuse trace as a score (§5).
 

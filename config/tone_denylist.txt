@@ -1,0 +1,21 @@
+# Words and phrases a summary may not use: advice and opinion language.
+# One entry per line. Matching is whole-word, ignoring case.
+# An entry is allowed when the source document uses the same word or phrase.
+# Blank lines and lines starting with # are ignored.
+buy
+sell
+hold
+attractive
+compelling
+undervalued
+overvalued
+recommend
+bargain
+must-own
+exciting
+outstanding
+impressive
+stellar
+strong buy
+strong
+significant

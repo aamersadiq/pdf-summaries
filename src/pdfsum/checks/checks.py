@@ -2,9 +2,11 @@
 
 import re
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from pdfsum.checks.numbers import Figure, extract_figures
+from pdfsum.config import Settings
 from pdfsum.pdf.tools import has_text_layer
 from pdfsum.summarise.schema import Summary
 
@@ -174,3 +176,66 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
                 )
 
     return CheckResult("numbers", "fail" if missing else "pass", {"missing": missing})
+
+
+def load_denylist(path: Path) -> list[str]:
+    """Read the tone denylist: one word or phrase per line, lower-cased.
+
+    Blank lines and lines starting with `#` are ignored.
+    """
+    entries: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.strip().lower()
+        if entry and not entry.startswith("#"):
+            entries.append(entry)
+    return entries
+
+
+def _whole_phrase(entry: str) -> re.Pattern[str]:
+    """Match the entry only as a whole word or phrase, ignoring case.
+
+    "hold" does not match "holding", and "strong buy" matches only as that phrase.
+    """
+    words = r"\s+".join(re.escape(part) for part in entry.split())
+    return re.compile(rf"(?<!\w){words}(?!\w)", re.IGNORECASE)
+
+
+def _summary_texts(summary: Summary) -> list[str]:
+    texts = [summary.headline, *summary.key_points]
+    texts.extend(figure.label for figure in summary.key_figures)
+    for section in summary.sections:
+        texts.append(section.title)
+        texts.extend(section.points)
+    return texts
+
+
+def check_tone(summary: Summary, source_text: str, denylist: list[str]) -> CheckResult:
+    """No advice or opinion words, unless the source uses the same word itself.
+
+    `details["words"]` lists the flagged entries once each, sorted, in lower case.
+    """
+    texts = _summary_texts(summary)
+    flagged: set[str] = set()
+    for entry in denylist:
+        pattern = _whole_phrase(entry)
+        if any(pattern.search(text) for text in texts) and not pattern.search(source_text):
+            flagged.add(entry.lower())
+    words = sorted(flagged)
+    return CheckResult("tone", "fail" if words else "pass", {"words": words})
+
+
+def run_checks(
+    summary: Summary, n_pages: int, texts: list[str], settings: Settings
+) -> list[CheckResult]:
+    """Run format, numbers and tone, in that order. The denylist is read on every call."""
+    denylist = load_denylist(settings.tone_denylist_file)
+    return [
+        check_format(summary, n_pages, settings.long_doc_pages),
+        check_numbers(summary, texts),
+        check_tone(summary, "\n".join(texts), denylist),
+    ]
+
+
+def needs_review(results: list[CheckResult]) -> bool:
+    """A summary is held for review only if some check failed."""
+    return any(result.status == "fail" for result in results)

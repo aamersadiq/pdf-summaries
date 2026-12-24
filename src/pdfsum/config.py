@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     prompt_version: str = "v1"
     prompts_dir: Path = Path("prompts")
     prices_file: Path = Path("config/prices.yaml")
+    tone_denylist_file: Path = Path("config/tone_denylist.txt")
 
     # Only PDFs with at most this many pages are summarised; longer ones fail as
     # too_many_pages until long-document summarising is switched on in a later phase.
