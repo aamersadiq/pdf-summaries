@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import cast
 
 import anthropic
+import httpx2
 import structlog
 from anthropic.types import MessageParam, OutputConfigParam
 from pydantic import ValidationError
@@ -26,6 +27,7 @@ from tenacity import (
 from tenacity.wait import wait_base
 
 from pdfsum.config import Settings
+from pdfsum.llm import deadline
 from pdfsum.llm.base import (
     CallKind,
     LLMResult,
@@ -64,8 +66,16 @@ class AnthropicClient:
         self.max_concurrency = settings.max_concurrency
         self._client = sdk_client or anthropic.Anthropic(
             api_key=settings.anthropic_api_key.get_secret_value(),
-            timeout=settings.llm_timeout_seconds,
+            # Per connect/read/write. The total limit per call is ``deadline.CallDeadline``.
+            timeout=httpx2.Timeout(
+                settings.llm_timeout_seconds,
+                connect=min(settings.llm_timeout_seconds, deadline.CONNECT_TIMEOUT_SECONDS),
+            ),
             max_retries=0,
+            http_client=anthropic.DefaultHttpxClient(
+                limits=httpx2.Limits(max_keepalive_connections=0),
+                event_hooks={"request": [deadline.attach]},
+            ),
         )
         self._wait: wait_base = wait_exponential_jitter(initial=1, max=30)
 
@@ -156,20 +166,23 @@ class AnthropicClient:
         return blocks
 
     def _with_retries[R](self, call: Callable[[], R]) -> R:
-        def attempt() -> R:
-            try:
-                return call()
-            except anthropic.APIError as exc:
-                raise _map_error(exc) from exc
+        with deadline.CallDeadline(self._settings.llm_timeout_seconds) as limit:
 
-        retrying = Retrying(
-            retry=retry_if_exception(_is_retryable),
-            stop=stop_after_attempt(_TRIES),
-            wait=self._wait,
-            reraise=True,
-            before_sleep=lambda s: log.warning("llm_retry", attempt=s.attempt_number),
-        )
-        return retrying(attempt)
+            def attempt() -> R:
+                try:
+                    return limit.run(call)
+                except anthropic.APIError as exc:
+                    raise _map_error(exc) from exc
+
+            retrying = Retrying(
+                retry=retry_if_exception(_is_retryable),
+                stop=stop_after_attempt(_TRIES),
+                wait=self._wait,
+                sleep=limit.sleep,
+                reraise=True,
+                before_sleep=lambda s: log.warning("llm_retry", attempt=s.attempt_number),
+            )
+            return retrying(attempt)
 
 
 def _map_error(exc: anthropic.APIError) -> Exception:

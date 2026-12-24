@@ -43,7 +43,8 @@ Last updated: 2026-12-24
 | pypdfium2 | Rendering pages to images for Ollama (local only). Ships no type stubs, so mypy has a scoped `ignore_missing_imports` for it | **In use** (Task 1.6) |
 | Pillow | Turns pages rendered by pypdfium2 into PNG images for Ollama. A runtime dependency: it was dev-only at first, which broke the worker image (found 2026-12-24); `tests/test_dependencies.py` now checks every import in `src/` is a runtime dependency | **In use** |
 | cryptography | Needed by pypdf to open AES-encrypted PDFs (every real ASX announcement is AES-encrypted with an empty password). pypdf does not install it itself; without it such files crashed as `unexpected_error`. A runtime dependency; `tests/test_dependencies.py` checks it | **In use** (Task 2.7) |
-| httpx | HTTP client used directly by the Ollama adapter for timeout and connection errors (also used by the `ollama` package) | **In use** (Task 2.3) |
+| httpx | HTTP client used directly by the Ollama adapter for timeout and connection errors, and to build the Ollama HTTP client (per-step timeouts, keep-alive off, the request hook of the per-call time limit; also used by the `ollama` package) | **In use** (Task 2.3) |
+| httpx2 | The `anthropic` SDK's own HTTP client (a fork of httpx; it came with the SDK). Declared as a direct dependency since Task 3.5, because the Claude adapter now builds the SDK's HTTP client itself (`httpx2.Timeout`, `httpx2.Limits`) for the per-call time limit. No new package was installed | **In use** (Task 3.5) |
 
 ## Data
 

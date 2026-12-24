@@ -20,6 +20,7 @@ from tenacity import (
 from tenacity.wait import wait_base
 
 from pdfsum.config import Settings
+from pdfsum.llm import deadline
 from pdfsum.llm.base import (
     CallKind,
     LLMResult,
@@ -51,7 +52,14 @@ class OllamaClient:
         self.max_pages = settings.ollama_max_pages_per_request
         self.max_concurrency = settings.ollama_max_concurrency
         self._client = client or ollama.Client(
-            host=settings.ollama_base_url, timeout=settings.llm_timeout_seconds
+            host=settings.ollama_base_url,
+            # Per connect/read/write. The total limit per call is ``deadline.CallDeadline``.
+            timeout=httpx.Timeout(
+                settings.llm_timeout_seconds,
+                connect=min(settings.llm_timeout_seconds, deadline.CONNECT_TIMEOUT_SECONDS),
+            ),
+            limits=httpx.Limits(max_keepalive_connections=0),
+            event_hooks={"request": [deadline.attach]},
         )
         self._wait: wait_base = wait_exponential_jitter(initial=1, max=30)
 
@@ -111,24 +119,27 @@ class OllamaClient:
         return n_pages <= self._settings.ollama_max_pages_per_request
 
     def _with_retries[R](self, call: Callable[[], R]) -> R:
-        def attempt() -> R:
-            try:
-                return call()
-            except ollama.ResponseError as exc:
-                raise _map_response_error(exc) from exc
-            except (httpx.TimeoutException, TimeoutError) as exc:
-                raise LLMTimeoutError(f"timeout: {exc}") from exc
-            except (httpx.TransportError, ConnectionError) as exc:
-                raise TransientLLMError(f"connection: {exc}") from exc
+        with deadline.CallDeadline(self._settings.llm_timeout_seconds) as limit:
 
-        retrying = Retrying(
-            retry=retry_if_exception(_is_retryable),
-            stop=stop_after_attempt(_TRIES),
-            wait=self._wait,
-            reraise=True,
-            before_sleep=lambda s: log.warning("llm_retry", attempt=s.attempt_number),
-        )
-        return retrying(attempt)
+            def attempt() -> R:
+                try:
+                    return limit.run(call)
+                except ollama.ResponseError as exc:
+                    raise _map_response_error(exc) from exc
+                except (httpx.TimeoutException, TimeoutError) as exc:
+                    raise LLMTimeoutError(f"timeout: {exc}") from exc
+                except (httpx.TransportError, ConnectionError) as exc:
+                    raise TransientLLMError(f"connection: {exc}") from exc
+
+            retrying = Retrying(
+                retry=retry_if_exception(_is_retryable),
+                stop=stop_after_attempt(_TRIES),
+                wait=self._wait,
+                sleep=limit.sleep,
+                reraise=True,
+                before_sleep=lambda s: log.warning("llm_retry", attempt=s.attempt_number),
+            )
+            return retrying(attempt)
 
 
 def _map_response_error(exc: ollama.ResponseError) -> Exception:

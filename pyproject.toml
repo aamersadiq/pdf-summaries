@@ -8,6 +8,7 @@ dependencies = [
     "anthropic>=2.23.0",
     "cryptography>=51.0.1",
     "httpx>=0.29.0",
+    "httpx2>=2.18.1",
     "langfuse>=5.3.0",
     "ollama>=0.6.5",
     "pillow>=13.0.0",
