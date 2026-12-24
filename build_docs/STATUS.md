@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build (Phase 2)**
+**Current stage: Build (Phase 3)**
 
 Last updated: 2026-12-24
 
@@ -18,7 +18,7 @@ Last updated: 2026-12-24
 |---|---|---|
 | 0. Foundations | **Done**, Gate 0 approved by the user (2026-12-23) | Gate 0: local stack up |
 | 1. File pipeline | **Done**, Gate 1 approved by the user (2026-12-24) | Gate 1: rows and file moves correct |
-| 2. Summarisation | **Done; Gate 2 ready for approval** (2026-12-24). Real ASX PDFs summarised locally and on Claude; prompts revised from the feedback; v1 limited to 10 pages | Gate 2: real summaries look right |
+| 2. Summarisation | **Done; Gate 2 approved** by the user (2026-12-24) | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
 | 4. Langfuse | Not started | Gate 4: review in Langfuse syncs back |
 | 5. Evaluation | Not started | Gate 5: first Claude eval run |
@@ -47,3 +47,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Phase 2 tasks 2.1–2.5 done and reviewed. Gate 2 blocked: the local model is too slow on this CPU-only machine.
 - 2026-12-24: New default local model `lfm3-vl:2b-q4_K_M` (user decision); first real Ollama summary end to end. Gate 2 ready.
 - 2026-12-24: Gate 2 run on five real ASX announcements. Added: processing of PDFs that open without a password (2.7), one Ollama request at a time (2.8), prompt feedback and a no-sections guard for short documents (2.9), `MAX_PAGES=10` (2.10, user decision), at most 6 key figures. Claude Sonnet 5.5 tried on three PDFs (about US$0.06). **Gate 2 ready for the user's approval.**
+- 2026-12-24: **Gate 2 approved by the user.** Phase 3 (automatic checks) started.
