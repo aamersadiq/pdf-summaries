@@ -1,8 +1,8 @@
 # Build Status
 
-**Current stage: Build (Phase 3)**
+**Current stage: Build (Phase 4)**
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 | Stage | State | Notes |
 |---|---|---|
@@ -19,7 +19,7 @@ Last updated: 2026-12-24
 | 0. Foundations | **Done**, Gate 0 approved by the user (2026-12-23) | Gate 0: local stack up |
 | 1. File pipeline | **Done**, Gate 1 approved by the user (2026-12-24) | Gate 1: rows and file moves correct |
 | 2. Summarisation | **Done; Gate 2 approved** by the user (2026-12-24) | Gate 2: real summaries look right |
-| 3. Checks and review | Built; **Gate 3 ready, waiting for approval** | Gate 3: bad held, good published |
+| 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Not started | Gate 4: review in Langfuse syncs back |
 | 5. Evaluation | Not started | Gate 5: first Claude eval run |
 | 6. Release readiness | Not started | Gate 6: ready to run for real |
@@ -49,3 +49,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Gate 2 run on five real ASX announcements. Added: processing of PDFs that open without a password (2.7), one Ollama request at a time (2.8), prompt feedback and a no-sections guard for short documents (2.9), `MAX_PAGES=10` (2.10, user decision), at most 6 key figures. Claude Sonnet 5.5 tried on three PDFs (about US$0.06). **Gate 2 ready for the user's approval.**
 - 2026-12-24: **Gate 2 approved by the user.** Phase 3 (automatic checks) started.
 - 2026-12-24: Phase 3 built (Tasks 3.1–3.5, all reviewed). **Gate 3 ready: waiting for the user's approval.**
+- 2026-12-25: **Gate 3 approved by the user.** Phase 4 (Langfuse) started.
