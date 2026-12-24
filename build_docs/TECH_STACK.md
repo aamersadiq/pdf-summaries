@@ -41,6 +41,8 @@ Last updated: 2026-12-24
 |---|---|---|
 | pypdf | Page count, encrypted/corrupt detection, splitting large PDFs, and text extraction for the numbers check | **In use** (Task 1.6, `src/pdfsum/pdf/tools.py`) |
 | pypdfium2 | Rendering pages to images for Ollama (local only). Ships no type stubs, so mypy has a scoped `ignore_missing_imports` for it | **In use** (Task 1.6) |
+| Pillow | Turns pages rendered by pypdfium2 into PNG images for Ollama. A runtime dependency: it was dev-only at first, which broke the worker image (found 2026-12-24); `tests/test_dependencies.py` now checks every import in `src/` is a runtime dependency | **In use** |
+| httpx | HTTP client used directly by the Ollama adapter for timeout and connection errors (also used by the `ollama` package) | **In use** (Task 2.3) |
 
 ## Data
 
