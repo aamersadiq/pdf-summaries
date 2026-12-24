@@ -51,6 +51,12 @@ _BEAT_SECONDS = 5.0
 # A document's lock is renewed during a long summary, but no more often than this.
 LOCK_RENEW_SECONDS = 30.0
 FAKE_MODEL = "fake"
+FAKE_REASONS: list[dict[str, Any]] = [
+    {
+        "check": "fake_summary",
+        "detail": "made by the fake summariser (LLM_PROVIDER=fake); never publish",
+    }
+]
 
 
 @dataclass(frozen=True)
@@ -107,12 +113,7 @@ def fake_summarise(claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSumma
         FAKE_MODEL,
         FAKE_MODEL,
         review_state=ReviewState.pending_review,
-        review_reasons=[
-            {
-                "check": "fake_summary",
-                "detail": "made by the fake summariser (LLM_PROVIDER=fake); never publish",
-            }
-        ],
+        review_reasons=list(FAKE_REASONS),
     )
 
 
@@ -406,9 +407,16 @@ class Worker:
             self._record_calls(claimed, exc)
             self._fail(claimed, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False)
             return
-        # Every summariser is checked, whatever review state it claims. Only the fake one's
-        # output is never checked: it is always held, with its own reason.
-        if saved.model != FAKE_MODEL:
+        # Every summariser is checked, whatever review state it claims. Output from the
+        # fake model is never checked and never published: it is forced to ``pending_review``
+        # with the fake reason, even if a real summariser was misconfigured with model "fake".
+        if saved.model == FAKE_MODEL:
+            saved = replace(
+                saved,
+                review_state=ReviewState.pending_review,
+                review_reasons=list(FAKE_REASONS),
+            )
+        else:
             saved = self._run_checks(self.summarise, path, n_pages, saved)
         self._save_and_file(claimed, path, n_pages, saved)
 

@@ -2,6 +2,7 @@
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -756,3 +757,21 @@ def test_plain_summariser_returning_pending_review_is_still_checked(
     _settle(worker)
     worker.tick()
     assert _only_row(db)["is_published"] is True
+
+
+def test_model_named_fake_is_always_held_with_the_fake_reason(
+    db: Engine, folders: Settings
+) -> None:
+    """A real summariser misconfigured with model 'fake' must not skip the gate."""
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    clean = _plain(["One fact.", "Two facts.", "Three facts."])
+
+    def action(c: Claimed, p: Path, n: int) -> SavedSummary:
+        return replace(clean.action(c, p, n), model="fake", review_state=ReviewState.not_needed)
+
+    worker = Worker(folders, db, Scripted(action))
+    _settle(worker)
+    assert worker.tick() == 1
+    row = _only_row(db)
+    assert row["review_state"] == "pending_review" and row["is_published"] is False
+    assert [r["check"] for r in row["review_reasons"]] == ["fake_summary"]

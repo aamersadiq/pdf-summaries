@@ -66,12 +66,16 @@ def test_asx_id_unique(conn: Connection) -> None:
 
 
 def test_asx_id_may_be_null_many_times(conn: Connection) -> None:
+    def null_id_rows() -> int:
+        rows = conn.execute(
+            select(documents.c.id).where(documents.c.asx_announcement_id.is_(None))
+        ).all()
+        return len(rows)
+
+    before = null_id_rows()
     conn.execute(insert(documents).values(**_doc()))
     conn.execute(insert(documents).values(**_doc()))
-    count = conn.execute(
-        select(documents.c.id).where(documents.c.asx_announcement_id.is_(None))
-    ).all()
-    assert len(count) == 2
+    assert null_id_rows() - before == 2
 
 
 def test_sha_unique_among_success_only(conn: Connection) -> None:

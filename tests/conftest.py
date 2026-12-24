@@ -39,6 +39,10 @@ def db(pg_url: str) -> Iterator[Engine]:
     with eng.begin() as c:
         c.execute(text("TRUNCATE documents CASCADE"))
     yield eng
+    # Leave nothing behind for the tests that share this database (CASCADE also clears
+    # llm_calls; eval_results has a foreign key to documents too).
+    with eng.begin() as c:
+        c.execute(text("TRUNCATE documents CASCADE"))
     eng.dispose()
 
 
