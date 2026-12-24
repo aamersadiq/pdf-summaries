@@ -16,7 +16,7 @@ Last updated: 2026-12-24
 
 1. Phase 2 code is done: Tasks 2.1–2.5 are built and reviewed clean.
 2. Done: `lfm3-vl:2b-q4_K_M` is the default local model (user decision 2026-12-24); the user's `.env` is on `LLM_PROVIDER=ollama`.
-3. Then run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. Gate 2 needs the user's 3–5 real announcement PDFs.
+3. **Gate 2 is ready; waiting for the user's PDFs.** Run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. Gate 2 needs the user's 3–5 real announcement PDFs.
 4. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
 
 ## Decided by the user
@@ -123,3 +123,4 @@ Last updated: 2026-12-24
 - 2026-12-24: The user said yes to trying one faster local model. Claude downloaded `lfm3-vl:2b-q4_K_M` (1.5 GB) into the project's Ollama. It reads 76 and writes 19 tokens a second (`bonsai-2:9b`: 2.7 and 0.38). The live Ollama test passed in 2 min 11 s. A 2-page test summary took 127 s with all three figures right, but it added a section a short document shouldn't have (the Phase 3 format check will hold such summaries).
 - 2026-12-24: **The user made `lfm3-vl:2b-q4_K_M` the default local model.** Changed in settings, `.env.example`, compose, tests and docs (9287996); the stack design notes the change. At the user's request, Claude switched their `.env` to `LLM_PROVIDER=ollama` and the new model (no secrets touched or shown).
 - 2026-12-24: First real end-to-end run on Ollama found a bug: the worker image has no Pillow (it was a dev-only dependency), so page rendering failed and the test PDF `BHP_02790777.pdf` went to `failed/` (`ModuleNotFoundError: PIL`). A fix (Pillow as a runtime dependency, plus a test that every import in `src/` is a runtime dependency) is being built. After it, Claude restarts the worker and retries that PDF.
+- 2026-12-24: Pillow fix done (fc56ea7; `httpx` also declared; TECH_STACK updated). Claude restarted the worker and retried `BHP_02790777.pdf`: success in 260 s on `lfm3-vl:2b-q4_K_M`, all three figures right, one `llm_calls` row (2,745 in / 252 out tokens, cost 0), file in `processed/`. It again added a section to a 2-page document. It shows as published because Phase 2 has no checks yet (Phase 3 adds them). **Gate 2 is ready: waiting for the user's 3–5 real PDFs.**

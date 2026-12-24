@@ -18,7 +18,7 @@ Last updated: 2026-12-24
 |---|---|---|
 | 0. Foundations | **Done**, Gate 0 approved by the user (2026-12-23) | Gate 0: local stack up |
 | 1. File pipeline | **Done**, Gate 1 approved by the user (2026-12-24) | Gate 1: rows and file moves correct |
-| 2. Summarisation | **Code done; Gate 2 blocked** on a usable local model (asked the user, 2026-12-24) | Gate 2: real summaries look right |
+| 2. Summarisation | **Done; Gate 2 ready**, waiting for the user's sample PDFs (2026-12-24) | Gate 2: real summaries look right |
 | 3. Checks and review | Not started | Gate 3: bad held, good published |
 | 4. Langfuse | Not started | Gate 4: review in Langfuse syncs back |
 | 5. Evaluation | Not started | Gate 5: first Claude eval run |
@@ -45,3 +45,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Follow-up 1.7d (shorter remove-everything command) done and reviewed. Gate 1 ready for the user.
 - 2026-12-24: **Gate 1 approved by the user.** Phase 2 (summarisation) started.
 - 2026-12-24: Phase 2 tasks 2.1–2.5 done and reviewed. Gate 2 blocked: the local model is too slow on this CPU-only machine.
+- 2026-12-24: New default local model `lfm3-vl:2b-q4_K_M` (user decision); first real Ollama summary end to end. Gate 2 ready.
