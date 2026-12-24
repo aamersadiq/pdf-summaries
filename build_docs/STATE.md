@@ -17,6 +17,7 @@ Last updated: 2026-12-24
 1. Phase 2 (summarisation), Tasks 2.1–2.5, run subagent-driven. Resume from the ledger's last line.
 2. Then prepare Gate 2 (real summaries look right) and wait for the user's approval before Phase 3.
 3. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
+4. **Asked the user (2026-12-24):** the local model `bonsai-2:9b` is far too slow on this CPU-only machine (0.38 tokens a second). May Claude download a smaller, faster local model to test against?
 
 ## Decided by the user
 
@@ -115,3 +116,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Claude dropped a test PDF (`WOW_02797777.pdf`); it went to `data/processed`, success, `pending_review` (fake summary). **The user approved Gate 1 and asked to start Phase 2.**
 - 2026-12-24: Task 2.1 (summary schema, Markdown rendering, v1 prompts, `PROMPTS_DIR` setting) is done and reviewed clean (f5574d3). Claude checked Anthropic's pricing page for Task 2.2: Sonnet 5.5 is $2 in / $10 out per million tokens, Opus 5.5 is $4 / $20. Newer 5.6 models exist at the same prices (not adopted; a model change is the user's call).
 - 2026-12-24: Task 2.2 (LLM interface, fake client, price table, `PRICES_FILE`) is done and reviewed clean (a89818c). Claude checked that the built image holds the prompts and the price table. Task 2.3 (Claude and Ollama adapters) is dispatched, with the Claude API facts checked in Anthropic's docs. Claude ruled four new settings: `LLM_TIMEOUT_SECONDS` (600), `SUMMARY_CONTEXT_TOKENS` (1,000,000), `LLM_MAX_OUTPUT_TOKENS` (8000), plus case-insensitive `announcement_type`. No paid Claude calls are made.
+- 2026-12-24: Task 2.3 (Claude and Ollama adapters) built (57d8c39), in review. The live Ollama test did not finish in 10 minutes. Claude measured `bonsai-2:9b` on this machine: CPU only, 2.66 tokens a second reading and 0.38 writing, with thinking on by default and a 4096-token context. Asked the user about trying a faster local model.
