@@ -1,4 +1,5 @@
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -7,7 +8,9 @@ from pydantic import BaseModel
 
 from pdfsum.config import Settings
 from pdfsum.llm.base import (
+    CallKind,
     LLMResult,
+    PdfInput,
     PermanentLLMError,
     SchemaError,
     TransientLLMError,
@@ -87,18 +90,6 @@ def test_large_doc_sections_then_combine() -> None:
         ("section", 2, (81, 95)),
         ("combine", None, None),
     ]
-
-
-def test_combine_gets_notes_in_section_order_and_braces_survive() -> None:
-    # sections complete out of order is covered by ordering by index, not completion
-    script: list[BaseModel | Exception] = [notes(1, 10), notes(11, 20), notes(21, 25), summary()]
-    fake = FakeLLMClient(script, max_pages=10)
-    summarise_document(PDF, 25, fake, "m", make_settings())
-    prompt = fake.calls[-1].prompt
-    assert fake.calls[-1].pdf is None
-    assert "Profit {up}" in prompt
-    positions = [prompt.index(f'"first_page": {n}') for n in (1, 11, 21)]
-    assert positions == sorted(positions)
 
 
 def test_section_size_is_capped_by_client_max_pages() -> None:
@@ -243,8 +234,68 @@ def test_calls_carry_usage_and_latency_from_ready_results() -> None:
     assert out.calls[0].result is ready
 
 
-def test_sections_run_in_parallel_and_stay_ordered() -> None:
-    script: list[BaseModel | Exception] = [notes(1, 10), notes(11, 20), notes(21, 30), summary()]
-    fake = FakeLLMClient(script, max_pages=10)
-    out = summarise_document(PDF, 30, fake, "m", make_settings(max_concurrency=3))
-    assert [c.section_index for c in out.calls] == [0, 1, 2, None]
+class _KeyedClient:
+    """Answers each section by its first page, not by call order.
+
+    Every section call waits at a barrier, so the test only passes if the sections really run
+    at the same time. Section 0 then waits until the others have finished, so it completes last.
+    """
+
+    provider = "keyed"
+
+    def __init__(self, n_sections: int, max_pages: int) -> None:
+        self.max_pages = max_pages
+        self.n_sections = n_sections
+        self.barrier = threading.Barrier(n_sections, timeout=5)
+        self.others_done = threading.Semaphore(0)
+        self.lock = threading.Lock()
+        self.finished: list[int] = []
+        self.combine_prompt = ""
+
+    def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:
+        return False
+
+    def generate(
+        self,
+        *,
+        kind: CallKind,
+        prompt: str,
+        schema: type[Any],
+        model: str,
+        pdf: PdfInput | None = None,
+    ) -> LLMResult[Any]:
+        if kind == "combine":
+            self.combine_prompt = prompt
+            parsed: BaseModel = summary("combined")
+        else:
+            assert pdf is not None
+            self.barrier.wait()  # raises BrokenBarrierError if the sections run one by one
+            if pdf.first_page == 1:
+                for _ in range(self.n_sections - 1):
+                    assert self.others_done.acquire(timeout=5)
+            parsed = notes(pdf.first_page, pdf.last_page)
+            with self.lock:
+                self.finished.append(pdf.first_page)
+            if pdf.first_page != 1:
+                self.others_done.release()
+        return LLMResult(
+            parsed=parsed, raw="{}", usage=Usage(0, 0, 0), latency_ms=0, model=model, provider="k"
+        )
+
+
+def test_sections_run_in_parallel_and_results_keep_section_order() -> None:
+    client = _KeyedClient(n_sections=3, max_pages=10)
+    out = summarise_document(PDF, 25, client, "m", make_settings(max_concurrency=3))
+    # section 0 really did finish last
+    assert client.finished[-1] == 1 and sorted(client.finished) == [1, 11, 21]
+    # but the results are in section order
+    assert [(c.kind, c.section_index, c.page_range) for c in out.calls] == [
+        ("section", 0, (1, 10)),
+        ("section", 1, (11, 20)),
+        ("section", 2, (21, 25)),
+        ("combine", None, None),
+    ]
+    prompt = client.combine_prompt
+    positions = [prompt.index(f'"first_page": {n}') for n in (1, 11, 21)]
+    assert positions == sorted(positions)
+    assert "Profit {up}" in prompt  # braces in the notes survive
