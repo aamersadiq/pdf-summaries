@@ -72,10 +72,11 @@ def test_model_is_not_downloaded_again_after_down_and_up() -> None:
 
 
 def test_up_wait_fails_when_the_worker_cannot_start() -> None:
-    """The real I1 case: Claude with no API key makes `pdfsum run` exit 2 at start.
+    """The real I1 case: a worker that cannot start never becomes healthy.
 
-    The healthcheck itself works (settings are valid) and sees no heartbeat, so the worker
-    never becomes healthy and `up --wait` fails instead of reporting success.
+    An invalid LLM_PROVIDER fails settings validation at start, with no model involved, so
+    this test can never spend money. The worker writes no heartbeat, so `up --wait` fails
+    instead of reporting success. (Claude with no key is covered by a CLI test.)
     """
     _down()
     try:
@@ -85,12 +86,12 @@ def test_up_wait_fails_when_the_worker_cannot_start() -> None:
             "--wait",
             "--wait-timeout",
             "240",
-            env={"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": ""},
+            env={"LLM_PROVIDER": "not-a-provider"},
         )
         assert result.returncode != 0
         assert "unhealthy" in result.stderr or "exited" in result.stderr.lower()
         logs = _compose("logs", "--no-log-prefix", "worker").stdout
-        assert "LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY" in logs
+        assert "Input should be 'anthropic', 'ollama' or 'fake'" in logs
         assert _worker_state()["health"] != "healthy"
     finally:
         _compose("up", "-d", "--wait")  # leave the stack as it was

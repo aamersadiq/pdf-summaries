@@ -397,3 +397,51 @@ def test_calls_made_before_the_lock_was_lost_are_still_recorded(
     assert len(client.calls) == 1
     assert len(_calls(db, row["id"])) == 1
     assert doc_row(db, row["id"])["summary_json"] is None
+
+
+# --- the summary and its calls commit together (R39) ---
+
+
+def test_a_recording_failure_saves_nothing_and_retries(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _drop(real)
+    worker, _ = _worker(real, db, FakeLLMClient([_result()]))
+    worker.tick()
+
+    def broken(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError("llm_calls is broken")
+
+    monkeypatch.setattr(worker_module, "record_calls", broken)
+
+    assert worker.tick() == 1
+
+    (row,) = all_rows(db)
+    assert row["status"] == "pending"  # retried later, not saved
+    assert row["attempts"] == 1
+    assert "llm_calls_not_recorded" in row["last_error"]
+    assert row["summary_json"] is None and row["is_published"] is False
+    assert pdf.exists() and names(real.processed_dir) == []
+    assert _calls(db, row["id"]) == []
+
+
+def test_calls_are_recorded_even_when_the_save_finds_the_claim_lost(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _drop(real)
+    worker, _ = _worker(real, db, FakeLLMClient([_result()]))
+    worker.tick()
+
+    def lost(*args: Any, **kw: Any) -> None:
+        raise repo.LostClaim("taken")
+
+    monkeypatch.setattr(repo, "save_success", lost)
+
+    assert worker.tick() == 1
+
+    (row,) = all_rows(db)
+    assert row["status"] == "processing" and row["summary_json"] is None
+    assert pdf.exists()
+    (call,) = _calls(db, row["id"])  # the spend is on record
+    assert call.outcome == "ok"
+    assert (row["total_input_tokens"], row["total_cost_usd"]) == (1000, Decimal("0.0040"))

@@ -149,6 +149,10 @@ class LLMSummariser:
         return self.run(claimed, pdf_path, n_pages)
 
 
+class _CallsNotRecorded(Exception):
+    """Writing the ``llm_calls`` rows of a finished summary failed (internal)."""
+
+
 class ProviderNotReady(Exception):
     """``LLM_PROVIDER`` cannot be used as configured (say, Claude without an API key)."""
 
@@ -412,8 +416,25 @@ class Worker:
 
         return progress
 
+    def _record_calls_in(self, conn: Connection, claimed: Claimed, saved: SavedSummary) -> None:
+        """Write the calls inside the caller's transaction. Errors propagate."""
+        if not saved.calls:
+            return
+        tokens_in, tokens_out, cost = record_calls(
+            conn, claimed.id, saved.calls, self.settings.prompt_version, self._prices
+        )
+        log.info(
+            "llm_calls_recorded",
+            stage="record",
+            calls=len(saved.calls),
+            input_tokens=tokens_in,
+            output_tokens=tokens_out,
+            cost_usd=str(cost),
+        )
+
     def _record_calls(self, claimed: Claimed, source: BaseException | SavedSummary) -> None:
-        """Write the model calls to ``llm_calls``. Never fails the document: it logs instead."""
+        """Write the calls in their own transaction, only where nothing is published (failure paths,
+        a lost claim). Never fails the document: it logs instead."""
         calls: list[CallRecord] = list(getattr(source, "calls", []))
         if not calls:
             return
@@ -437,13 +458,22 @@ class Worker:
     def _save_and_file(
         self, claimed: Claimed, path: Path, n_pages: int, saved: SavedSummary
     ) -> None:
-        """Save the summary and the file's final path in one transaction, then move it."""
-        # Their own transaction: the model was paid for even if the save finds the claim lost.
-        self._record_calls(claimed, saved)
+        """Save the summary, its llm_calls and the file's final path in one transaction, then
+        move the file.
+
+        The summary and its calls commit together, so nothing is published without its calls.
+        If they cannot be written, the document is not saved and the attempt fails as
+        transient. If the save finds the claim lost, the transaction rolls back and the calls
+        are written on their own, because the model was paid for.
+        """
         dest = self.settings.processed_dir
         target = target_path(path, dest, claimed.id)
         try:
             with self.engine.begin() as conn:
+                try:
+                    self._record_calls_in(conn, claimed, saved)
+                except Exception as exc:
+                    raise _CallsNotRecorded(str(exc)) from exc
                 try:
                     repo.save_success(
                         conn,
@@ -470,8 +500,14 @@ class Worker:
                         file_path=target,
                     )
                     status = "duplicate"
+        except _CallsNotRecorded as exc:
+            log.error("llm_calls_not_recorded", stage="save", error=str(exc), exc_info=True)
+            self._record_calls(claimed, saved)  # best effort: nothing is published here
+            self._fail(claimed, f"llm_calls_not_recorded: {exc}", permanent=False)
+            return
         except LostClaim:
             log.warning("claim_lost", stage="save")
+            self._record_calls(claimed, saved)
             return
         log.info("document_saved", stage="save", status=status, page_count=n_pages)
         with self.engine.connect() as conn:
