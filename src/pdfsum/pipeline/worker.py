@@ -1,4 +1,4 @@
-"""The worker loop: discover, register, claim, summarise, save, move. One document at a time.
+"""The worker loop: discover, register, claim, summarise, check, save, move. One document at a time.
 
 Each tick scans ``input/``, registers every file that has finished copying, then claims and
 processes every claimable row once. Each database step is its own short transaction: the
@@ -9,7 +9,7 @@ The database is always updated before a file is moved (see ``reconcile``).
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 from uuid import UUID
@@ -18,15 +18,17 @@ import structlog
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from pdfsum.checks.checks import CheckResult, load_denylist, needs_review, run_checks
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
+from pdfsum.db.evals import save_check_results
 from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
 from pdfsum.llm.base import LLMClient, PermanentLLMError, TransientLLMError
 from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.factory import make_llm_client
-from pdfsum.pdf.tools import PdfUnreadable, page_count
+from pdfsum.pdf.tools import PdfUnreadable, page_count, page_texts
 from pdfsum.pipeline.files import StabilityTracker, target_path
 from pdfsum.pipeline.reconcile import (
     complete_move,
@@ -36,6 +38,7 @@ from pdfsum.pipeline.reconcile import (
     retry_moves,
 )
 from pdfsum.pipeline.register import register_file
+from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord, summarise_document
 from pdfsum.tracing.tracer import NoopTracer, Tracer
 
@@ -54,9 +57,10 @@ FAKE_MODEL = "fake"
 class SavedSummary:
     """What the worker saves for a document, built from the summariser's ``SummaryOutcome``.
 
-    The summariser, not the worker, decides the review state: only ``not_needed`` and
-    ``approved`` summaries are published. ``calls`` are the model calls made; the worker
-    writes them to ``llm_calls``.
+    Only ``not_needed`` and ``approved`` summaries are published. The LLM summariser leaves
+    ``not_needed``; the worker then runs the checks and holds the summary (``pending_review``)
+    if one fails. ``calls`` are the model calls made and ``check_results`` the checks run;
+    the worker writes both with the summary.
     """
 
     summary_json: dict[str, Any]
@@ -67,6 +71,7 @@ class SavedSummary:
     review_state: ReviewState = ReviewState.not_needed
     review_reasons: list[dict[str, Any]] = field(default_factory=list)
     calls: list[CallRecord] = field(default_factory=list)
+    check_results: list[CheckResult] = field(default_factory=list)
 
 
 class SummariseFn(Protocol):
@@ -118,11 +123,20 @@ class LLMSummariser:
     the exception as ``.calls``) and the worker records them.
     """
 
-    def __init__(self, settings: Settings, client: LLMClient, model: str, prices: Prices) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: LLMClient,
+        model: str,
+        prices: Prices,
+        denylist: list[str] | None = None,
+    ) -> None:
         self.settings = settings
         self.client = client
         self.model = model
         self.prices = prices
+        # Loaded once at start by ``make_summarise``. None: the checks read the file each time.
+        self.denylist = denylist
 
     def run(
         self,
@@ -141,7 +155,7 @@ class LLMSummariser:
             announcement_type=summary.announcement_type,
             model=outcome.model,
             prompt_version=outcome.prompt_version,
-            review_state=ReviewState.not_needed,  # Phase 3 sets it from the checks
+            review_state=ReviewState.not_needed,  # the worker's checks may hold it
             review_reasons=[],
             calls=outcome.calls,
         )
@@ -151,7 +165,7 @@ class LLMSummariser:
 
 
 class _CallsNotRecorded(Exception):
-    """Writing the ``llm_calls`` rows of a finished summary failed (internal)."""
+    """Writing the ``llm_calls`` or check rows of a finished summary failed (internal)."""
 
 
 class ProviderNotReady(Exception):
@@ -173,8 +187,14 @@ def make_summarise(settings: Settings) -> SummariseFn:
         raise ProviderNotReady(
             f"Cannot read the price table {settings.prices_file}: {exc}"
         ) from exc
+    try:
+        denylist = load_denylist(settings.tone_denylist_file)
+    except (OSError, ValueError) as exc:
+        raise ProviderNotReady(
+            f"Cannot read the tone denylist {settings.tone_denylist_file}: {exc}"
+        ) from exc
     client, model = make_llm_client(settings, "summary")
-    return LLMSummariser(settings, client, model, prices)
+    return LLMSummariser(settings, client, model, prices, denylist)
 
 
 def clear_heartbeat(settings: Settings) -> None:
@@ -385,7 +405,40 @@ class Worker:
             self._record_calls(claimed, exc)
             self._fail(claimed, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False)
             return
+        if isinstance(self.summarise, LLMSummariser):
+            saved = self._run_checks(self.summarise, path, n_pages, saved)
         self._save_and_file(claimed, path, n_pages, saved)
+
+    def _run_checks(
+        self, summariser: LLMSummariser, path: Path, n_pages: int, saved: SavedSummary
+    ) -> SavedSummary:
+        """Run the checks. A failed check, or a check that crashes, holds the summary.
+
+        A crash is a bug, never a pass: the summary is held with the error as the reason.
+        """
+        check = "checks"
+        try:
+            summary = Summary.model_validate(saved.summary_json)
+            texts = page_texts(path)
+            results = run_checks(summary, n_pages, texts, self.settings, summariser.denylist)
+        except Exception as exc:
+            log.exception("checks_crashed", stage="checks", check=check)
+            reason = {"check": check, "detail": {"error": f"{type(exc).__name__}: {exc}"}}
+            return replace(saved, review_state=ReviewState.pending_review, review_reasons=[reason])
+        held = needs_review(results)
+        reasons = [{"check": r.name, "detail": r.details} for r in results if r.status == "fail"]
+        log.info(
+            "checks_run",
+            stage="checks",
+            results={r.name: r.status for r in results},
+            held=held,
+        )
+        return replace(
+            saved,
+            review_state=ReviewState.pending_review if held else ReviewState.not_needed,
+            review_reasons=reasons,
+            check_results=results,
+        )
 
     def progress_for(self, claimed: Claimed) -> Callable[[], None]:
         """The ``on_progress`` callback for one document, called before every model call.
@@ -500,6 +553,10 @@ class Worker:
                     )
                     status = "success"
                     repo.set_file_path(conn, claimed.id, target)
+                    try:
+                        save_check_results(conn, claimed.id, saved.check_results)
+                    except Exception as exc:
+                        raise _CallsNotRecorded(f"check results: {exc}") from exc
                 except DuplicateSuccess:
                     original = self._success_with_same_content(conn, claimed.id)
                     repo.mark_duplicate_of_success(

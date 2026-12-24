@@ -225,10 +225,19 @@ def check_tone(summary: Summary, source_text: str, denylist: list[str]) -> Check
 
 
 def run_checks(
-    summary: Summary, n_pages: int, texts: list[str], settings: Settings
+    summary: Summary,
+    n_pages: int,
+    texts: list[str],
+    settings: Settings,
+    denylist: list[str] | None = None,
 ) -> list[CheckResult]:
-    """Run format, numbers and tone, in that order. The denylist is read on every call."""
-    denylist = load_denylist(settings.tone_denylist_file)
+    """Run format, numbers and tone, in that order.
+
+    Pass ``denylist`` (the worker loads it once at start). With ``None``, the file named in
+    settings is read on every call.
+    """
+    if denylist is None:
+        denylist = load_denylist(settings.tone_denylist_file)
     return [
         check_format(summary, n_pages, settings.long_doc_pages),
         check_numbers(summary, texts),

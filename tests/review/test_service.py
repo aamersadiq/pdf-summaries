@@ -1,0 +1,130 @@
+"""The review service: decisions on held summaries, and the check results rows."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import Engine, select, text
+
+from pdfsum.checks.checks import CheckResult
+from pdfsum.db import documents as repo
+from pdfsum.db.evals import save_check_results
+from pdfsum.db.schema import DocStatus, documents, eval_results
+from pdfsum.review.service import apply_decision, hold_for_review
+
+pytestmark = pytest.mark.integration
+
+NOW = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+REASONS = [{"check": "numbers", "detail": {"missing": ["$99m"]}}]
+
+
+def _held(engine: Engine, state: str = "pending_review") -> UUID:
+    doc_id = uuid4()
+    with engine.begin() as c:
+        repo.insert_document(
+            c,
+            document_id=doc_id,
+            asx_id=None,
+            path=Path("BHP.pdf"),
+            file_path=Path("/processed/BHP.pdf"),
+            sha=doc_id.hex * 2,
+            status=DocStatus.success,
+        )
+        c.execute(
+            text(
+                "update documents set review_state = cast(:s as review_state),"
+                " needs_review = (:s = 'pending_review'),"
+                " review_reasons = cast(:r as jsonb), attempts = 2 where id = :i"
+            ),
+            {"s": state, "r": '[{"check": "numbers"}]', "i": doc_id},
+        )
+    return doc_id
+
+
+def _row(engine: Engine, doc_id: UUID):  # type: ignore[no-untyped-def]
+    with engine.connect() as c:
+        return c.execute(select(documents).where(documents.c.id == doc_id)).mappings().one()
+
+
+def test_approve_publishes(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "approve", "ann", "looks right", "s1", NOW)
+    row = _row(db, doc_id)
+    assert row["review_state"] == "approved" and row["is_published"] is True
+    assert (row["reviewed_by"], row["review_note"], row["reviewed_at"]) == (
+        "ann",
+        "looks right",
+        NOW,
+    )
+    assert row["review_decision_score_id"] == "s1" and row["needs_review"] is False
+
+
+def test_reject_stays_unpublished(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "reject", "ann", None, None, NOW)
+    row = _row(db, doc_id)
+    assert row["review_state"] == "rejected" and row["is_published"] is False
+
+
+def test_rerun_resets_to_pending(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "rerun", "ann", "try again", None, NOW)
+    row = _row(db, doc_id)
+    assert (row["status"], row["review_state"], row["attempts"]) == ("pending", "not_needed", 0)
+    assert row["file_path"] == str(Path("/processed/BHP.pdf"))
+    assert row["is_published"] is False and row["needs_review"] is False
+
+
+@pytest.mark.parametrize("state", ["not_needed", "approved", "rejected"])
+def test_decision_on_not_pending_review_ignored(db: Engine, state: str) -> None:
+    doc_id = _held(db, state)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "approve", "ann", None, "s1", NOW) is False
+    assert _row(db, doc_id)["review_state"] == state
+
+
+def test_decision_on_unknown_document_ignored(db: Engine) -> None:
+    with db.begin() as c:
+        assert apply_decision(c, uuid4(), "approve", "ann", None, None, NOW) is False
+
+
+def test_same_score_id_applied_once(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "reject", "ann", None, "s1", NOW)
+    with db.begin() as c:  # held again, but the same decision arrives
+        c.execute(text("update documents set review_state = 'pending_review'"))
+        assert apply_decision(c, doc_id, "approve", "bob", None, "s1", NOW) is False
+        assert apply_decision(c, doc_id, "approve", "bob", None, "s2", NOW) is True
+    assert _row(db, doc_id)["review_state"] == "approved"
+
+
+def test_hold_for_review(db: Engine) -> None:
+    doc_id = _held(db, "not_needed")
+    with db.begin() as c:
+        hold_for_review(c, doc_id, REASONS)
+    row = _row(db, doc_id)
+    assert row["review_state"] == "pending_review" and row["needs_review"] is True
+    assert row["review_reasons"] == REASONS and row["is_published"] is False
+
+
+def test_save_check_results_writes_one_row_each(db: Engine) -> None:
+    doc_id = _held(db)
+    results = [
+        CheckResult("format", "pass", {"problems": []}),
+        CheckResult("numbers", "fail", {"missing": ["$99m"]}),
+        CheckResult("tone", "unverifiable", {}),
+    ]
+    with db.begin() as c:
+        save_check_results(c, doc_id, results)
+    with db.connect() as c:
+        rows = c.execute(select(eval_results).order_by(eval_results.c.check_name)).mappings().all()
+    by_name = {r["check_name"]: r for r in rows}
+    assert [by_name[n]["passed"] for n in ("format", "numbers", "tone")] == [True, False, None]
+    assert by_name["numbers"]["details"] == {"status": "fail", "missing": ["$99m"]}
+    assert all(r["document_id"] == doc_id for r in rows)
+    assert all(r["eval_run_id"] is None and r["test_case_id"] is None for r in rows)

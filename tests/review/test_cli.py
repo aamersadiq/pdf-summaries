@@ -1,0 +1,136 @@
+"""`pdfsum review ...` and the rerun path through the worker."""
+
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from sqlalchemy import Engine
+from tests.fixtures.pdfs import make_text_pdf
+from tests.pipeline.helpers import all_rows, names
+from typer.testing import CliRunner
+
+from pdfsum.checks.checks import load_denylist
+from pdfsum.cli import app
+from pdfsum.config import Settings
+from pdfsum.llm.base import LLMResult, Usage
+from pdfsum.llm.costs import load_prices
+from pdfsum.llm.fake import FakeLLMClient
+from pdfsum.pipeline.worker import LLMSummariser, Worker
+from pdfsum.summarise.schema import Summary
+
+pytestmark = pytest.mark.integration
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL = "claude-sonnet-5-5"
+SOURCE = "Revenue was $5m. Profit was $1m. No dividend."
+BAD = ["Revenue was $99m.", "Profit was $1m.", "No dividend."]
+runner = CliRunner()
+
+
+@pytest.fixture
+def cli_env(
+    pg_url: str, db: Engine, folders: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Settings:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    folders.prompts_dir = ROOT / "prompts"
+    return folders
+
+
+def _result(points: list[str]) -> LLMResult[Summary]:
+    summary = Summary(
+        headline="ABC half-year result",
+        announcement_type="results",
+        key_points=points,
+        key_figures=[],
+        sections=[],
+        is_scanned_or_unreadable=False,
+    )
+    return LLMResult(
+        parsed=summary,
+        raw="{}",
+        usage=Usage(10, 5, 0),
+        latency_ms=1,
+        model=MODEL,
+        provider="anthropic",
+        request_id="r",
+    )
+
+
+def _worker(settings: Settings, db: Engine, client: FakeLLMClient) -> Worker:
+    prices = load_prices(ROOT / "config" / "prices.yaml")
+    deny = load_denylist(ROOT / "config" / "tone_denylist.txt")
+    return Worker(settings, db, LLMSummariser(settings, client, MODEL, prices, deny))
+
+
+def _hold_one(settings: Settings, db: Engine, client: FakeLLMClient) -> tuple[Worker, UUID]:
+    make_text_pdf(settings.input_dir / "BHP_02791234.pdf", [SOURCE])
+    worker = _worker(settings, db, client)
+    worker.tick()
+    assert worker.tick() == 1
+    (row,) = all_rows(db)
+    assert row["review_state"] == "pending_review"
+    return worker, row["id"]
+
+
+def test_cli_review_list_shows_reasons(db: Engine, cli_env: Settings) -> None:
+    _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
+
+    result = runner.invoke(app, ["review", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert str(doc_id) in result.output
+    assert "BHP_02791234.pdf" in result.output
+    assert "numbers" in result.output
+
+
+def test_cli_review_show_prints_summary_reasons_and_checks(db: Engine, cli_env: Settings) -> None:
+    _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
+
+    result = runner.invoke(app, ["review", "show", str(doc_id)])
+
+    assert result.exit_code == 0, result.output
+    assert "ABC half-year result" in result.output and "$99m" in result.output
+    assert "numbers" in result.output and "fail" in result.output
+
+
+def test_cli_approve_publishes_then_second_decision_exits_non_zero(
+    db: Engine, cli_env: Settings
+) -> None:
+    _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
+
+    ok = runner.invoke(app, ["review", "approve", str(doc_id), "--note", "fine", "--by", "ann"])
+    again = runner.invoke(app, ["review", "reject", str(doc_id)])
+
+    assert ok.exit_code == 0, ok.output
+    (row,) = all_rows(db)
+    assert row["is_published"] is True
+    assert (row["reviewed_by"], row["review_note"]) == ("ann", "fine")
+    assert again.exit_code == 1 and "pending_review" in again.output
+
+
+def test_cli_reject_and_unknown_id(db: Engine, cli_env: Settings) -> None:
+    _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
+    assert runner.invoke(app, ["review", "reject", str(doc_id)]).exit_code == 0
+    assert all_rows(db)[0]["review_state"] == "rejected"
+    missing = runner.invoke(app, ["review", "approve", "00000000-0000-0000-0000-000000000000"])
+    assert missing.exit_code == 1
+
+
+def test_rerun_resets_to_pending_and_reprocesses_from_processed_dir(
+    db: Engine, cli_env: Settings
+) -> None:
+    good = ["Revenue was $5m.", "Profit was $1m.", "No dividend."]
+    worker, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD), _result(good)]))
+    in_processed = names(cli_env.processed_dir)
+
+    result = runner.invoke(app, ["review", "rerun", str(doc_id), "--by", "ann"])
+    assert result.exit_code == 0, result.output
+    assert all_rows(db)[0]["status"] == "pending"
+
+    assert worker.tick() == 1
+
+    (row,) = all_rows(db)
+    assert row["status"] == "success" and row["is_published"] is True
+    assert row["summary_json"]["key_points"] == good
+    assert names(cli_env.processed_dir) == in_processed  # re-read in place, not moved again

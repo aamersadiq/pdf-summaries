@@ -138,7 +138,15 @@ def test_run_checks_reports_a_bad_summary(tmp_path: Path) -> None:
     assert needs_review(results)
 
 
-def test_run_checks_uses_the_file_each_call(tmp_path: Path) -> None:
+def test_run_checks_uses_a_given_denylist_without_reading_the_file(tmp_path: Path) -> None:
+    texts = ["XYZ placement of $25m at $0.42."]
+    summary = _summary(headline="Buy XYZ raising $25m")
+    settings = Settings(_env_file=None, tone_denylist_file=tmp_path / "missing.txt")
+    assert run_checks(summary, 1, texts, settings, ["buy"])[2].status == "fail"
+    assert run_checks(summary, 1, texts, settings, ["sell"])[2].status == "pass"
+
+
+def test_run_checks_uses_the_file_each_call_when_no_denylist_is_given(tmp_path: Path) -> None:
     texts = ["XYZ placement of $25m at $0.42."]
     summary = _summary(headline="Buy XYZ raising $25m")
     assert run_checks(summary, 1, texts, _settings(tmp_path, "buy\n"))[2].status == "fail"

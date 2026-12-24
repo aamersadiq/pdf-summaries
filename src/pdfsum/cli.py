@@ -1,6 +1,8 @@
+import getpass
 import signal
 import threading
 import time
+from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
 from types import FrameType
@@ -9,15 +11,16 @@ from uuid import UUID
 
 import structlog
 import typer
-from sqlalchemy import Engine, Row
+from sqlalchemy import Engine, Row, select
 
 from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
-from pdfsum.db.schema import DocStatus
+from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
+from pdfsum.review.service import Decision, apply_decision
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
 
@@ -165,6 +168,131 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
     if not Path(row.file_path).exists():
         return f"Its file is missing: {row.file_path}."
     return None
+
+
+review_app = typer.Typer(help="Review summaries held back by the checks.", no_args_is_help=True)
+app.add_typer(review_app, name="review")
+
+_DocId = Annotated[UUID, typer.Argument(help="The document's id.")]
+_Note = Annotated[str | None, typer.Option(help="Why (kept with the decision).")]
+_By = Annotated[str | None, typer.Option("--by", help="Who decides. Default: the OS user.")]
+
+
+def _failed_checks(reasons: list[dict[str, Any]]) -> str:
+    return ", ".join(str(r.get("check", "?")) for r in reasons) or "-"
+
+
+@review_app.command("list")
+def review_list() -> None:
+    """List the summaries waiting for a decision."""
+    configure_logging()
+    engine = make_engine(get_settings().database_url.get_secret_value())
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                select(
+                    documents.c.id,
+                    documents.c.original_name,
+                    documents.c.completed_at,
+                    documents.c.review_reasons,
+                )
+                .where(
+                    documents.c.status == DocStatus.success,
+                    documents.c.review_state == ReviewState.pending_review,
+                )
+                .order_by(documents.c.completed_at)
+            ).all()
+    finally:
+        engine.dispose()
+    if not rows:
+        typer.echo("Nothing is waiting for review.")
+        return
+    for row in rows:
+        done = row.completed_at.strftime("%Y-%m-%d %H:%M") if row.completed_at else "-"
+        typer.echo(f"{row.id}  {row.original_name}  {done}  {_failed_checks(row.review_reasons)}")
+
+
+@review_app.command("show")
+def review_show(document_id: _DocId) -> None:
+    """Show a summary, why it was held and the latest result of each check."""
+    configure_logging()
+    engine = make_engine(get_settings().database_url.get_secret_value())
+    try:
+        with engine.connect() as conn:
+            row = repo.find_by_id(conn, document_id)
+            checks = (
+                conn.execute(
+                    select(eval_results)
+                    .where(eval_results.c.document_id == document_id)
+                    .order_by(eval_results.c.created_at.desc(), eval_results.c.check_name)
+                )
+                .mappings()
+                .all()
+            )
+    finally:
+        engine.dispose()
+    if row is None:
+        typer.echo("No document has that id.", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{row.original_name}  [{row.status} / {row.review_state}]")
+    headline = (row.summary_json or {}).get("headline", "-")
+    typer.echo(f"\nHeadline: {headline}\n")
+    typer.echo(row.summary_markdown or "(no summary)")
+    typer.echo("\nReasons held:")
+    for reason in row.review_reasons:
+        typer.echo(f"  {reason.get('check')}: {reason.get('detail')}")
+    if not row.review_reasons:
+        typer.echo("  none")
+    typer.echo("\nLatest checks:")
+    seen: set[str] = set()
+    for check in checks:
+        if check["check_name"] in seen:
+            continue
+        seen.add(check["check_name"])
+        details = {k: v for k, v in (check["details"] or {}).items() if k != "status"}
+        status = (check["details"] or {}).get("status", "?")
+        typer.echo(f"  {check['check_name']}: {status} {details}")
+
+
+def _decide(decision: Decision, document_id: UUID, note: str | None, by: str | None) -> None:
+    configure_logging()
+    reviewer = by or getpass.getuser()
+    engine = make_engine(get_settings().database_url.get_secret_value())
+    try:
+        with engine.begin() as conn:
+            applied = apply_decision(
+                conn, document_id, decision, reviewer, note, None, datetime.now(UTC)
+            )
+            state = None if applied else repo.find_by_id(conn, document_id)
+    finally:
+        engine.dispose()
+    if not applied:
+        if state is None:
+            typer.echo("No document has that id.", err=True)
+        else:
+            typer.echo(
+                f"Not applied: the document is {state.review_state}, not pending_review.", err=True
+            )
+        raise typer.Exit(1)
+    typer.echo(f"{document_id}: {decision} applied by {reviewer}.")
+
+
+@review_app.command()
+def approve(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
+    """Publish a held summary."""
+    _decide("approve", document_id, note, by)
+
+
+@review_app.command()
+def reject(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
+    """Keep a held summary unpublished for good."""
+    _decide("reject", document_id, note, by)
+
+
+@review_app.command()
+def rerun(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
+    """Summarise the document again. The worker picks it up on its next scan."""
+    _decide("rerun", document_id, note, by)
 
 
 if __name__ == "__main__":  # `python -m pdfsum.cli`, as the VS Code launch configs run it

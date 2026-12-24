@@ -336,7 +336,8 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 
 ### 4.3 Backup and edge cases
 
-- **CLI backup:** `pdfsum review list | show | approve | reject | rerun` works directly on Postgres. A CLI decision is also posted to Langfuse as a `review_decision` score, so both places agree.
+- **CLI (built in Phase 3, before Langfuse review):** `pdfsum review list | show <id> | approve | reject | rerun <id> [--note] [--by]` works directly on Postgres. `list` shows held summaries and the checks that failed; `show` prints the summary, the reasons and the latest check results; a decision that is not applied (the document is not `pending_review`) exits non-zero. Until Phase 4, this is the only way to review. Langfuse review, the queue and the decision sync come in Phase 4.
+- **CLI backup (Phase 4):** the same commands stay as a backup. A CLI decision is also posted to Langfuse as a `review_decision` score, so both places agree.
 - **Two decisions on one item:** the latest one wins. Changes after the first one are logged.
 - **A decision on a document no longer waiting for review** (for example one already re-run) is logged and ignored.
 - **Langfuse down:** nothing gets published, and held summaries wait. `pdfsum status` shows how many are waiting and how old the oldest is.

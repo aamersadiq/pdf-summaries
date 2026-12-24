@@ -56,6 +56,20 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 
 **A move is blocked (`move_blocked` in the log).** A crash while copying can leave a partial file at the target. The worker never overwrites it, so it leaves the PDF in `input/` and logs the error with both paths (`source` and `target`) on every scan. Check the target: if it is smaller than the source or does not open, delete the target. The worker finishes the move on its next scan. Never delete the source.
 
+## Reviewing held summaries
+
+A summary that fails a check (format, numbers or tone) is saved but not published. Review it with the CLI (inside the worker container, or with `uv run pdfsum`):
+
+```
+pdfsum review list                          # held summaries and the checks that failed
+pdfsum review show <id>                     # the summary, the reasons and the check results
+pdfsum review approve <id> --note "ok"      # publish it
+pdfsum review reject <id>                   # keep it unpublished
+pdfsum review rerun <id>                    # summarise it again from processed/
+```
+
+`--by` names the reviewer (default: your OS user). Review in Langfuse comes later.
+
 ## Check the code
 
 ```powershell

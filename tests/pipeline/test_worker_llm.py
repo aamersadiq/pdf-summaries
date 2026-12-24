@@ -17,7 +17,7 @@ from tests.pipeline.helpers import all_rows, doc_row, names
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed
-from pdfsum.db.schema import llm_calls
+from pdfsum.db.schema import eval_results, llm_calls
 from pdfsum.llm.base import (
     CallKind,
     LLMResult,
@@ -33,7 +33,7 @@ from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pdf import tools as pdf_tools
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.register import register_file
-from pdfsum.pipeline.worker import LLMSummariser, Worker
+from pdfsum.pipeline.worker import LLMSummariser, ProviderNotReady, Worker, make_summarise
 from pdfsum.summarise.schema import Fact, SectionNotes, Summary
 
 pytestmark = pytest.mark.integration
@@ -41,6 +41,7 @@ pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
 ID = "02791234"
 MODEL = "claude-sonnet-5-5"
+SOURCE = "Revenue was $5m. Profit was $1m. No dividend."
 
 
 @pytest.fixture
@@ -49,20 +50,22 @@ def real(folders: Settings) -> Settings:
     return folders
 
 
-def _summary() -> Summary:
+def _summary(points: list[str] | None = None) -> Summary:
     return Summary(
         headline="ABC half-year result",
         announcement_type="results",
-        key_points=["Revenue was $5m.", "Profit was $1m.", "No dividend."],
+        key_points=points or ["Revenue was $5m.", "Profit was $1m.", "No dividend."],
         key_figures=[],
         sections=[],
         is_scanned_or_unreadable=False,
     )
 
 
-def _result(usage: Usage | None = None, provider: str = "anthropic") -> LLMResult[Summary]:
+def _result(
+    usage: Usage | None = None, provider: str = "anthropic", points: list[str] | None = None
+) -> LLMResult[Summary]:
     return LLMResult(
-        parsed=_summary(),
+        parsed=_summary(points),
         raw="{}",
         usage=usage or Usage(1000, 200, 0),
         latency_ms=900,
@@ -82,7 +85,9 @@ def _worker(
 
 
 def _drop(settings: Settings, pages: int = 2) -> Path:
-    return make_text_pdf(settings.input_dir / f"BHP_{ID}.pdf", [f"page {i}" for i in range(pages)])
+    return make_text_pdf(
+        settings.input_dir / f"BHP_{ID}.pdf", [f"page {i}. {SOURCE}" for i in range(pages)]
+    )
 
 
 def _run_once(worker: Worker) -> None:
@@ -445,3 +450,109 @@ def test_calls_are_recorded_even_when_the_save_finds_the_claim_lost(
     (call,) = _calls(db, row["id"])  # the spend is on record
     assert call.outcome == "ok"
     assert (row["total_input_tokens"], row["total_cost_usd"]) == (1000, Decimal("0.0040"))
+
+
+# --- hold or publish (Task 3.4, R50) ---
+
+
+def _checks(engine: Engine, doc_id: UUID) -> dict[str, Any]:
+    with engine.connect() as c:
+        rows = c.execute(select(eval_results).where(eval_results.c.document_id == doc_id))
+        return {r.check_name: r for r in rows}
+
+
+def test_clean_summary_published(db: Engine, real: Settings) -> None:
+    _drop(real)
+    worker, _ = _worker(real, db, FakeLLMClient([_result()]))
+
+    _run_once(worker)
+
+    (row,) = all_rows(db)
+    assert (row["review_state"], row["review_reasons"], row["is_published"]) == (
+        "not_needed",
+        [],
+        True,
+    )
+    checks = _checks(db, row["id"])
+    assert sorted(checks) == ["format", "numbers", "tone"]
+    assert all(c.passed is True and c.details["status"] == "pass" for c in checks.values())
+    assert all(c.eval_run_id is None and c.test_case_id is None for c in checks.values())
+
+
+def test_failed_check_holds_summary_unpublished(db: Engine, real: Settings) -> None:
+    _drop(real)
+    bad = ["Revenue was $99m.", "Profit was $1m.", "No dividend."]
+    worker, _ = _worker(real, db, FakeLLMClient([_result(points=bad)]))
+
+    _run_once(worker)
+
+    (row,) = all_rows(db)
+    assert row["status"] == "success"
+    assert (row["review_state"], row["needs_review"], row["is_published"]) == (
+        "pending_review",
+        True,
+        False,
+    )
+    (reason,) = row["review_reasons"]
+    assert reason["check"] == "numbers" and "$99m" in str(reason["detail"])
+    checks = _checks(db, row["id"])
+    assert checks["numbers"].passed is False and checks["numbers"].details["status"] == "fail"
+    assert checks["format"].passed is True
+
+
+def test_check_that_raises_holds_the_summary(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop(real)
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("check bug")
+
+    monkeypatch.setattr(worker_module, "run_checks", boom)
+    worker, _ = _worker(real, db, FakeLLMClient([_result()]))
+
+    _run_once(worker)
+
+    (row,) = all_rows(db)
+    assert row["status"] == "success" and row["is_published"] is False
+    assert row["review_state"] == "pending_review"
+    assert row["review_reasons"] == [
+        {"check": "checks", "detail": {"error": "RuntimeError: check bug"}}
+    ]
+
+
+def test_check_rows_roll_back_with_the_save(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop(real)
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(worker_module, "save_check_results", boom)
+    worker, _ = _worker(real, db, FakeLLMClient([_result()]))
+
+    _run_once(worker)
+
+    (row,) = all_rows(db)
+    assert row["status"] == "pending" and row["is_published"] is False
+    assert row["summary_json"] is None
+    assert _checks(db, row["id"]) == {}
+
+
+def test_denylist_is_read_once_at_start(real: Settings, tmp_path: Path) -> None:
+    deny = tmp_path / "deny.txt"
+    deny.write_text("buy\n", encoding="utf-8")
+    real.tone_denylist_file = deny
+    real.llm_provider = "ollama"
+    summariser = make_summarise(real)
+    assert isinstance(summariser, LLMSummariser) and summariser.denylist == ["buy"]
+    deny.write_text("sell\n", encoding="utf-8")
+    assert summariser.denylist == ["buy"]
+
+
+def test_missing_denylist_is_a_startup_error(real: Settings, tmp_path: Path) -> None:
+    real.tone_denylist_file = tmp_path / "nope.txt"
+    real.llm_provider = "ollama"
+    with pytest.raises(ProviderNotReady, match="nope.txt"):
+        make_summarise(real)
