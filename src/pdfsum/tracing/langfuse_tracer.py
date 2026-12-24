@@ -16,6 +16,7 @@ global one, and other libraries' spans would be sent to Langfuse.
 
 import base64
 import logging
+import re
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -63,6 +64,8 @@ WAIT_SECONDS = 4.0
 """The longest the caller waits on Langfuse. Flush plus shutdown stay inside the 10 s that
 Docker allows between SIGTERM and SIGKILL."""
 
+TRACE_ID_LENGTH = 32
+OBSERVATION_ID_LENGTH = 16
 _PAGE = 100
 _OUTCOME_TAGS: dict[Outcome, str] = {"failed": "failed", "held": "held-for-review"}
 _OUTCOME_LEVELS: dict[Outcome, Literal["ERROR", "WARNING"]] = {
@@ -74,6 +77,21 @@ _OUTCOME_LEVELS: dict[Outcome, Literal["ERROR", "WARNING"]] = {
 def _unavailable(op: str, error: object, **extra: Any) -> None:
     text = f"{type(error).__name__}: {error}" if isinstance(error, Exception) else str(error)
     log.warning("langfuse_unavailable", op=op, error=text, **extra)
+
+
+def _valid_id(value: object, length: int) -> str | None:
+    """``value`` if it is a well-formed OpenTelemetry id, else None.
+
+    The ids are saved with the document, so a bad one from the SDK must not get that far.
+    """
+    if (
+        isinstance(value, str)
+        and re.fullmatch(f"[0-9a-f]{{{length}}}", value)
+        and value.strip("0")  # all zeros means "no id"
+    ):
+        return value
+    _unavailable("id", f"the SDK gave an id that is not {length} hex digits")
+    return None
 
 
 @contextmanager
@@ -112,8 +130,8 @@ class _Attempt:
 class _Generation:
     def __init__(self, observation: LangfuseGeneration) -> None:
         self._observation = observation
-        self.trace_id: str | None = observation.trace_id
-        self.observation_id: str | None = observation.id
+        self.trace_id = _valid_id(observation.trace_id, TRACE_ID_LENGTH)
+        self.observation_id = _valid_id(observation.id, OBSERVATION_ID_LENGTH)
 
     def succeed(self, result: LLMResult[Any], cost_usd: Decimal) -> None:
         with _guard("update"):
@@ -215,16 +233,18 @@ class _Span:
 class _Trace(_Span):
     def __init__(self, observation: LangfuseSpan, attempt: _Attempt) -> None:
         super().__init__(observation, attempt)
-        self.trace_id: str | None = observation.trace_id
+        self.trace_id = _valid_id(observation.trace_id, TRACE_ID_LENGTH)
         self._finished = False
+        self._error: str | None = None
 
     def attach_pdf(self, path: Path) -> None:
-        # Not a Langfuse media attachment: the upload address Langfuse hands out is not
-        # reachable in this stack (TRACING_AND_EVALUATIONS.md §2.2).
+        # Not a Langfuse media attachment: with today's configuration the upload
+        # address Langfuse hands out is unreachable (TRACING_AND_EVALUATIONS.md §2.2).
         self.update(pdf_path=str(path))
 
     def finish(self, outcome: Outcome, *, error: str | None = None, output: Any = None) -> None:
         self._finished = True
+        self._error = error
         with _guard("update"):
             self._observation.update(
                 metadata={"outcome": outcome},
@@ -243,12 +263,16 @@ class _Trace(_Span):
                 pass
 
     def crashed(self, exc: BaseException) -> None:
-        """An exception left the attempt. It failed, unless its outcome is already recorded."""
+        """An exception left the attempt. It failed, unless its outcome is already recorded.
+
+        A reason that is already there is kept; the exception is then in the metadata only.
+        """
         message = f"{type(exc).__name__}: {exc}"
-        if self._finished:
-            self.error(message)
-        else:
+        if not self._finished:
             self.finish("failed", error=message)
+        elif self._error is None:
+            self.error(message)
+        self.update(exception=message)
 
 
 # --- the tracer ---

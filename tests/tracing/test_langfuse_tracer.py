@@ -15,8 +15,19 @@ import pytest
 from langfuse import LangfuseGeneration, LangfuseSpan
 from opentelemetry import trace as otel_trace
 from structlog.testing import capture_logs
-from tests.tracing.helpers import MODEL, Recorder, attr, level, meta, parent_name, result, tags
+from tests.tracing.helpers import (
+    MODEL,
+    Broken,
+    Recorder,
+    attr,
+    level,
+    meta,
+    parent_name,
+    result,
+    tags,
+)
 
+from pdfsum.tracing import langfuse_tracer
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer
 from pdfsum.tracing.tracer import TraceHandle, Tracer
 
@@ -202,16 +213,6 @@ def test_other_libraries_spans_are_neither_sent_nor_parents(rec: Recorder) -> No
 # --- faults ---
 
 
-class Broken:
-    """Every attribute is a call that raises, like an SDK that is wholly broken."""
-
-    def __getattr__(self, name: str) -> Any:
-        def boom(*_a: Any, **_k: Any) -> Any:
-            raise RuntimeError(f"langfuse is broken: {name}")
-
-        return boom
-
-
 def _use_everything(tracer: Tracer) -> None:
     with _trace(tracer) as trace:
         trace.update(page_count=1)
@@ -256,6 +257,18 @@ def test_every_method_survives_an_sdk_that_breaks_after_the_start(
     assert {"update", "end", "span", "generation"} <= {
         e["op"] for e in logs if e["event"] == "langfuse_unavailable"
     }
+
+
+@pytest.mark.parametrize(
+    "junk", [None, 7, "", "xyz", "A" * 32, "a" * 31, "a" * 33, "0" * 32, "a" * 32 + "\n", "\x00"]
+)
+def test_only_well_formed_ids_are_passed_on(junk: Any) -> None:
+    good = "ab" * 16
+    with capture_logs() as logs:
+        assert langfuse_tracer._valid_id(junk, 32) is None
+        assert langfuse_tracer._valid_id(good, 32) == good
+        assert langfuse_tracer._valid_id(good[:16], 16) == good[:16]
+    assert [(e["event"], e["op"]) for e in logs] == [("langfuse_unavailable", "id")]
 
 
 def test_a_hanging_sdk_call_is_cut_off() -> None:

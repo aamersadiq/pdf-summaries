@@ -706,7 +706,6 @@ class Worker:
         return UUID(str(original.id))
 
     def _fail(self, claimed: Claimed, trace: TraceHandle, error: str, *, permanent: bool) -> None:
-        trace.finish("failed", error=error)
         try:
             with self.engine.begin() as conn:
                 status = repo.record_failed_attempt(
@@ -719,7 +718,12 @@ class Worker:
                 )
         except LostClaim:
             log.warning("claim_lost", stage="fail")
+            trace.finish("claim_lost", error="another worker reclaimed the document")
             return
+        except Exception:
+            trace.finish("failed", error=error)  # the reason, not the database's trouble
+            raise
+        trace.finish("failed", error=error)
         trace.update(will_retry=status == "pending")
         if status == "pending":
             log.warning("attempt_failed", stage="summarise", error=error, will_retry=True)

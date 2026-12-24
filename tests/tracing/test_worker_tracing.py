@@ -5,10 +5,12 @@ import socket
 import time
 import uuid
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from langfuse import LangfuseSpan
 from pydantic import BaseModel
 from sqlalchemy import Engine, select, text
 from structlog.testing import capture_logs
@@ -19,7 +21,9 @@ from tests.tracing.helpers import (
     MODEL,
     ROOT,
     SOURCE,
+    Broken,
     Recorder,
+    attr,
     level,
     meta,
     parent_name,
@@ -30,13 +34,14 @@ from tests.tracing.helpers import (
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import llm_calls
-from pdfsum.llm.base import LLMResult, SchemaError, TransientLLMError
+from pdfsum.llm.base import LLMResult, PermanentLLMError, SchemaError, TransientLLMError
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pdf.tools import page_count, page_texts
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.register import register_file
 from pdfsum.pipeline.worker import LLMSummariser, Worker, fake_summarise
+from pdfsum.review.service import apply_decision
 from pdfsum.summarise.schema import Fact, SectionNotes
 from pdfsum.tracing import langfuse_tracer
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer, make_tracer
@@ -45,6 +50,7 @@ from pdfsum.tracing.tracer import NOOP_HANDLE, NoopTracer, Tracer
 pytestmark = pytest.mark.integration
 
 ID = "02791234"
+STATUS_MESSAGE = "langfuse.observation.status_message"
 Script = list[BaseModel | LLMResult[Any] | Exception]
 
 
@@ -340,6 +346,144 @@ def test_a_crash_outside_the_known_errors_ends_the_trace(
     assert level(rec.one("save")) == "ERROR"
 
 
+def test_a_rerun_without_a_trace_does_not_keep_the_old_trace_id(
+    db: Engine, real: Settings, rec: Recorder
+) -> None:
+    """Else a decision made on the old trace could publish a summary nobody saw."""
+    _drop(real)
+    bad = result(["Revenue was $99m.", "Profit was $1m.", "No dividend."])
+    worker = _worker(real, db, [bad, bad], rec.tracer)
+    _run_once(worker)
+    (row,) = all_rows(db)
+    assert row["review_state"] == "pending_review" and row["langfuse_trace_id"]
+    with db.begin() as conn:
+        assert apply_decision(conn, row["id"], "rerun", "me", None, None, datetime.now(UTC))
+
+    broken: Any = Broken()
+    worker.tracer = LangfuseTracer(broken, review_queue="q")
+    assert worker.tick() == 1
+    (row,) = all_rows(db)
+    assert row["review_state"] == "pending_review"
+    assert row["langfuse_trace_id"] is None
+
+
+def test_junk_ids_from_the_sdk_do_not_stop_a_document(
+    db: Engine, real: Settings, rec: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = LangfuseSpan.start_observation
+
+    def junk(self: LangfuseSpan, **kw: Any) -> Any:
+        child = start(self, **kw)
+        child.id = "nul \x00 byte"
+        child.trace_id = object()
+        return child
+
+    monkeypatch.setattr(LangfuseSpan, "start_observation", junk)
+    _drop(real)
+    with capture_logs() as logs:
+        _run_once(_worker(real, db, [result()], rec.tracer))
+    (row,) = all_rows(db)
+    assert row["status"] == "success" and row["is_published"] is True
+    (call,) = _calls(db)
+    assert (call.langfuse_trace_id, call.langfuse_observation_id) == (None, None)
+    assert "id" in {e["op"] for e in events(logs, "langfuse_unavailable")}
+
+
+def _attempt_that_fails(
+    real: Settings, db: Engine, rec: Recorder, monkeypatch: pytest.MonkeyPatch, before: Any
+) -> Worker:
+    """A worker whose model call fails; ``before`` runs just ahead of recording that."""
+    _drop(real)
+    record = repo.record_failed_attempt
+
+    def recording(*a: Any, **k: Any) -> Any:
+        before()
+        return record(*a, **k)
+
+    monkeypatch.setattr(repo, "record_failed_attempt", recording)
+    worker = _worker(real, db, [PermanentLLMError("model refused")], rec.tracer)
+    worker.tick()
+    return worker
+
+
+def test_a_claim_lost_while_recording_a_failure_is_not_a_failure(
+    db: Engine, real: Settings, rec: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def taken() -> None:
+        with db.begin() as c:
+            c.execute(text("update documents set attempts = 2"))
+
+    assert _attempt_that_fails(real, db, rec, monkeypatch, taken).tick() == 1
+    root = rec.one("summarise-document")
+    assert meta(root, "outcome") == "claim_lost" and level(root) == "WARNING"
+    assert "failed" not in tags(root)
+
+
+def test_a_database_error_while_recording_a_failure_keeps_the_reason(
+    db: Engine, real: Settings, rec: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down() -> None:
+        raise RuntimeError("connection reset")
+
+    worker = _attempt_that_fails(real, db, rec, monkeypatch, down)
+    with pytest.raises(RuntimeError, match="connection reset"):
+        worker.tick()
+    root = rec.one("summarise-document")
+    assert meta(root, "outcome") == "failed" and "failed" in tags(root)
+    assert level(root) == "ERROR"
+    assert attr(root, STATUS_MESSAGE) == "llm_permanent: model refused"
+    assert "connection reset" in meta(root, "exception")
+
+
+def test_a_permanent_model_error_is_traced_as_failed(
+    db: Engine, real: Settings, rec: Recorder
+) -> None:
+    _drop(real)
+    _run_once(_worker(real, db, [PermanentLLMError("model refused")], rec.tracer))
+    root = rec.one("summarise-document")
+    assert "failed" in tags(root) and meta(root, "will_retry") is False
+    assert attr(root, STATUS_MESSAGE) == "llm_permanent: model refused"
+    assert attr(rec.one("single"), STATUS_MESSAGE) == "PermanentLLMError: model refused"
+    (row,) = all_rows(db)
+    assert meta(rec.one("move"), "destination") == row["file_path"]
+
+
+def test_a_duplicate_found_at_save_is_traced_as_one(
+    db: Engine, real: Settings, rec: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def texts(path: Path) -> list[str]:  # the same content succeeds during the checks
+        with db.begin() as c:
+            c.execute(
+                text(
+                    "insert into documents (original_name, file_path, content_sha256, status)"
+                    " select 'o.pdf', 'processed/o.pdf', content_sha256, 'success' from documents"
+                )
+            )
+        return page_texts(path)
+
+    monkeypatch.setattr(worker_module, "page_texts", texts)
+    _drop(real)
+    _run_once(_worker(real, db, [result()], rec.tracer))
+    root = rec.one("summarise-document")
+    assert meta(root, "outcome") == "duplicate" and tags(root) == ["provider:fake"]
+    assert meta(rec.one("save"), "status") == "duplicate"
+
+
+def test_calls_that_cannot_be_recorded_fail_the_trace(
+    db: Engine, real: Settings, rec: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(worker_module, "record_calls", boom)
+    _drop(real)
+    _run_once(_worker(real, db, [result()], rec.tracer))
+    root = rec.one("summarise-document")
+    assert "failed" in tags(root) and meta(root, "will_retry") is True
+    assert attr(root, STATUS_MESSAGE).startswith("llm_calls_not_recorded")
+    assert level(rec.one("save")) == "ERROR"
+
+
 # --- Langfuse faults ---
 
 
@@ -356,13 +500,6 @@ def _outcome(engine: Engine, settings: Settings) -> dict[str, Any]:
 @pytest.mark.parametrize("held", [False, True])
 def test_langfuse_errors_never_raise(db: Engine, real: Settings, held: bool) -> None:
     """Every SDK call raises, and the document ends exactly as with no tracing at all."""
-
-    class Broken:
-        def __getattr__(self, name: str) -> Any:
-            def boom(*_a: Any, **_k: Any) -> Any:
-                raise RuntimeError("langfuse is broken")
-
-            return boom
 
     points = ["Revenue was $99m.", "Profit was $1m.", "No dividend."] if held else None
     outcomes = []
@@ -427,6 +564,37 @@ def test_langfuse_down_or_hanging_does_not_slow_or_fail_a_document(
     exports = [e for e in events(logs, "langfuse_unavailable") if e["op"] == "export"]
     assert exports and exports[0]["error"]
     assert all_rows(db)[0]["langfuse_trace_id"] in exports[0]["trace_ids"]
+
+
+def test_stopping_does_not_wait_for_a_hanging_send(
+    real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait limit is shorter than the send's own timeout, so only the limit can end it."""
+    monkeypatch.setattr(langfuse_tracer, "EXPORT_TIMEOUT_SECONDS", 4)
+    monkeypatch.setattr(langfuse_tracer, "WAIT_SECONDS", 0.3)
+    with capture_logs() as logs:
+        with slow_server({}, mode="hold", trickle_seconds=60) as server:
+            tracer = make_tracer(_keys(real, server.url))
+            with tracer.document_trace(
+                document_id=uuid.uuid4(),
+                asx_id=ID,
+                attempt=1,
+                provider="fake",
+                model=MODEL,
+                prompt_version="v1",
+                sha256="a",
+            ) as trace:
+                trace.finish("published")
+            start = time.monotonic()
+            tracer.flush()
+            tracer.shutdown()
+            stop_seconds = time.monotonic() - start
+        # Let the abandoned send end here, so its log line is not caught by another test.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and "export" not in {e.get("op") for e in logs}:
+            time.sleep(0.05)
+    assert stop_seconds < 2
+    assert {"flush", "shutdown", "export"} <= {e.get("op") for e in logs}
 
 
 def test_sdk_warnings_reach_structlog() -> None:

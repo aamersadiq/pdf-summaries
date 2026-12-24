@@ -170,7 +170,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 | review_reasons | jsonb | list of failed check names and details |
 | review_state | enum | not_needed, pending_review, approved, rejected |
 | reviewed_by / reviewed_at / review_note | text / timestamptz / text | null until reviewed; from Langfuse (user, comment) or the CLI |
-| langfuse_trace_id | text null | the latest attempt's Langfuse trace: a random id, stored when the trace starts and only while the claim is ours |
+| langfuse_trace_id | text null | the latest attempt's Langfuse trace: a random id, cleared by each claim, then stored when the trace starts and only while the claim is ours |
 | review_decision_score_id | text null | last Langfuse score applied; makes the sync idempotent |
 | is_published | bool, generated | see Statuses |
 | model | text null | |

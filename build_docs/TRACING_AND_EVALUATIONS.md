@@ -138,11 +138,11 @@ If the worker process is killed outright, the steps already sent are in Langfuse
 - token usage (input, output, cache reads), cost, latency, provider request ID;
 - any error, with the try number (`try`: 1 or 2, the second after an answer that did not fit the schema). Failed calls are generations too, at level ERROR. Retries inside a provider's own client are not shown one by one.
 
-**The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), which our stack does not publish. Neither the worker container nor a reviewer's browser can reach it. Attaching would need a third published port and one address that works from both places, which goes against the decision to publish only two ports. *Open:* the user can decide otherwise.
+**The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but with today's configuration it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), that neither the worker container nor a reviewer's browser can reach. Publishing MinIO's port would fix it; a reverse proxy on the existing web port might too (untested). *Open:* not decided.
 
 ### 2.3 Postgres mirror
 
-Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs (`langfuse_trace_id`, `langfuse_observation_id`; null when tracing is off). `documents.langfuse_trace_id` points to the latest trace. It is stored when the trace starts, and only while the claim is still ours. Trace IDs are random, never built from the document and attempt, because a rerun starts the attempts at 0 again. An ID can point to a trace that never arrived, if Langfuse was down. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL. The rows are written by the worker (`record_calls`) after each attempt, successful or not, so a retried document keeps the spend of its failed attempts.
+Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs (`langfuse_trace_id`, `langfuse_observation_id`; null when tracing is off). `documents.langfuse_trace_id` points to the latest trace. Each claim clears it, and it is stored when the trace starts, only while the claim is still ours. So an attempt without a trace never shows an older one's. IDs from the SDK that are not well formed are logged and left null. Trace IDs are random, never built from the document and attempt, because a rerun starts the attempts at 0 again. An ID can point to a trace that never arrived, if Langfuse was down. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL. The rows are written by the worker (`record_calls`) after each attempt, successful or not, so a retried document keeps the spend of its failed attempts.
 
 ### 2.4 Logs
 
@@ -424,7 +424,7 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 
 Settled in Task 4.1 (SDK 5.3.0, server 4.101.0):
 
-- **PDF attachments:** accepted by the API, but the upload address is not reachable in our stack. The trace carries `pdf_path` instead (§2.2).
+- **PDF attachments:** accepted by the API, but the upload address is unreachable with today's configuration. The trace carries `pdf_path` instead (§2.2).
 - **Adding to a queue:** find the queue by name with `GET /api/public/annotation-queues`, then `POST /api/public/annotation-queues/{id}/items` with the trace ID. Listing was run against the server; adding an item has only been tested against a stand-in, because the queue does not exist until Task 4.2.
 - **Listing scores since a time:** `GET /api/public/v3/scores` with `name=review_decision` and `fromTimestamp`, page by page with a cursor. Run against the server. The filter uses the score's own time, and the author is a Langfuse user ID, not a name. Task 4.2 must check whether editing a decision changes that time.
 

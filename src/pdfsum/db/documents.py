@@ -170,6 +170,7 @@ _CLAIM = text(
         locked_until = now() + make_interval(secs => :ttl),
         attempts = d.attempts + 1,
         started_at = now(),
+        langfuse_trace_id = NULL,
         last_error = CASE WHEN d.status = 'processing' THEN :err ELSE d.last_error END
     FROM next
     WHERE d.id = next.id
@@ -198,6 +199,7 @@ def claim_next(
 
     A ``processing`` row whose lock expired and which has used ``max_attempts`` is failed
     (``lock_expired``) and not returned. A reclaim below the cap also records ``lock_expired``.
+    A claim clears ``langfuse_trace_id``: the last attempt's trace says nothing about this one.
     ``Claimed.attempts`` is the fencing token: pass it to ``save_success`` and
     ``record_failed_attempt``.
     """

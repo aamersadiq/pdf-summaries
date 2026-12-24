@@ -73,6 +73,16 @@ class Recorder:
         return span
 
 
+class Broken:
+    """Every attribute is a call that raises, like an SDK that is wholly broken."""
+
+    def __getattr__(self, name: str) -> Any:
+        def boom(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError(f"langfuse is broken: {name}")
+
+        return boom
+
+
 def attr(span: ReadableSpan, key: str) -> Any:
     assert span.attributes is not None
     return span.attributes.get(key)
