@@ -54,7 +54,7 @@ Dashed means later or local-only. Each box says its name, its type in [brackets]
 
 **How to read the diagram.** The dashed boundary is the pdfsum app (the worker and the CLI share one codebase). Each light-blue box is a Python package under `src/pdfsum/`, named in [brackets].
 - **Worker loop:** the centre. On each scan it asks **Scanner and register** to find new, fully copied PDFs and record them. It then takes one waiting document at a time and runs the steps.
-- **Summariser:** builds the prompt from a versioned prompt file and sends the PDF through **LLM clients**. It splits large PDFs, then combines the parts. It returns structured JSON, from which it renders Markdown.
+- **Summariser:** builds the prompt from a versioned prompt file (`prompts/<name>_<version>.md`, loaded by `summarise/prompts.py`; the summary models are in `summarise/schema.py` and the Markdown is rendered by `summarise/render.py`) and sends the PDF through **LLM clients**. It splits large PDFs, then combines the parts. It returns structured JSON, from which it renders Markdown.
 - **LLM clients:** the only code that talks to a model: Claude in production, Ollama locally, and a fake one in unit tests. They also count tokens and cost.
 - **The three kinds of checker:**
   - **programmatic checks** (plain code: format, numbers, tone);
@@ -250,7 +250,7 @@ All configuration comes from the environment. `.env.example` documents every key
 | Announcement ID | `ASX_ID_PATTERN` (default `(?<!\d)(\d{8})(?!\d)`: exactly 8 ASCII digits in the filename; only the first capture group is used; more than one different match fails the file as `ambiguous_announcement_id`) |
 | Worker | `POLL_INTERVAL_SECONDS=30`, `FILE_STABLE_SECONDS=10`, `MAX_CONCURRENCY=4`, `MAX_ATTEMPTS=3`, `LOCK_TTL_SECONDS=900`, `HEARTBEAT_FILE=/tmp/pdfsum-worker.heartbeat` |
 | LLM provider | `LLM_PROVIDER` (`anthropic` \| `ollama` \| `fake`; `fake` writes a fixed placeholder summary (held back as `pending_review`, never published), for tests and the Phase 1 demo, and is the default until Task 2.5 switches it to `ollama`), `OLLAMA_BASE_URL`, `OLLAMA_SUMMARY_MODEL`, `OLLAMA_JUDGE_MODEL`, `OLLAMA_MAX_PAGES_PER_REQUEST=10` |
-| Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION` |
+| Models and prompts | `SUMMARY_MODEL`, `JUDGE_MODEL` (Claude), `PROMPT_VERSION`, `PROMPTS_DIR` (default `prompts`: where `prompts/<name>_<version>.md` is read from; the app image copies the folder to `/app/prompts`) |
 | Large documents | `MAX_PAGES_PER_REQUEST=100`, `SECTION_PAGES=40`, `LONG_DOC_PAGES=20` |
 | Evaluation | `JUDGE_SAMPLE_RATE=0.05` |
 | Langfuse | `LANGFUSE_ENABLED`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_REVIEW_QUEUE` (default "Summary review"), `REVIEW_SYNC_SECONDS=60` |

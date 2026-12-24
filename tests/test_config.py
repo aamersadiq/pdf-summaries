@@ -20,6 +20,7 @@ def test_defaults_match_env_example() -> None:
     assert s.llm_provider == "fake"  # until Task 2.5 builds the real summariser
     assert s.heartbeat_file == Path("/tmp/pdfsum-worker.heartbeat")
     assert s.langfuse_review_queue == "Summary review"
+    assert s.prompts_dir == Path("prompts")
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

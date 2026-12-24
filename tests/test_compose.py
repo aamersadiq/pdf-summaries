@@ -307,3 +307,9 @@ def test_postgres_host_port_is_a_compose_only_key_with_an_empty_default() -> Non
     text = ENV_EXAMPLE.read_text(encoding="utf-8")
     assert "\nPOSTGRES_HOST_PORT=\n" in text.split(marker)[1]
     assert "POSTGRES_HOST_PORT" not in text.split(marker)[0]
+
+
+def test_runtime_image_copies_prompts() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile.split("AS runtime")[1].split("AS dev-build")[0]
+    assert "COPY prompts ./prompts" in runtime

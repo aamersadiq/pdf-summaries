@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     summary_model: str = "claude-sonnet-5-5"
     judge_model: str = "claude-opus-5-5"
     prompt_version: str = "v1"
+    prompts_dir: Path = Path("prompts")
 
     # Large documents
     max_pages_per_request: int = 100
