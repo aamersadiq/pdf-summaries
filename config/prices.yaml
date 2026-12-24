@@ -1,0 +1,11 @@
+# USD per million tokens. Source: https://platform.claude.com/docs/en/about-claude/pricing
+# (Model pricing table), checked 2026-12-24. Update when Anthropic changes its prices.
+# A model that is not listed here (and any Ollama model) costs 0.
+claude-sonnet-5-5:
+  input: 2.00
+  output: 10.00
+  cache_read: 0.10
+claude-opus-5-5:
+  input: 4.00
+  output: 20.00
+  cache_read: 0.20

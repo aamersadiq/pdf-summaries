@@ -21,6 +21,7 @@ def test_defaults_match_env_example() -> None:
     assert s.heartbeat_file == Path("/tmp/pdfsum-worker.heartbeat")
     assert s.langfuse_review_queue == "Summary review"
     assert s.prompts_dir == Path("prompts")
+    assert s.prices_file == Path("config/prices.yaml")
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

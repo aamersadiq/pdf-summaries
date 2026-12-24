@@ -1,4 +1,17 @@
-"""The LLM interface. Task 1.7 adds the error types; Task 2.2 adds the rest."""
+"""The LLM interface: the one seam between the pipeline and any model.
+
+The Claude and Ollama adapters (Task 2.3) and the scripted fake (``fake.py``) all
+implement ``LLMClient``. Errors are split so the worker knows what to do with them.
+"""
+
+from pathlib import Path
+from typing import Literal, NamedTuple, Protocol, TypeVar
+
+from pydantic import BaseModel
+
+T = TypeVar("T", bound=BaseModel)
+
+CallKind = Literal["single", "section", "combine", "judge"]
 
 
 class TransientLLMError(Exception):
@@ -11,5 +24,82 @@ class TransientLLMError(Exception):
 class PermanentLLMError(Exception):
     """A model call failed in a way that will not change on retry (bad request, refusal).
 
-    The worker fails the document at once.
+    The worker fails the document at once. The message is a short reason code that
+    callers compare, for example ``"too_large"``. It is also available as ``.reason``;
+    ``str(exc) == exc.reason``.
     """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class SchemaError(Exception):
+    """The model answered, but not with JSON that fits the requested schema.
+
+    ``raw`` is the model's text; ``error`` says what was wrong with it.
+    """
+
+    def __init__(self, raw: str, error: str) -> None:
+        super().__init__(error)
+        self.raw = raw
+        self.error = error
+
+
+class PdfInput(NamedTuple):
+    """A page range (1-based, inclusive) of a PDF to send with the prompt."""
+
+    path: Path
+    first_page: int
+    last_page: int
+
+
+class Usage(NamedTuple):
+    """Token counts for one call."""
+
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+
+
+class LLMResult[R: BaseModel]:
+    """What one model call returns."""
+
+    def __init__(
+        self,
+        *,
+        parsed: R,
+        raw: str,
+        usage: Usage,
+        latency_ms: int,
+        model: str,
+        provider: str,
+        request_id: str | None = None,
+    ) -> None:
+        self.parsed: R = parsed
+        self.raw = raw
+        self.usage = usage
+        self.latency_ms = latency_ms
+        self.model = model
+        self.provider = provider
+        self.request_id = request_id
+
+
+class LLMClient(Protocol):
+    """One model provider. Raises ``TransientLLMError``, ``PermanentLLMError``, ``SchemaError``."""
+
+    provider: str
+
+    def generate(
+        self,
+        *,
+        kind: CallKind,
+        prompt: str,
+        schema: type[T],
+        model: str,
+        pdf: PdfInput | None = None,
+    ) -> LLMResult[T]: ...
+
+    def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:
+        """True if the whole PDF can go in one request (page and size limits)."""
+        ...

@@ -43,6 +43,7 @@ x-app-environment: &app-environment
   JUDGE_MODEL:
   PROMPT_VERSION:
   PROMPTS_DIR:
+  PRICES_FILE:
   MAX_PAGES_PER_REQUEST:
   SECTION_PAGES:
   LONG_DOC_PAGES:
@@ -245,6 +246,7 @@ services:
       JUDGE_MODEL:
       PROMPT_VERSION:
       PROMPTS_DIR:
+      PRICES_FILE:
       MAX_PAGES_PER_REQUEST:
       SECTION_PAGES:
       LONG_DOC_PAGES:

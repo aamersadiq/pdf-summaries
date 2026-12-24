@@ -313,3 +313,9 @@ def test_runtime_image_copies_prompts() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime = dockerfile.split("AS runtime")[1].split("AS dev-build")[0]
     assert "COPY prompts ./prompts" in runtime
+
+
+def test_runtime_image_copies_config() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile.split("AS runtime")[1].split("AS dev-build")[0]
+    assert "COPY config ./config" in runtime

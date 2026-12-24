@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     judge_model: str = "claude-opus-5-5"
     prompt_version: str = "v1"
     prompts_dir: Path = Path("prompts")
+    prices_file: Path = Path("config/prices.yaml")
 
     # Large documents
     max_pages_per_request: int = 100
