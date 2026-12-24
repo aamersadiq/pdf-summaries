@@ -2,8 +2,8 @@
 
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
-Last updated: 2026-12-24
-Status: proposal, part of the design awaiting approval. Decisions made with the user are marked *(user)*; everything else is Claude's proposal.
+Last updated: 2026-12-25
+Status: approved with the design. **Built so far:** tracing (§2) and the automatic checks (§3.2). **Still to come:** check scores in Langfuse, the review queue and decision sync (§4), the online judge (§3.3) and the test set (§3.4). Decisions made with the user are marked *(user)*.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
@@ -48,7 +48,7 @@ The process flow below marks where each kind of check happens and what each step
 
 *Walking through it:*
 1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped.
-2. **Register** (span `register`). Everything from here to "Save" sits inside one `summarise-document` trace, one trace per attempt. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, more than one different ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
+2. **Register** (span `register`). The trace itself starts when the row is claimed, one `summarise-document` trace per attempt, and ends after "Move". Registration happened in an earlier scan, before there was an attempt, so its span is short and shows what was stored, with the real time in `registered_at`. A file rejected or found to be a duplicate at registration has no trace, only a log line and its row. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, more than one different ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
 3. **Claim** (span `claim`). The worker locks the row and counts the attempt.
 4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`), failed calls included (outcome = the error class, with the error text; no tokens).
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
@@ -96,8 +96,8 @@ Every score is also saved in Postgres, which is the official record; Langfuse is
 
 ```
 summarise-document                         (trace)
-├─ register        span   ASX ID, SHA-256, duplicate check result
-├─ claim           span   attempt number, lock time
+├─ register        span   ASX ID, SHA-256, registered_at
+├─ claim           span   attempt number, locked_until
 ├─ summarise       span   path: single | split
 │  ├─ generation   single call         (or)
 │  ├─ generation   section 1 (pages 1–40)
@@ -111,7 +111,23 @@ summarise-document                         (trace)
 └─ move            span   destination path
 ```
 
-**Trace metadata (searchable in Langfuse):** `document_id`, `asx_announcement_id`, `attempt`, `provider` (anthropic or ollama), `model`, `prompt_version`, `page_count`, `content_sha256`, `announcement_type`.
+**Where the trace starts.** When the worker has claimed the row. Registration happens in an earlier scan, before any attempt exists, so `register` and `claim` are short spans that show what was stored; the real registration time is in `registered_at`. A file that is rejected or found to be a duplicate at registration never gets a trace.
+
+**Timings.** `summarise`, `checks`, `save`, `move` and every generation run live, so their start, end and latency are real, also for sections called at the same time. `format`, `numbers` and `tone` are written from the results once all three have run: they show about 0 ms, and the time is on `checks`.
+
+**How a trace ends.** Every way out of an attempt ends it, with metadata `outcome`:
+
+| `outcome` | Tag | Meaning |
+|---|---|---|
+| `published` | | All checks passed |
+| `held` | `held-for-review` | Saved, waiting for a person |
+| `duplicate` | | The same content succeeded meanwhile |
+| `failed` | `failed` | The attempt failed (level ERROR, with the reason). `will_retry` says if another attempt follows |
+| `claim_lost` | | Another worker took the document over (level WARNING) |
+
+If the worker process is killed outright, the steps already sent are in Langfuse but the root is missing. The next attempt gets its own trace.
+
+**Trace metadata (searchable in Langfuse):** `document_id`, `asx_announcement_id`, `attempt`, `provider` (anthropic or ollama), `model`, `prompt_version`, `page_count`, `content_sha256`, `announcement_type`, plus `original_name`, `pdf_path` and `outcome`.
 
 **Tags:** `provider:<name>`, `held-for-review` when held, `failed` when the attempt failed.
 
@@ -120,18 +136,18 @@ summarise-document                         (trace)
 - input: the prompt text and a reference to the pages sent (file SHA plus page range);
 - output: the JSON returned;
 - token usage (input, output, cache reads), cost, latency, provider request ID;
-- any error, with retry count.
+- any error, with the try number (`try`: 1 or 2, the second after an answer that did not fit the schema). Failed calls are generations too, at level ERROR. Retries inside a provider's own client are not shown one by one.
 
-**The PDF itself.** Proposed: attach the source PDF to the trace as a Langfuse media attachment, so a reviewer can open it next to the summary. Self-hosted Langfuse stores attachments in its own MinIO, so the file stays on our machine. *To verify in the build:* that Langfuse's media support accepts PDF attachments in our version. If it doesn't, the trace carries the file path and a review link instead.
+**The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), which our stack does not publish. Neither the worker container nor a reviewer's browser can reach it. Attaching would need a third published port and one address that works from both places, which goes against the decision to publish only two ports. *Open:* the user can decide otherwise.
 
 ### 2.3 Postgres mirror
 
-Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs. `documents.langfuse_trace_id` points to the latest trace. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL. The rows are written by the worker (`record_calls`) after each attempt, successful or not, so a retried document keeps the spend of its failed attempts.
+Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs (`langfuse_trace_id`, `langfuse_observation_id`; null when tracing is off). `documents.langfuse_trace_id` points to the latest trace. It is stored when the trace starts, and only while the claim is still ours. Trace IDs are random, never built from the document and attempt, because a rerun starts the attempts at 0 again. An ID can point to a trace that never arrived, if Langfuse was down. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL. The rows are written by the worker (`record_calls`) after each attempt, successful or not, so a retried document keeps the spend of its failed attempts.
 
 ### 2.4 Logs
 
 - Structured JSON on stdout (structlog).
-- Every line carries `document_id`, `stage`, `attempt` and **`trace_id`**, so a log line can be matched to its Langfuse trace.
+- Every line carries `document_id`, `stage`, `attempt` and **`trace_id`**, so a log line can be matched to its Langfuse trace. (`trace_id` is there from the claim to the end of the attempt, when tracing is on.)
 - Levels:
   - `info` for each step;
   - `warning` for retries and Langfuse being unreachable;
@@ -145,10 +161,15 @@ Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the 
 
 ### 2.6 How sending works
 
-- The Langfuse Python SDK (built on OpenTelemetry) batches in the background, so the worker never waits on it.
-- It flushes on graceful shutdown.
-- If Langfuse is unreachable, the batch is dropped after the SDK's retries and a warning is logged. The `llm_calls` table still has everything.
+Code: `src/pdfsum/tracing/` (`tracer.py` is the interface and the do-nothing tracer, `langfuse_tracer.py` the Langfuse one).
+
+- The Langfuse Python SDK (built on OpenTelemetry) batches in the background, so a document never waits on it.
+- Only our own spans are sent. The SDK gets a private OpenTelemetry provider, so spans of other libraries stay out.
+- **If Langfuse is down, failing or hanging,** the worker logs `langfuse_unavailable` (with `op`, and for a lost batch the trace IDs) and carries on. A batch gets 5 s, retries included, and is then dropped. The `llm_calls` table still has everything.
+- Calls that must wait for an answer (the queue, reading decisions, flush, shutdown) are given at most 4 s each.
+- `pdfsum run` and `pdfsum process` flush when they stop.
 - `LANGFUSE_ENABLED=false` turns sending off, for tests or offline work.
+- `LANGFUSE_ENABLED=true` with a missing key logs `tracing_off` once at start and sends nothing. Documents are processed as usual.
 
 ---
 
@@ -324,7 +345,7 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
    - A summary made by the fake summariser (`LLM_PROVIDER=fake`) is also held, with review reason `fake_summary`, so it is never published (user decision, 2026-12-24). It is a stand-in, not a model's work.
 2. **The reviewer opens the queue** and sees:
    - the summary;
-   - the source PDF (attachment, §2.2);
+   - the path of the source PDF (`pdf_path`, §2.2);
    - the failed check scores and judge comments explaining why it was held;
    - every model call.
 3. **They pick** `approve`, `reject` or `rerun`, add a comment if needed, and move to the next item.
@@ -387,7 +408,9 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 
 | What goes wrong | What happens |
 |---|---|
-| Langfuse down while processing | Documents carry on; traces for that time are lost from Langfuse but kept in `llm_calls`; warning logged |
+| Langfuse down, failing or hanging while processing | Documents carry on at full speed; traces for that time are lost from Langfuse, but the calls are kept in `llm_calls`; `langfuse_unavailable` logged |
+| Langfuse keys missing | `tracing_off` logged once at start; no traces; documents carry on |
+| Worker killed mid-document | That trace has no root span; the next attempt gets a new trace |
 | Langfuse down while reviewing | Held summaries stay held; the CLI backup works |
 | Langfuse down during `eval run` | The run finishes; results go to Postgres and the report; a warning says Langfuse wasn't updated |
 | Judge call fails (online) | Retried later; the document is unaffected |
@@ -399,6 +422,12 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 
 ## 8. To verify during the build
 
-- That Langfuse (our self-hosted version) accepts **PDF media attachments** on traces (§2.2).
-- The exact Langfuse API calls for **adding items to an annotation queue** and **listing scores since a time** (§4.2). The docs say queues are manageable through the API.
+Settled in Task 4.1 (SDK 5.3.0, server 4.101.0):
+
+- **PDF attachments:** accepted by the API, but the upload address is not reachable in our stack. The trace carries `pdf_path` instead (§2.2).
+- **Adding to a queue:** find the queue by name with `GET /api/public/annotation-queues`, then `POST /api/public/annotation-queues/{id}/items` with the trace ID. Listing was run against the server; adding an item has only been tested against a stand-in, because the queue does not exist until Task 4.2.
+- **Listing scores since a time:** `GET /api/public/v3/scores` with `name=review_decision` and `fromTimestamp`, page by page with a cursor. Run against the server. The filter uses the score's own time, and the author is a Langfuse user ID, not a name. Task 4.2 must check whether editing a decision changes that time.
+
+Still open:
+
 - How well the **local judge** (the local model, `lfm3-vl:2b-q4_K_M` by default) agrees with the Claude judge. This is for information only; it never gates.

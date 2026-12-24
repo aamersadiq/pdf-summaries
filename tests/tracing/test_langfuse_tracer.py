@@ -1,0 +1,396 @@
+"""The Langfuse tracer on its own: tree, timings, metadata, tags, scores and faults."""
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import UUID
+
+import pytest
+from langfuse import LangfuseGeneration, LangfuseSpan
+from opentelemetry import trace as otel_trace
+from structlog.testing import capture_logs
+from tests.tracing.helpers import MODEL, Recorder, attr, level, meta, parent_name, result, tags
+
+from pdfsum.tracing.langfuse_tracer import LangfuseTracer
+from pdfsum.tracing.tracer import TraceHandle, Tracer
+
+DOC = UUID("11111111-2222-3333-4444-555555555555")
+SHA = "ab" * 32
+
+
+def _trace(tracer: Tracer, **kw: Any) -> AbstractContextManager[TraceHandle]:
+    args: dict[str, Any] = {
+        "document_id": DOC,
+        "asx_id": "02791234",
+        "attempt": 2,
+        "provider": "anthropic",
+        "model": MODEL,
+        "prompt_version": "v1",
+        "sha256": SHA,
+        "original_name": "BHP.pdf",
+        **kw,
+    }
+    return tracer.document_trace(**args)
+
+
+@pytest.fixture
+def rec() -> Recorder:
+    return Recorder()
+
+
+def test_trace_carries_session_tags_and_metadata(rec: Recorder) -> None:
+    with _trace(rec.tracer) as trace:
+        trace.update(page_count=7)
+        trace.attach_pdf(Path("in/BHP.pdf"))
+        trace.attach_pdf(Path("done/BHP.pdf"))
+        with trace.span("claim", attempt=2):
+            pass
+        trace.finish("published", output={"headline": "x"})
+
+    root, claim = rec.one("summarise-document"), rec.one("claim")
+    assert root.parent is None
+    assert trace.trace_id == f"{root.context.trace_id:032x}"
+    for span in (root, claim):
+        assert attr(span, "session.id") == str(DOC)
+        assert attr(span, "langfuse.trace.name") == "summarise-document"
+        assert tags(span) == ["provider:anthropic"]
+    expected = {
+        "document_id": str(DOC),
+        "asx_announcement_id": "02791234",
+        "attempt": 2,
+        "provider": "anthropic",
+        "model": MODEL,
+        "prompt_version": "v1",
+        "content_sha256": SHA,
+        "page_count": 7,
+        "pdf_path": str(Path("done/BHP.pdf")),
+        "outcome": "published",
+    }
+    assert {k: meta(root, k) for k in expected} == expected
+    assert json.loads(attr(root, "langfuse.observation.output")) == {"headline": "x"}
+    assert level(root) is None
+
+
+def test_trace_ids_are_random_even_for_the_same_attempt(rec: Recorder) -> None:
+    ids = set()
+    for _ in range(3):
+        with _trace(rec.tracer) as trace:
+            ids.add(trace.trace_id)
+    assert len(ids) == 3 and None not in ids
+
+
+@pytest.mark.parametrize(
+    ("outcome", "tag", "expected_level"),
+    [
+        ("failed", "failed", "ERROR"),
+        ("held", "held-for-review", None),
+        ("claim_lost", None, "WARNING"),
+        ("duplicate", None, None),
+    ],
+)
+def test_outcome_sets_tag_and_level(
+    rec: Recorder, outcome: Any, tag: str | None, expected_level: str | None
+) -> None:
+    with _trace(rec.tracer) as trace:
+        trace.finish(outcome, error="why" if expected_level else None)
+    root = rec.one("summarise-document")
+    assert tags(root) == ["provider:anthropic", *([tag] if tag else [])]
+    assert level(root) == expected_level
+    assert meta(root, "outcome") == outcome
+
+
+def test_an_escaping_exception_ends_the_trace_as_failed(rec: Recorder) -> None:
+    with (
+        pytest.raises(RuntimeError, match="database gone"),
+        _trace(rec.tracer) as trace,
+        trace.span("save"),
+    ):
+        raise RuntimeError("database gone")
+    root, save = rec.one("summarise-document"), rec.one("save")
+    assert "failed" in tags(root) and level(root) == level(save) == "ERROR"
+    assert "database gone" in attr(root, "langfuse.observation.status_message")
+
+
+def test_an_exception_after_the_outcome_keeps_the_outcome(rec: Recorder) -> None:
+    """The summary is saved, then the move crashes: the attempt itself did not fail."""
+    with pytest.raises(RuntimeError), _trace(rec.tracer) as trace:
+        trace.finish("published")
+        raise RuntimeError("late")
+    root = rec.one("summarise-document")
+    assert "failed" not in tags(root) and meta(root, "outcome") == "published"
+    assert level(root) == "ERROR"
+
+
+def test_generations_from_threads_nest_under_their_step_with_real_times(rec: Recorder) -> None:
+    waits = [0.05, 0.25]
+
+    with _trace(rec.tracer) as trace, trace.span("summarise") as step:
+
+        def call(i: int) -> str | None:
+            gen = step.generation(f"section {i}", model=MODEL, prompt=f"p{i}", pages=(i, i))
+            time.sleep(waits[i])
+            gen.succeed(result(), Decimal("0.004005"))
+            return gen.observation_id
+
+        with ThreadPoolExecutor(2) as pool:
+            ids = list(pool.map(call, range(2)))
+
+    spans = rec.spans()
+    for i, wait in enumerate(waits):
+        gen = rec.one(f"section {i}")
+        assert parent_name(spans, gen) == "summarise"
+        assert ids[i] == f"{gen.context.span_id:016x}"
+        assert attr(gen, "session.id") == str(DOC)
+        assert gen.start_time and gen.end_time
+        took = (gen.end_time - gen.start_time) / 1e9
+        assert wait * 0.9 <= took < wait + 1
+    first, second = rec.one("section 0"), rec.one("section 1")
+    assert first.end_time and second.start_time and second.start_time < first.end_time  # overlap
+
+
+def test_generation_records_the_call(rec: Recorder) -> None:
+    with _trace(rec.tracer) as trace, trace.span("summarise") as step:
+        gen = step.generation("single", model=MODEL, prompt="the prompt", pages=(1, 3), kind="x")
+        gen.succeed(result(), Decimal("0.004005"))
+    span = rec.one("single")
+    assert attr(span, "langfuse.observation.type") == "generation"
+    assert attr(span, "langfuse.observation.model.name") == MODEL
+    assert "the prompt" in attr(span, "langfuse.observation.input")
+    assert "ABC half-year result" in attr(span, "langfuse.observation.output")
+    assert json.loads(attr(span, "langfuse.observation.usage_details")) == {
+        "input": 1000,
+        "output": 200,
+        "cache_read_input_tokens": 50,
+    }
+    assert json.loads(attr(span, "langfuse.observation.cost_details")) == {"total": 0.004005}
+    assert meta(span, "pages") == "1-3" and meta(span, "content_sha256") == SHA
+    assert meta(span, "prompt_version") == "v1" and meta(span, "provider") == "anthropic"
+    assert meta(span, "provider_request_id") == "req_1" and meta(span, "kind") == "x"
+
+
+def test_failed_call_is_a_generation_with_its_error(rec: Recorder) -> None:
+    with _trace(rec.tracer) as trace:
+        gen = trace.generation("single", model=MODEL, prompt="p")
+        gen.fail("not JSON", "SchemaError", output="{oops")
+    span = rec.one("single")
+    assert level(span) == "ERROR"
+    assert attr(span, "langfuse.observation.status_message") == "SchemaError: not JSON"
+    assert attr(span, "langfuse.observation.output") == "{oops"
+    assert meta(span, "error_type") == "SchemaError"
+
+
+def test_other_libraries_spans_are_neither_sent_nor_parents(rec: Recorder) -> None:
+    """Our provider is private: the global one is untouched and foreign spans stay out."""
+    assert isinstance(otel_trace.get_tracer_provider(), otel_trace.ProxyTracerProvider)
+    assert rec.client._resources is not None
+    provider = rec.client._resources.tracer_provider
+    assert provider is not None
+    foreign = provider.get_tracer("some.http.library")
+    with foreign.start_as_current_span("GET /"), _trace(rec.tracer) as trace:
+        with trace.span("claim"):
+            pass
+    assert {s.name for s in rec.spans()} == {"summarise-document", "claim"}
+    assert rec.one("summarise-document").parent is None
+
+
+# --- faults ---
+
+
+class Broken:
+    """Every attribute is a call that raises, like an SDK that is wholly broken."""
+
+    def __getattr__(self, name: str) -> Any:
+        def boom(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError(f"langfuse is broken: {name}")
+
+        return boom
+
+
+def _use_everything(tracer: Tracer) -> None:
+    with _trace(tracer) as trace:
+        trace.update(page_count=1)
+        trace.attach_pdf(Path("x.pdf"))
+        with trace.span("summarise", a=1) as step:
+            step.generation("single", model="m", prompt="p").succeed(result(), Decimal(0))
+            step.generation("single", model="m", prompt="p").fail("e", "E")
+            step.update(b=2)
+            step.error("bad")
+        trace.generation("single", model="m", prompt="p").fail("e", "E")
+        trace.finish("held", output={"a": 1})
+    tracer.score(trace_id="a" * 32, name="format", value=True)
+    tracer.add_to_review_queue("a" * 32)
+    assert tracer.review_decisions_since(datetime.now(UTC)) == []
+    tracer.flush()
+    tracer.shutdown()
+
+
+def test_every_method_survives_a_broken_sdk() -> None:
+    client: Any = Broken()
+    with capture_logs() as logs:
+        _use_everything(LangfuseTracer(client, review_queue="q"))
+    ops = {e["op"] for e in logs if e["event"] == "langfuse_unavailable"}
+    assert {"document_trace", "score", "add_to_review_queue", "review_decisions_since"} <= ops
+    assert {"flush", "shutdown"} <= ops
+    assert all(e["log_level"] == "warning" for e in logs)
+
+
+def test_every_method_survives_an_sdk_that_breaks_after_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rec = Recorder(wait_seconds=0.2)
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("broken later")
+
+    for cls in (LangfuseSpan, LangfuseGeneration):
+        for method in ("update", "end", "start_observation"):
+            monkeypatch.setattr(cls, method, boom)
+    with capture_logs() as logs:
+        _use_everything(rec.tracer)
+    assert {"update", "end", "span", "generation"} <= {
+        e["op"] for e in logs if e["event"] == "langfuse_unavailable"
+    }
+
+
+def test_a_hanging_sdk_call_is_cut_off() -> None:
+    def hang(*_a: Any, **_k: Any) -> None:
+        time.sleep(5)
+
+    client: Any = SimpleNamespace(
+        flush=hang,
+        shutdown=hang,
+        api=SimpleNamespace(annotation_queues=SimpleNamespace(list_queues=hang)),
+    )
+    tracer = LangfuseTracer(client, review_queue="q", wait_seconds=0.1)
+    start = time.monotonic()
+    with capture_logs() as logs:
+        tracer.add_to_review_queue("a" * 32)
+        tracer.flush()
+        tracer.shutdown()
+    assert time.monotonic() - start < 2
+    assert [e["op"] for e in logs] == ["add_to_review_queue", "flush", "shutdown"]
+
+
+# --- scores and the queue ---
+
+
+class FakeApi:
+    def __init__(self) -> None:
+        self.items: list[tuple[str, str, str]] = []
+        self.queue_lists = 0
+        self.score_pages: list[Any] = []
+        self.score_calls: list[dict[str, Any]] = []
+        self.annotation_queues = SimpleNamespace(
+            list_queues=self._list_queues, create_queue_item=self._create_item
+        )
+        self.scores = SimpleNamespace(get_many=self._scores)
+
+    def _list_queues(self, *, page: int, **_k: Any) -> Any:
+        self.queue_lists += 1
+        names = {1: ["Other"], 2: ["Summary review"]}[page]
+        return SimpleNamespace(
+            data=[SimpleNamespace(id=f"id-{n}", name=n) for n in names],
+            meta=SimpleNamespace(total_pages=2),
+        )
+
+    def _create_item(self, queue_id: str, *, object_id: str, object_type: str, **_k: Any) -> None:
+        self.items.append((queue_id, object_id, str(object_type)))
+
+    def _scores(self, **kw: Any) -> Any:
+        self.score_calls.append(kw)
+        return self.score_pages[len(self.score_calls) - 1]
+
+
+def _with_api(api: FakeApi, queue: str = "Summary review") -> LangfuseTracer:
+    client: Any = SimpleNamespace(api=api)
+    return LangfuseTracer(client, review_queue=queue)
+
+
+def test_add_to_review_queue_finds_the_queue_by_name_once() -> None:
+    api = FakeApi()
+    tracer = _with_api(api)
+    tracer.add_to_review_queue("t1")
+    tracer.add_to_review_queue("t2")
+    assert api.items == [
+        ("id-Summary review", "t1", "TRACE"),
+        ("id-Summary review", "t2", "TRACE"),
+    ]
+    assert api.queue_lists == 2  # two pages, read once
+
+
+def test_a_missing_queue_is_reported() -> None:
+    api = FakeApi()
+    with capture_logs() as logs:
+        _with_api(api, "Nope").add_to_review_queue("t1")
+    assert api.items == []
+    (entry,) = logs
+    assert entry["op"] == "add_to_review_queue" and "Nope" in entry["error"]
+
+
+def _score(sid: str, value: str, at: datetime, **kw: Any) -> Any:
+    return SimpleNamespace(
+        id=sid,
+        value=value,
+        timestamp=at,
+        comment=kw.get("comment"),
+        author_user_id=kw.get("author"),
+        subject=kw.get("subject", SimpleNamespace(kind="trace", id=f"trace-{sid}")),
+    )
+
+
+def test_review_decisions_are_paged_filtered_and_sorted() -> None:
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+    api = FakeApi()
+    api.score_pages = [
+        SimpleNamespace(
+            data=[
+                _score("b", "reject", now + timedelta(minutes=2), author="u1", comment="no"),
+                _score("x", "maybe", now),
+            ],
+            meta=SimpleNamespace(cursor="next"),
+        ),
+        SimpleNamespace(
+            data=[
+                _score("a", "approve", now),
+                _score("s", "approve", now, subject=SimpleNamespace(kind="session", id="s")),
+                _score(
+                    "o",
+                    "rerun",
+                    now + timedelta(minutes=1),
+                    subject=SimpleNamespace(kind="observation", id="ob", trace_id="trace-o"),
+                ),
+            ],
+            meta=SimpleNamespace(cursor=None),
+        ),
+    ]
+    with capture_logs() as logs:
+        found = _with_api(api).review_decisions_since(now)
+    assert [(s.score_id, s.trace_id, s.value) for s in found] == [
+        ("a", "trace-a", "approve"),
+        ("o", "trace-o", "rerun"),
+        ("b", "trace-b", "reject"),
+    ]
+    assert (found[2].author, found[2].comment) == ("u1", "no") and found[0].author == ""
+    assert [c["cursor"] for c in api.score_calls] == [None, "next"]
+    assert all(c["name"] == "review_decision" for c in api.score_calls)
+    assert api.score_calls[0]["from_timestamp"] == now
+    assert [e["score_id"] for e in logs if e["event"] == "review_score_ignored"] == ["x", "s"]
+
+
+@pytest.mark.parametrize(
+    ("value", "sent", "data_type"),
+    [(True, True, "BOOLEAN"), ("unverifiable", "unverifiable", "CATEGORICAL"), (4, 4, "NUMERIC")],
+)
+def test_score_types(value: Any, sent: Any, data_type: str) -> None:
+    calls: list[dict[str, Any]] = []
+    client: Any = SimpleNamespace(create_score=lambda **kw: calls.append(kw))
+    LangfuseTracer(client, review_queue="q").score(trace_id="t", name="n", value=value, comment="c")
+    assert calls == [
+        {"trace_id": "t", "name": "n", "value": sent, "data_type": data_type, "comment": "c"}
+    ]

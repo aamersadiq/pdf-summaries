@@ -1,0 +1,563 @@
+"""Sends traces and scores to the self-hosted Langfuse (SDK 5, built on OpenTelemetry).
+
+How Langfuse is kept from breaking or slowing a document:
+
+- Starting and ending a span only touches memory. The SDK's background thread does the sending,
+  with ``EXPORT_TIMEOUT_SECONDS`` per batch and a bounded queue (spans are dropped when full).
+- The few calls that wait on the network (the queue, reading scores, flush, shutdown) run in a
+  daemon thread that is given ``WAIT_SECONDS`` and then left behind.
+- Every SDK call is wrapped. A failure logs ``langfuse_unavailable`` and nothing is raised.
+- The SDK swallows background failures, so the exporter is wrapped to log them too, and the
+  SDK's own log messages are passed on to structlog.
+
+The OpenTelemetry provider is private to this client. The SDK would otherwise register a
+global one, and other libraries' spans would be sent to Langfuse.
+"""
+
+import base64
+import logging
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Literal, get_args
+from uuid import UUID
+
+import structlog
+from langfuse import Langfuse, LangfuseGeneration, LangfuseSpan, propagate_attributes
+from langfuse import __version__ as langfuse_version
+from langfuse.api import AnnotationQueueObjectType
+from langfuse.span_filter import is_langfuse_span
+from opentelemetry import context as otel_context
+from opentelemetry.context import Context
+from opentelemetry.exporter.otlp.proto.http import Compression
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+
+from pdfsum.config import Settings
+from pdfsum.llm.base import LLMResult
+from pdfsum.review.service import Decision
+from pdfsum.tracing.tracer import (
+    NOOP_HANDLE,
+    GenerationHandle,
+    NoopTracer,
+    Outcome,
+    ReviewScore,
+    SpanHandle,
+    TraceHandle,
+    Tracer,
+)
+
+log = structlog.get_logger()
+
+DOCUMENT_TRACE = "summarise-document"
+REVIEW_SCORE = "review_decision"
+
+EXPORT_TIMEOUT_SECONDS = 5
+"""One background send, its retries included; also each read of the Langfuse API."""
+WAIT_SECONDS = 4.0
+"""The longest the caller waits on Langfuse. Flush plus shutdown stay inside the 10 s that
+Docker allows between SIGTERM and SIGKILL."""
+
+_PAGE = 100
+_OUTCOME_TAGS: dict[Outcome, str] = {"failed": "failed", "held": "held-for-review"}
+_OUTCOME_LEVELS: dict[Outcome, Literal["ERROR", "WARNING"]] = {
+    "failed": "ERROR",
+    "claim_lost": "WARNING",
+}
+
+
+def _unavailable(op: str, error: object, **extra: Any) -> None:
+    text = f"{type(error).__name__}: {error}" if isinstance(error, Exception) else str(error)
+    log.warning("langfuse_unavailable", op=op, error=text, **extra)
+
+
+@contextmanager
+def _guard(op: str) -> Iterator[None]:
+    """Log any error of the block and carry on after it."""
+    try:
+        yield
+    except Exception as exc:
+        _unavailable(op, exc)
+
+
+@contextmanager
+def _attached(context: Context) -> Iterator[None]:
+    """Run the block in this OpenTelemetry context, whatever thread it is on."""
+    token = otel_context.attach(context)
+    try:
+        yield
+    finally:
+        otel_context.detach(token)
+
+
+# --- handles ---
+
+
+class _Attempt:
+    """What every span of one trace shares."""
+
+    def __init__(self, context: Context, provider: str, prompt_version: str, sha256: str) -> None:
+        # Holds the session, trace name and tags, with the root as the current span.
+        self.context = context
+        self.provider = provider
+        self.prompt_version = prompt_version
+        self.sha256 = sha256
+
+
+class _Generation:
+    def __init__(self, observation: LangfuseGeneration) -> None:
+        self._observation = observation
+        self.trace_id: str | None = observation.trace_id
+        self.observation_id: str | None = observation.id
+
+    def succeed(self, result: LLMResult[Any], cost_usd: Decimal) -> None:
+        with _guard("update"):
+            self._observation.update(
+                output=result.raw,
+                model=result.model,
+                usage_details={
+                    "input": result.usage.input_tokens,
+                    "output": result.usage.output_tokens,
+                    "cache_read_input_tokens": result.usage.cache_read_tokens,
+                },
+                cost_details={"total": float(cost_usd)},
+                metadata={"provider_request_id": result.request_id},
+            )
+        self._end()
+
+    def fail(self, error: str, error_type: str, output: str | None = None) -> None:
+        with _guard("update"):
+            self._observation.update(
+                output=output,
+                level="ERROR",
+                status_message=f"{error_type}: {error}",
+                metadata={"error_type": error_type},
+            )
+        self._end()
+
+    def _end(self) -> None:
+        with _guard("end"):
+            self._observation.end()
+
+
+class _Span:
+    def __init__(self, observation: LangfuseSpan, attempt: _Attempt) -> None:
+        self._observation = observation
+        self._attempt = attempt
+
+    @contextmanager
+    def _child(self, name: str, metadata: dict[str, Any]) -> Iterator[SpanHandle]:
+        child: _Span | None = None
+        with _guard("span"), _attached(self._attempt.context):
+            child = _Span(
+                self._observation.start_observation(name=name, as_type="span", metadata=metadata),
+                self._attempt,
+            )
+        if child is None:
+            yield NOOP_HANDLE
+            return
+        try:
+            yield child
+        except BaseException as exc:
+            child.error(f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            child._end()
+
+    def span(self, name: str, **metadata: Any) -> AbstractContextManager[SpanHandle]:
+        return self._child(name, metadata)
+
+    def generation(
+        self,
+        name: str,
+        *,
+        model: str,
+        prompt: str,
+        pages: tuple[int, int] | None = None,
+        **metadata: Any,
+    ) -> GenerationHandle:
+        with _guard("generation"), _attached(self._attempt.context):
+            return _Generation(
+                self._observation.start_observation(
+                    name=name,
+                    as_type="generation",
+                    model=model,
+                    input=prompt,
+                    metadata={
+                        **metadata,
+                        "pages": None if pages is None else f"{pages[0]}-{pages[1]}",
+                        "content_sha256": self._attempt.sha256,
+                        "provider": self._attempt.provider,
+                        "prompt_version": self._attempt.prompt_version,
+                    },
+                )
+            )
+        return NOOP_HANDLE
+
+    def update(self, **metadata: Any) -> None:
+        with _guard("update"):
+            self._observation.update(metadata=metadata)
+
+    def error(self, message: str) -> None:
+        with _guard("update"):
+            self._observation.update(level="ERROR", status_message=message)
+
+    def _end(self) -> None:
+        with _guard("end"):
+            self._observation.end()
+
+
+class _Trace(_Span):
+    def __init__(self, observation: LangfuseSpan, attempt: _Attempt) -> None:
+        super().__init__(observation, attempt)
+        self.trace_id: str | None = observation.trace_id
+        self._finished = False
+
+    def attach_pdf(self, path: Path) -> None:
+        # Not a Langfuse media attachment: the upload address Langfuse hands out is not
+        # reachable in this stack (TRACING_AND_EVALUATIONS.md §2.2).
+        self.update(pdf_path=str(path))
+
+    def finish(self, outcome: Outcome, *, error: str | None = None, output: Any = None) -> None:
+        self._finished = True
+        with _guard("update"):
+            self._observation.update(
+                metadata={"outcome": outcome},
+                output=output,
+                level=_OUTCOME_LEVELS.get(outcome),
+                status_message=error,
+            )
+        tag = _OUTCOME_TAGS.get(outcome)
+        if tag is not None:
+            # Entering this sets the tags (the provider's and this one) on the root span.
+            with (
+                _guard("update"),
+                _attached(self._attempt.context),
+                propagate_attributes(tags=[tag]),
+            ):
+                pass
+
+    def crashed(self, exc: BaseException) -> None:
+        """An exception left the attempt. It failed, unless its outcome is already recorded."""
+        message = f"{type(exc).__name__}: {exc}"
+        if self._finished:
+            self.error(message)
+        else:
+            self.finish("failed", error=message)
+
+
+# --- the tracer ---
+
+
+class LangfuseTracer:
+    def __init__(
+        self, client: Langfuse, *, review_queue: str, wait_seconds: float = WAIT_SECONDS
+    ) -> None:
+        self._client = client
+        self._review_queue = review_queue
+        self._wait_seconds = wait_seconds
+        self._queue_id: str | None = None
+
+    @contextmanager
+    def _document_trace(self, attempt: int, metadata: dict[str, Any]) -> Iterator[TraceHandle]:
+        trace: _Trace | None = None
+        provider = str(metadata["provider"])
+        with (
+            _guard("document_trace"),
+            _attached(Context()),  # a clean one: no other library's span becomes our parent
+            propagate_attributes(
+                session_id=metadata["document_id"],
+                trace_name=DOCUMENT_TRACE,
+                tags=[f"provider:{provider}"],
+            ),
+            self._client.start_as_current_observation(
+                name=DOCUMENT_TRACE,
+                as_type="span",
+                end_on_exit=False,
+                input={"file": metadata["original_name"], "attempt": attempt},
+                metadata=metadata,
+            ) as root,
+        ):
+            trace = _Trace(
+                root,
+                _Attempt(
+                    otel_context.get_current(),
+                    provider,
+                    metadata["prompt_version"],
+                    metadata["content_sha256"],
+                ),
+            )
+        if trace is None:
+            yield NOOP_HANDLE
+            return
+        try:
+            yield trace
+        except BaseException as exc:
+            trace.crashed(exc)
+            raise
+        finally:
+            trace._end()
+
+    def document_trace(
+        self,
+        *,
+        document_id: UUID,
+        asx_id: str,
+        attempt: int,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+        original_name: str = "",
+        page_count: int | None = None,
+    ) -> AbstractContextManager[TraceHandle]:
+        return self._document_trace(
+            attempt,
+            {
+                "document_id": str(document_id),
+                "asx_announcement_id": asx_id,
+                "original_name": original_name,
+                "attempt": attempt,
+                "provider": provider,
+                "model": model,
+                "prompt_version": prompt_version,
+                "content_sha256": sha256,
+                "page_count": page_count,
+            },
+        )
+
+    def score(
+        self, *, trace_id: str, name: str, value: float | str | bool, comment: str | None = None
+    ) -> None:
+        with _guard("score"):  # only queued here; the SDK sends it in the background
+            if isinstance(value, str):
+                self._client.create_score(
+                    trace_id=trace_id,
+                    name=name,
+                    value=value,
+                    data_type="CATEGORICAL",
+                    comment=comment,
+                )
+            else:
+                self._client.create_score(
+                    trace_id=trace_id,
+                    name=name,
+                    value=value,
+                    data_type="BOOLEAN" if isinstance(value, bool) else "NUMERIC",
+                    comment=comment,
+                )
+
+    def add_to_review_queue(self, trace_id: str) -> None:
+        def add() -> None:
+            self._client.api.annotation_queues.create_queue_item(
+                self._find_queue(),
+                object_id=trace_id,
+                object_type=AnnotationQueueObjectType.TRACE,
+                request_options={"max_retries": 0},
+            )
+
+        self._bounded("add_to_review_queue", add)
+
+    def _find_queue(self) -> str:
+        page = 1
+        while self._queue_id is None:
+            queues = self._client.api.annotation_queues.list_queues(
+                page=page, limit=_PAGE, request_options={"max_retries": 0}
+            )
+            for queue in queues.data:
+                if queue.name == self._review_queue:
+                    self._queue_id = queue.id
+            if self._queue_id is None and page >= queues.meta.total_pages:
+                raise LookupError(f"Langfuse has no annotation queue named {self._review_queue!r}")
+            page += 1
+        return self._queue_id
+
+    def review_decisions_since(self, since: datetime) -> list[ReviewScore]:
+        return self._bounded("review_decisions_since", lambda: self._read_decisions(since)) or []
+
+    def _read_decisions(self, since: datetime) -> list[ReviewScore]:
+        found: list[ReviewScore] = []
+        cursor: str | None = None
+        while True:
+            page = self._client.api.scores.get_many(
+                name=REVIEW_SCORE,
+                fields="details,subject,annotation",
+                from_timestamp=since,
+                limit=_PAGE,
+                cursor=cursor,
+                request_options={"max_retries": 0},
+            )
+            for score in page.data:
+                decision = _decision(score)
+                if decision is None:
+                    log.warning("review_score_ignored", score_id=score.id, value=score.value)
+                else:
+                    found.append(decision)
+            cursor = page.meta.cursor
+            if not cursor:
+                return sorted(found, key=lambda s: s.created_at)
+
+    def flush(self) -> None:
+        self._bounded("flush", lambda: self._client.flush())
+
+    def shutdown(self) -> None:
+        self._bounded("shutdown", lambda: self._client.shutdown())
+
+    def _bounded[R](self, op: str, call: Callable[[], R]) -> R | None:
+        """Run ``call`` in a daemon thread and wait at most ``wait_seconds`` for it."""
+        done: list[R] = []
+
+        def run() -> None:
+            with _guard(op):
+                done.append(call())
+
+        with _guard(op):
+            thread = threading.Thread(target=run, name=f"langfuse-{op}", daemon=True)
+            thread.start()
+            thread.join(self._wait_seconds)
+            if thread.is_alive():
+                _unavailable(op, f"no answer within {self._wait_seconds:g} s")
+        return done[0] if done else None
+
+
+def _decision(score: Any) -> ReviewScore | None:
+    """None if the score is not a decision on a trace."""
+    subject = score.subject
+    kind = getattr(subject, "kind", None)
+    trace_id = (
+        subject.id if kind == "trace" else subject.trace_id if kind == "observation" else None
+    )
+    if trace_id is None or score.value not in get_args(Decision):
+        return None
+    return ReviewScore(
+        score_id=score.id,
+        trace_id=trace_id,
+        value=score.value,
+        author=score.author_user_id or "",
+        comment=score.comment,
+        created_at=score.timestamp,
+    )
+
+
+# --- background failures ---
+
+
+class _SdkLogs(logging.Handler):
+    """Passes the SDK's own warnings to structlog instead of printing them as plain text.
+
+    The exporter explains a failed send only in its log. That text is kept in ``reason`` for
+    ``_ReportingExporter``, which logs the failure once, with the traces it lost.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.reason: str | None = None
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            if record.name.startswith("opentelemetry.exporter"):
+                self.reason = record.getMessage()
+            else:
+                _unavailable("sdk", record.getMessage())
+        except Exception:
+            self.handleError(record)
+
+
+_sdk_logs = _SdkLogs()
+
+
+def _route_sdk_logs() -> None:
+    for name in ("langfuse", "opentelemetry"):
+        logger = logging.getLogger(name)
+        if _sdk_logs not in logger.handlers:
+            logger.addHandler(_sdk_logs)
+        logger.propagate = False
+
+
+class _ReportingExporter(SpanExporter):
+    """The OTLP exporter, with failures logged. It runs in the SDK's background thread."""
+
+    def __init__(self, inner: SpanExporter) -> None:
+        self._inner = inner
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        _sdk_logs.reason = None
+        error: object
+        try:
+            result = self._inner.export(spans)
+            error = _sdk_logs.reason or "the send failed"
+        except Exception as exc:
+            result, error = SpanExportResult.FAILURE, exc
+        if result is not SpanExportResult.SUCCESS:
+            traces = sorted({f"{s.context.trace_id:032x}" for s in spans if s.context})
+            _unavailable("export", error, spans_lost=len(spans), trace_ids=traces)
+        return result
+
+    def shutdown(self) -> None:
+        self._inner.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self._inner.force_flush(timeout_millis)
+
+
+# --- set-up ---
+
+
+def _make_client(settings: Settings) -> Langfuse:
+    public_key = settings.langfuse_public_key
+    secret_key = settings.langfuse_secret_key.get_secret_value()
+    host = settings.langfuse_host.rstrip("/")
+    _route_sdk_logs()
+    # The same endpoint and headers as the SDK's default exporter, which cannot be wrapped.
+    credentials = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
+    exporter = OTLPSpanExporter(
+        endpoint=f"{host}/api/public/otel/v1/traces",
+        headers={
+            "Authorization": f"Basic {credentials}",
+            "x-langfuse-sdk-name": "python",
+            "x-langfuse-sdk-version": langfuse_version,
+            "x-langfuse-public-key": public_key,
+            "x-langfuse-ingestion-version": "4",
+        },
+        timeout=EXPORT_TIMEOUT_SECONDS,
+        compression=Compression.Gzip,
+    )
+    return Langfuse(
+        public_key=public_key,
+        secret_key=secret_key,
+        base_url=host,
+        timeout=EXPORT_TIMEOUT_SECONDS,
+        tracer_provider=TracerProvider(sampler=ALWAYS_ON, shutdown_on_exit=False),
+        should_export_span=is_langfuse_span,
+        span_exporter=_ReportingExporter(exporter),
+    )
+
+
+def make_tracer(settings: Settings) -> Tracer:
+    """The tracer for these settings. Never raises: without Langfuse, documents still run.
+
+    ``LANGFUSE_ENABLED=true`` without both keys logs ``tracing_off`` once and traces nothing.
+    Call it from an entry point only (the CLI), so tests never reach a real Langfuse.
+    """
+    if not settings.langfuse_enabled:
+        return NoopTracer()
+    if not settings.langfuse_public_key or not settings.langfuse_secret_key.get_secret_value():
+        log.warning(
+            "tracing_off",
+            reason="LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY is empty",
+            hint="Run `docker compose run --rm init`, or set LANGFUSE_ENABLED=false.",
+        )
+        return NoopTracer()
+    try:
+        client = _make_client(settings)
+    except Exception as exc:
+        _unavailable("start", exc)
+        return NoopTracer()
+    return LangfuseTracer(
+        client, review_queue=settings.langfuse_review_queue, wait_seconds=WAIT_SECONDS
+    )

@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Collection, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 from uuid import UUID
@@ -133,6 +134,11 @@ class Claimed(NamedTuple):
     asx_id: str
     attempts: int
     page_count: int | None
+    # What registration and the claim stored, for the trace.
+    original_name: str = ""
+    content_sha256: str = ""
+    registered_at: datetime | None = None
+    locked_until: datetime | None = None
 
 
 # Step 1: a lock that expired on a row already at the attempt cap means the worker died
@@ -167,7 +173,8 @@ _CLAIM = text(
         last_error = CASE WHEN d.status = 'processing' THEN :err ELSE d.last_error END
     FROM next
     WHERE d.id = next.id
-    RETURNING d.id, d.file_path, d.asx_announcement_id, d.attempts, d.page_count
+    RETURNING d.id, d.file_path, d.asx_announcement_id, d.attempts, d.page_count,
+              d.original_name, d.content_sha256, d.created_at, d.locked_until
     """
 )
 
@@ -213,8 +220,34 @@ def claim_next(
             )
             continue
         return Claimed(
-            row.id, Path(row.file_path), row.asx_announcement_id, row.attempts, row.page_count
+            row.id,
+            Path(row.file_path),
+            row.asx_announcement_id,
+            row.attempts,
+            row.page_count,
+            row.original_name,
+            row.content_sha256,
+            row.created_at,
+            row.locked_until,
         )
+
+
+def set_trace_id(conn: Connection, doc_id: UUID, trace_id: str, *, claimed_attempts: int) -> bool:
+    """Point the row at this attempt's Langfuse trace.
+
+    Fenced like ``save_success``: returns False (and changes nothing) if the row is not
+    ``processing`` or was reclaimed, so a late worker never overwrites the new owner's trace.
+    """
+    result = conn.execute(
+        update(documents)
+        .where(
+            documents.c.id == doc_id,
+            documents.c.status == DocStatus.processing,
+            documents.c.attempts == claimed_attempts,
+        )
+        .values(langfuse_trace_id=trace_id)
+    )
+    return result.rowcount == 1
 
 
 def save_success(

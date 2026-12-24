@@ -9,6 +9,7 @@ The database is always updated before a file is moved (see ``reconcile``).
 import threading
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
@@ -41,7 +42,7 @@ from pdfsum.pipeline.reconcile import (
 from pdfsum.pipeline.register import register_file
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord, summarise_document
-from pdfsum.tracing.tracer import NoopTracer, Tracer
+from pdfsum.tracing.tracer import NOOP_HANDLE, NoopTracer, SpanHandle, TraceHandle, Tracer
 
 log = structlog.get_logger()
 
@@ -145,9 +146,17 @@ class LLMSummariser:
         pdf_path: Path,
         n_pages: int,
         on_progress: Callable[[], None] | None = None,
+        trace: SpanHandle = NOOP_HANDLE,
     ) -> SavedSummary:
         outcome = summarise_document(
-            pdf_path, n_pages, self.client, self.model, self.settings, on_progress
+            pdf_path,
+            n_pages,
+            self.client,
+            self.model,
+            self.settings,
+            on_progress,
+            trace=trace,
+            prices=self.prices,
         )
         summary = outcome.summary
         return SavedSummary(
@@ -355,25 +364,84 @@ class Worker:
                 log.exception("register_failed", file=str(path))
 
     def _process(self, claimed: Claimed) -> None:
-        with structlog.contextvars.bound_contextvars(
-            document_id=str(claimed.id), attempt=claimed.attempts
+        """One attempt, inside its trace. The tracer never raises and never waits long."""
+        with (
+            structlog.contextvars.bound_contextvars(
+                document_id=str(claimed.id), attempt=claimed.attempts
+            ),
+            self._trace(claimed) as trace,
         ):
-            self._process_claimed(claimed)
+            if trace.trace_id is None:
+                self._process_claimed(claimed, trace)
+                return
+            with structlog.contextvars.bound_contextvars(trace_id=trace.trace_id):
+                self._store_trace_id(claimed, trace.trace_id)
+                self._process_claimed(claimed, trace)
 
-    def _process_claimed(self, claimed: Claimed) -> None:
+    def _trace(self, claimed: Claimed) -> AbstractContextManager[TraceHandle]:
+        if isinstance(self.summarise, LLMSummariser):
+            provider, model = self.summarise.client.provider, self.summarise.model
+        else:
+            provider = model = FAKE_MODEL
+        return self.tracer.document_trace(
+            document_id=claimed.id,
+            asx_id=claimed.asx_id,
+            attempt=claimed.attempts,
+            provider=provider,
+            model=model,
+            prompt_version=self.settings.prompt_version,
+            sha256=claimed.content_sha256,
+            original_name=claimed.original_name,
+        )
+
+    def _store_trace_id(self, claimed: Claimed, trace_id: str) -> None:
+        """Point the row at this attempt's trace. A failure is logged; the document goes on."""
+        try:
+            with self.engine.begin() as conn:
+                stored = repo.set_trace_id(
+                    conn, claimed.id, trace_id, claimed_attempts=claimed.attempts
+                )
+        except Exception as exc:
+            log.warning("trace_id_not_stored", stage="claim", error=str(exc))
+            return
+        if not stored:  # reclaimed already; the next fenced write finds that out and stops
+            log.warning("trace_id_not_stored", stage="claim", error="the claim was lost")
+
+    @staticmethod
+    def _trace_claim(claimed: Claimed, trace: TraceHandle) -> None:
+        """Registration and the claim happened before the trace began: show what they stored."""
+        registered, locked = claimed.registered_at, claimed.locked_until
+        with trace.span(
+            "register",
+            asx_announcement_id=claimed.asx_id,
+            content_sha256=claimed.content_sha256,
+            registered_at=registered.isoformat() if registered else None,
+        ):
+            pass
+        with trace.span(
+            "claim",
+            attempt=claimed.attempts,
+            locked_until=locked.isoformat() if locked else None,
+        ):
+            pass
+        trace.attach_pdf(claimed.file_path)
+
+    def _process_claimed(self, claimed: Claimed, trace: TraceHandle) -> None:
         path = claimed.file_path
         log.info("document_claimed", stage="claim", file_path=str(path))
+        self._trace_claim(claimed, trace)
         try:
             n_pages = page_count(path)
         except FileNotFoundError:
-            self._fail(claimed, FILE_MISSING, permanent=True)
+            self._fail(claimed, trace, FILE_MISSING, permanent=True)
             return
         except PdfUnreadable as exc:
-            self._fail(claimed, exc.reason, permanent=True)
+            self._fail(claimed, trace, exc.reason, permanent=True)
             return
         except OSError as exc:  # not the PDF's fault (a lock, a share hiccup): try again
-            self._fail(claimed, f"file_unreadable: {exc}", permanent=False)
+            self._fail(claimed, trace, f"file_unreadable: {exc}", permanent=False)
             return
+        trace.update(page_count=n_pages)
         if n_pages > self.settings.max_pages:
             log.error(
                 "document_too_long",
@@ -381,30 +449,36 @@ class Worker:
                 pages=n_pages,
                 max_pages=self.settings.max_pages,
             )
-            self._fail(claimed, TOO_MANY_PAGES, permanent=True)
+            self._fail(claimed, trace, TOO_MANY_PAGES, permanent=True)
             return
         try:
-            if isinstance(self.summarise, LLMSummariser):
-                saved = self.summarise.run(claimed, path, n_pages, self.progress_for(claimed))
-            else:
-                saved = self.summarise(claimed, path, n_pages)
+            with trace.span("summarise") as step:
+                if isinstance(self.summarise, LLMSummariser):
+                    saved = self.summarise.run(
+                        claimed, path, n_pages, self.progress_for(claimed), step
+                    )
+                else:
+                    saved = self.summarise(claimed, path, n_pages)
         except LostClaim as exc:
             # The lock ran out and another worker has the row: it is theirs now.
             log.warning("claim_lost", stage="summarise")
+            trace.finish("claim_lost", error="another worker reclaimed the document")
             self._record_calls(claimed, exc)
             return
         except TransientLLMError as exc:
             self._record_calls(claimed, exc)
-            self._fail(claimed, f"llm_transient: {exc}", permanent=False)
+            self._fail(claimed, trace, f"llm_transient: {exc}", permanent=False)
             return
         except PermanentLLMError as exc:
             self._record_calls(claimed, exc)
-            self._fail(claimed, f"llm_permanent: {exc}", permanent=True)
+            self._fail(claimed, trace, f"llm_permanent: {exc}", permanent=True)
             return
         except Exception as exc:
             log.exception("summarise_crashed", stage="summarise")
             self._record_calls(claimed, exc)
-            self._fail(claimed, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False)
+            self._fail(
+                claimed, trace, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False
+            )
             return
         # Every summariser is checked, whatever review state it claims. Output from the
         # fake model is never checked and never published: it is forced to ``pending_review``
@@ -416,11 +490,17 @@ class Worker:
                 review_reasons=list(FAKE_REASONS),
             )
         else:
-            saved = self._run_checks(self.summarise, path, n_pages, saved)
-        self._save_and_file(claimed, path, n_pages, saved)
+            with trace.span("checks") as step:
+                saved = self._run_checks(self.summarise, path, n_pages, saved, step)
+        self._save_and_file(claimed, trace, path, n_pages, saved)
 
     def _run_checks(
-        self, summariser: SummariseFn, path: Path, n_pages: int, saved: SavedSummary
+        self,
+        summariser: SummariseFn,
+        path: Path,
+        n_pages: int,
+        saved: SavedSummary,
+        step: SpanHandle,
     ) -> SavedSummary:
         """Run the checks. A failed check, or a check that crashes, holds the summary.
 
@@ -434,8 +514,12 @@ class Worker:
             results = run_checks(summary, n_pages, texts, self.settings, denylist)
         except Exception as exc:
             log.exception("checks_crashed", stage="checks", check=check)
+            step.error(f"{type(exc).__name__}: {exc}")
             reason = {"check": check, "detail": {"error": f"{type(exc).__name__}: {exc}"}}
             return replace(saved, review_state=ReviewState.pending_review, review_reasons=[reason])
+        for result in results:  # the time is on ``checks``; these carry the results
+            with step.span(result.name, status=result.status, details=result.details):
+                pass
         held = needs_review(results)
         reasons = [{"check": r.name, "detail": r.details} for r in results if r.status == "fail"]
         log.info(
@@ -530,7 +614,12 @@ class Worker:
         )
 
     def _save_and_file(
-        self, claimed: Claimed, path: Path, n_pages: int, saved: SavedSummary
+        self,
+        claimed: Claimed,
+        trace: TraceHandle,
+        path: Path,
+        n_pages: int,
+        saved: SavedSummary,
     ) -> None:
         """Save the summary, its llm_calls and the file's final path in one transaction, then
         move the file.
@@ -543,7 +632,7 @@ class Worker:
         dest = self.settings.processed_dir
         target = target_path(path, dest, claimed.id)
         try:
-            with self.engine.begin() as conn:
+            with trace.span("save") as step, self.engine.begin() as conn:
                 try:
                     self._record_calls_in(conn, claimed, saved)
                 except Exception as exc:
@@ -578,19 +667,35 @@ class Worker:
                         file_path=target,
                     )
                     status = "duplicate"
+                step.update(status=status, review_state=saved.review_state.value)
         except _CallsNotRecorded as exc:
             log.error("llm_calls_not_recorded", stage="save", error=str(exc), exc_info=True)
             self._record_calls(claimed, saved)  # best effort: nothing is published here
-            self._fail(claimed, f"llm_calls_not_recorded: {exc}", permanent=False)
+            self._fail(claimed, trace, f"llm_calls_not_recorded: {exc}", permanent=False)
             return
         except LostClaim:
             log.warning("claim_lost", stage="save")
+            trace.finish("claim_lost", error="another worker reclaimed the document")
             self._record_calls(claimed, saved)
             return
         log.info("document_saved", stage="save", status=status, page_count=n_pages)
-        with self.engine.connect() as conn:
-            if target != path:
-                complete_move(conn, claimed.id, path, dest)
+        trace.update(announcement_type=saved.announcement_type)
+        if status == "duplicate":
+            trace.finish("duplicate")
+        else:
+            held = saved.review_state is ReviewState.pending_review
+            trace.finish("held" if held else "published", output=saved.summary_json)
+        with trace.span("move") as step, self.engine.connect() as conn:
+            moved = complete_move(conn, claimed.id, path, dest) if target != path else path
+            self._trace_move(trace, step, moved)
+
+    @staticmethod
+    def _trace_move(trace: TraceHandle, step: SpanHandle, moved: Path | None) -> None:
+        if moved is None:
+            step.error("The file was not moved; see the log. It is tried again on the next scan.")
+        else:
+            step.update(destination=str(moved))
+            trace.attach_pdf(moved)
 
     @staticmethod
     def _success_with_same_content(conn: Connection, document_id: UUID) -> UUID:
@@ -600,7 +705,8 @@ class Worker:
         assert original is not None and original.id != document_id
         return UUID(str(original.id))
 
-    def _fail(self, claimed: Claimed, error: str, *, permanent: bool) -> None:
+    def _fail(self, claimed: Claimed, trace: TraceHandle, error: str, *, permanent: bool) -> None:
+        trace.finish("failed", error=error)
         try:
             with self.engine.begin() as conn:
                 status = repo.record_failed_attempt(
@@ -614,10 +720,15 @@ class Worker:
         except LostClaim:
             log.warning("claim_lost", stage="fail")
             return
+        trace.update(will_retry=status == "pending")
         if status == "pending":
             log.warning("attempt_failed", stage="summarise", error=error, will_retry=True)
             return
         log.error("document_failed", stage="summarise", error=error)
         if claimed.file_path.exists():
-            with self.engine.connect() as conn:
-                move_recorded(conn, claimed.id, claimed.file_path, self.settings.failed_dir)
+            with (
+                trace.span("move") as step,
+                self.engine.connect() as conn,
+            ):
+                moved = move_recorded(conn, claimed.id, claimed.file_path, self.settings.failed_dir)
+                self._trace_move(trace, step, moved)

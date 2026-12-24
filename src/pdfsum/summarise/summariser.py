@@ -8,6 +8,7 @@ braces that ``format`` would misread.
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from threading import Event
 from typing import Any, NamedTuple
@@ -25,10 +26,12 @@ from pdfsum.llm.base import (
     T,
     TransientLLMError,
 )
+from pdfsum.llm.costs import Prices, cost_usd
 from pdfsum.pdf.tools import split_ranges
 from pdfsum.summarise.prompts import load_prompt
 from pdfsum.summarise.render import render_markdown
 from pdfsum.summarise.schema import SectionNotes, Summary
+from pdfsum.tracing.tracer import NOOP_HANDLE, SpanHandle
 
 log = structlog.get_logger(__name__)
 
@@ -43,6 +46,9 @@ class CallRecord(NamedTuple):
     error: str | None
     error_type: str | None = None
     model: str = ""
+    # The Langfuse generation of this call; None when nothing is traced.
+    trace_id: str | None = None
+    observation_id: str | None = None
 
 
 class SummaryOutcome(NamedTuple):
@@ -57,6 +63,15 @@ class _TooLarge(Exception):
     """Internal: a section call was too large (or the run was aborted because one was)."""
 
 
+def _call_name(
+    kind: CallKind, section_index: int | None, page_range: tuple[int, int] | None
+) -> str:
+    """How the call is called in its trace: ``single``, ``section 2 (pages 41-80)``, ``combine``."""
+    if section_index is None or page_range is None:
+        return kind
+    return f"{kind} {section_index + 1} (pages {page_range[0]}-{page_range[1]})"
+
+
 def summarise_document(
     pdf_path: Path,
     n_pages: int,
@@ -64,6 +79,9 @@ def summarise_document(
     model: str,
     settings: Settings,
     on_progress: Callable[[], None] | None = None,
+    *,
+    trace: SpanHandle = NOOP_HANDLE,
+    prices: Prices | None = None,
 ) -> SummaryOutcome:
     """Summarise ``pdf_path`` (``n_pages`` pages).
 
@@ -71,12 +89,16 @@ def summarise_document(
     to renew the document's lock). It may be called from several threads. If it raises, the
     summary stops and that exception propagates.
 
+    Every model call is a generation under ``trace`` (the ``summarise`` step), with its cost
+    from ``prices``.
+
     Whatever is raised carries the calls made so far as ``exc.calls``, so failed work still
     gets its ``llm_calls`` rows.
     """
     records: list[CallRecord] = []
     try:
-        summary = _summarise(pdf_path, n_pages, client, model, settings, on_progress, records)
+        ctx = _Ctx(pdf_path, n_pages, client, model, settings, on_progress, trace, prices or {})
+        summary = _summarise(ctx, records)
     except BaseException as exc:
         exc.calls = records  # type: ignore[attr-defined]
         raise
@@ -89,18 +111,11 @@ def summarise_document(
     )
 
 
-def _summarise(
-    pdf_path: Path,
-    n_pages: int,
-    client: LLMClient,
-    model: str,
-    settings: Settings,
-    on_progress: Callable[[], None] | None,
-    records: list[CallRecord],
-) -> Summary:
-    ctx = _Ctx(pdf_path, n_pages, client, model, settings, on_progress)
+def _summarise(ctx: "_Ctx", records: list[CallRecord]) -> Summary:
+    n_pages, settings = ctx.n_pages, ctx.settings
     summary: Summary | None = None
-    if client.fits_single_request(pdf_path, n_pages):
+    if ctx.client.fits_single_request(ctx.pdf_path, n_pages):
+        ctx.trace.update(path="single")
         try:
             summary = ctx.single(records)
         except PermanentLLMError as exc:
@@ -108,6 +123,7 @@ def _summarise(
                 raise
             log.warning("single_request_too_large", pages=n_pages)
     if summary is None:
+        ctx.trace.update(path="split")
         summary = ctx.split_and_combine(records)
     if n_pages <= settings.long_doc_pages and summary.sections:
         # The contract: a short document has no sections. Enforce it here, not only in the prompt.
@@ -125,6 +141,8 @@ class _Ctx:
         model: str,
         settings: Settings,
         on_progress: Callable[[], None] | None,
+        trace: SpanHandle,
+        prices: Prices,
     ) -> None:
         self.pdf_path = pdf_path
         self.n_pages = n_pages
@@ -132,6 +150,8 @@ class _Ctx:
         self.model = model
         self.settings = settings
         self.on_progress = on_progress
+        self.trace = trace
+        self.prices = prices
         self.long_doc = "true" if n_pages > settings.long_doc_pages else "false"
 
     def _template(self, name: str) -> str:
@@ -152,16 +172,33 @@ class _Ctx:
         for attempt in (1, 2):
             if self.on_progress:
                 self.on_progress()
+            generation = self.trace.generation(
+                _call_name(kind, section_index, page_range),
+                model=self.model,
+                prompt=prompt,
+                pages=page_range,
+                kind=kind,
+                section_index=section_index,
+                **{"try": attempt},
+            )
+            record = CallRecord(
+                kind,
+                section_index,
+                page_range,
+                None,
+                None,
+                None,
+                self.model,
+                generation.trace_id,
+                generation.observation_id,
+            )
             try:
                 result = self.client.generate(
                     kind=kind, prompt=prompt, schema=schema, model=self.model, pdf=pdf
                 )
             except SchemaError as exc:
-                records.append(
-                    CallRecord(
-                        kind, section_index, page_range, None, exc.error, "SchemaError", self.model
-                    )
-                )
+                generation.fail(exc.error, "SchemaError", output=exc.raw)
+                records.append(record._replace(error=exc.error, error_type="SchemaError"))
                 if attempt == 2:
                     raise TransientLLMError(
                         f"The model's answer did not fit the schema twice: {exc.error}"
@@ -171,22 +208,18 @@ class _Ctx:
                     "Return only JSON that matches the schema."
                 )
             except (TransientLLMError, PermanentLLMError) as exc:
-                records.append(
-                    CallRecord(
-                        kind,
-                        section_index,
-                        page_range,
-                        None,
-                        str(exc),
-                        type(exc).__name__,
-                        self.model,
-                    )
-                )
+                generation.fail(str(exc), type(exc).__name__)
+                records.append(record._replace(error=str(exc), error_type=type(exc).__name__))
+                raise
+            except BaseException as exc:
+                generation.fail(str(exc), type(exc).__name__)
                 raise
             else:
-                records.append(
-                    CallRecord(kind, section_index, page_range, result, None, None, self.model)
+                generation.succeed(
+                    result,
+                    cost_usd(result.model, result.usage, self.prices, provider=result.provider),
                 )
+                records.append(record._replace(result=result))
                 return result.parsed
         raise AssertionError("unreachable")  # pragma: no cover
 
@@ -260,7 +293,11 @@ class _Ctx:
             1, min(self.settings.max_concurrency, self.client.max_concurrency, len(ranges))
         )
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(run, range(len(ranges))))
+            # Each call gets a copy of the log context, so its lines carry the document's ids.
+            contexts = [copy_context() for _ in ranges]
+            outcomes = list(
+                pool.map(lambda i: contexts[i].run(run, i), range(len(ranges)))  # noqa: B023
+            )
 
         too_large = False
         first_error: BaseException | None = None

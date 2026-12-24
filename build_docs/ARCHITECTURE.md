@@ -2,7 +2,7 @@
 
 How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `specs/`.
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 Covers: v1 pipeline (design: [specs/2026-12-21-pdf-summaries-design.md](specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
 
 ## 1. Overview
@@ -91,7 +91,7 @@ How one PDF moves through the system, with every decision point. It also marks w
 
 *Walking through it:*
 1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped.
-2. **Register** (span `register`). Register takes a Postgres advisory lock on the file's SHA-256 for the length of its transaction, so two workers never decide on identical content at once. A path that already has a row (a `pending` file stays in `input/` and is seen again on the next scan) is left alone. Everything from here to "Save" sits inside one `summarise-document` trace, one trace per attempt. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, more than one different ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
+2. **Register** (span `register`). Register takes a Postgres advisory lock on the file's SHA-256 for the length of its transaction, so two workers never decide on identical content at once. A path that already has a row (a `pending` file stays in `input/` and is seen again on the next scan) is left alone. The trace itself starts when the row is claimed, one `summarise-document` trace per attempt, and ends after "Move". Registration happened in an earlier scan, before there was an attempt, so its span is short and shows what was stored, with the real time in `registered_at`. A file rejected or found to be a duplicate at registration has no trace, only a log line and its row. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, more than one different ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
 3. **Claim** (span `claim`). The worker locks the row and counts the attempt. It then counts the pages: a PDF with more than `MAX_PAGES` (10) pages fails at once as `too_many_pages` and never reaches the summariser (see §4, failures). `pdfsum retry` re-reads the file, so a raised `MAX_PAGES` lets it through.
 4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`), failed calls included: the worker writes the calls of a finished summary and their totals in the **same transaction** as the summary, so nothing is published without its calls (if they cannot be written, the document is not saved and the attempt fails as transient, `llm_calls_not_recorded`; if the save finds the claim lost, the calls are written on their own, because the model was paid for). The calls of a failed summary (carried on the exception as `exc.calls`) are written, best effort, before the document is failed or retried. Totals (input and output tokens, cost) are added onto the `documents` row, so a retried document keeps the spend of its earlier attempts. While it runs, the summariser calls the worker's `on_progress` before every model call: it beats the heartbeat and renews the document's lock (see Worker).
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
@@ -121,7 +121,7 @@ Every score is also saved in Postgres, which is the official record; Langfuse is
 | **Operator CLI** (`pdfsum`) | Runs the worker; retry and status; evaluation; review commands as a **backup** for when Langfuse is down. | v1 |
 | **Review service** (`review/service.py`; CLI `pdfsum review`) | `apply_decision` approves, rejects or reruns a `pending_review` summary in one transaction, locking the row. It does nothing (returns False, logs) if the document is not `pending_review` or the `score_id` equals the stored `review_decision_score_id`. Approve and reject set `review_state`; rerun sets `status=pending`, `review_state=not_needed`, `attempts=0` and clears the reasons, and the worker re-reads the PDF from `processed/` (the earlier calls and check rows stay). The reviewer, note and time go to `reviewed_by`, `review_note` and `reviewed_at`. `save_success` clears those three when a new summary is saved (so a re-summarised document shows no reviewer who never saw it) but keeps `review_decision_score_id`, which the Phase 4 sync uses to ignore a decision it already applied. `hold_for_review` marks a document `pending_review`. CLI: `review list` (id, file name, completed time, failed checks), `review show <id>` (headline, Markdown, reasons, latest check rows) and `review approve\|reject\|rerun <id> [--note] [--by]` (`--by` defaults to the OS user; exit 1 if not applied). Langfuse review and the decision sync come in Phase 4. | v1 |
 | **Offline evaluation** | Runs the test set through the current prompt and model, and gates any prompt or model change. | v1 |
-| **Tracing** | `llm_calls` rows, JSON logs, OpenTelemetry spans. | v1 |
+| **Tracing** (`tracing/tracer.py`, `tracing/langfuse_tracer.py`) | `llm_calls` rows, JSON logs, and one Langfuse trace per attempt. `Tracer` is the interface; `make_tracer(settings)`, called only by the CLI, returns `LangfuseTracer` or, when tracing is off or a key is missing, `NoopTracer`. The worker opens the trace after the claim and passes the handle to the summariser, so calls made in threads nest under the right step. A tracer method never raises and never holds up a document. Scores and the review queue are implemented but not used yet (Task 4.2). | v1 |
 | **Langfuse (self-hosted)** | Where people work. **Traces:** one per document, with every step and model call (prompt, output, tokens, cost, time) and the check and judge scores. **Human review:** the "Summary review" annotation queue, where reviewers approve, reject or re-run held summaries. **Evaluation:** the test-set dataset and experiment runs, with pass/fail. Runs as six services of the same Compose project (`compose.langfuse.yaml`, Langfuse's official file, pinned to v4.101.0). Its organisation, project, API keys and admin login are created on first start from `.env`. | v1 |
 | Read-only API | Looks up a summary by ASX announcement ID and returns it only when published. | later |
 | Website | Shows a summary icon per PDF, using the API. | later, not ours |
@@ -170,7 +170,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 | review_reasons | jsonb | list of failed check names and details |
 | review_state | enum | not_needed, pending_review, approved, rejected |
 | reviewed_by / reviewed_at / review_note | text / timestamptz / text | null until reviewed; from Langfuse (user, comment) or the CLI |
-| langfuse_trace_id | text null | links the row to its Langfuse trace |
+| langfuse_trace_id | text null | the latest attempt's Langfuse trace: a random id, stored when the trace starts and only while the claim is ours |
 | review_decision_score_id | text null | last Langfuse score applied; makes the sync idempotent |
 | is_published | bool, generated | see Statuses |
 | model | text null | |
@@ -182,7 +182,8 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 ### Other tables
 
 - **llm_calls:** one row per model call.
-  - Columns: id, document_id, kind (single, section, combine, judge), section_index, page_range, model, prompt_version, input_tokens, output_tokens, cache_read_tokens, cost_usd, latency_ms, outcome (ok or error type), error, provider_request_id, created_at.
+  - Columns: id, document_id, kind (single, section, combine, judge), section_index, page_range, model, prompt_version, input_tokens, output_tokens, cache_read_tokens, cost_usd, latency_ms, outcome (ok or error type), error, provider_request_id, langfuse_trace_id, langfuse_observation_id, created_at.
+  - `langfuse_trace_id` and `langfuse_observation_id` (text, null when nothing was traced; migration `0003`) name the call's generation in Langfuse.
   - Types: `kind`, `outcome` are plain text, not enums. `cost_usd` is numeric(10,6).
   - Written by `db/llm_calls.py` `record_calls`. A failed call has `outcome` set to the error class (`TransientLLMError`, `PermanentLLMError`, `SchemaError`), its `error` text, no tokens and no cost. `page_range` is `first-last`. Cost uses the call's provider, so Ollama calls cost 0.
 - **eval_runs:** id, kind (plain text: offline or online_sample), dataset_version, model, prompt_version, started_at, finished_at, aggregate_scores jsonb, passed bool.
@@ -229,8 +230,8 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 The full detail is in [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md): trace structure, score catalogue, review sync and failure modes.
 
 - **One `llm_calls` row per model call.** Cost is computed from a configured price table per model and summed onto the document row.
-- **Logs** are structured JSON on stdout. Each line carries `document_id`, `stage` and `attempt`.
-- **Langfuse (self-hosted)** is where traces are viewed. The worker sends one trace per document through the Langfuse Python SDK, which is built on OpenTelemetry and follows the GenAI conventions.
+- **Logs** are structured JSON on stdout. Each line carries `document_id`, `stage`, `attempt` and, when traced, `trace_id`.
+- **Langfuse (self-hosted)** is where traces are viewed. The worker sends one trace per attempt through the Langfuse Python SDK, which is built on OpenTelemetry. The attempts of one document share a Langfuse session.
   - The trace has a span per step and a generation per model call.
   - It carries `document_id`, `asx_announcement_id`, the provider, the model and the prompt version.
   - Check and judge results are attached as scores.
@@ -240,8 +241,8 @@ The full detail is in [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md): 
   - Reviewers set the `review_decision` score (`approve`, `reject` or `rerun`).
   - A review-sync loop in the worker copies decisions into Postgres every 60s.
   - Publishing is decided only in Postgres. If Langfuse is down, held summaries just stay unpublished (design §6.5).
-- **Postgres stays the source of truth** for documents, publishing and review state. The `llm_calls` table is written whatever happens. If Langfuse is down, the worker logs a warning and carries on; tracing never fails a document.
-- `LANGFUSE_ENABLED=false` turns sending off, for example in tests.
+- **Postgres stays the source of truth** for documents, publishing and review state. The `llm_calls` table is written whatever happens. If Langfuse is down, failing or hanging, the worker logs `langfuse_unavailable` and carries on; tracing never fails or slows a document.
+- `LANGFUSE_ENABLED=false` turns sending off, for example in tests. `LANGFUSE_ENABLED=true` without both keys logs `tracing_off` once at start and sends nothing.
 
 ## 6. Configuration (environment variables)
 

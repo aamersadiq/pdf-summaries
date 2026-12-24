@@ -2,7 +2,7 @@
 
 Every technology the project uses, and why. This is a living document: update it whenever a technology is added, swapped or upgraded.
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 **Decided** means agreed with the user. **Proposed** means it's Claude's call and can still change until the plan is approved.
 
@@ -71,8 +71,8 @@ Last updated: 2026-12-24
 |---|---|---|
 | structlog | Structured JSON logs on stdout | Proposed |
 | **Langfuse, self-hosted** (Docker Compose) | **Traces**: for each PDF, every step and model call with its prompt, output, tokens, cost, time and scores. **Human review**: annotation queue. **Evaluation**: dataset and experiment runs with pass/fail. Runs on our machine; nothing leaves it. | **Decided** |
-| Langfuse Python SDK (built on OpenTelemetry) + Langfuse public API | Sends traces and scores; manages the eval dataset and experiment runs; adds held summaries to the review queue and reads review decisions back | Proposed |
-| OpenTelemetry GenAI conventions | Span naming, so traces stay portable to other tools | Proposed |
+| Langfuse Python SDK (built on OpenTelemetry) + Langfuse public API | Sends traces and scores; manages the eval dataset and experiment runs; adds held summaries to the review queue and reads review decisions back | **In use** for traces (SDK 5.3.0, Task 4.1); the rest follows |
+| OpenTelemetry (`opentelemetry-api`, `-sdk`, `-exporter-otlp-proto-http`) | What the Langfuse SDK is built on. Used directly for a private provider (so only our spans are sent) and to log failed sends. Model calls use Langfuse's own attributes, not the GenAI conventions. | **In use** (Task 4.1) |
 
 **Langfuse's footprint.** Its official Docker Compose setup runs 7 services: web, worker, AI Gateway, ClickHouse, MinIO (file storage), Redis and its own Postgres. We run six: the AI Gateway is removed, because the app does not use it. That's about 1 GB of images, and Langfuse recommends 16 GB of memory for a machine running it. On this 31 GB machine, Langfuse plus the 18 GB `qwen3.8:27b` model is tight. The default local model is small for that reason: `lfm3-vl:2b-q4_K_M` is about 1.5 GB (the earlier default, `bonsai-2:9b`, was about 6 GB).
 

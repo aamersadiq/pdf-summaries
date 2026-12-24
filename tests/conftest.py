@@ -20,6 +20,16 @@ def _clear_settings_cache() -> Iterator[None]:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_langfuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No keys means no tracing, whatever the shell, the container or a .env file says.
+
+    A test that wants a tracer passes its own settings (the live test reads .env itself).
+    """
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+
+
 @pytest.fixture(scope="session")
 def pg_url() -> Iterator[str]:
     """A throwaway Postgres 16 with migrations applied to head."""

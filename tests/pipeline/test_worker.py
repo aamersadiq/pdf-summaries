@@ -26,6 +26,7 @@ from pdfsum.llm.base import PermanentLLMError, TransientLLMError
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.register import register_file
 from pdfsum.pipeline.worker import SavedSummary, Worker, fake_summarise
+from pdfsum.tracing.tracer import TraceHandle
 
 pytestmark = pytest.mark.integration
 
@@ -446,11 +447,13 @@ def test_partial_target_blocks_until_operator_clears_it(db: Engine, folders: Set
 
     planted: list[Path] = []
 
-    def plant_then_save(self: Worker, claimed: Claimed, path: Path, n: int, s: Any) -> None:
+    def plant_then_save(
+        self: Worker, claimed: Claimed, trace: TraceHandle, path: Path, n: int, s: Any
+    ) -> None:
         target = self.settings.processed_dir / f"{claimed.id}_{path.name}"
         target.write_bytes(b"partial")
         planted.append(target)
-        real_save(self, claimed, path, n, s)
+        real_save(self, claimed, trace, path, n, s)
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(worker_module.Worker, "_save_and_file", plant_then_save)

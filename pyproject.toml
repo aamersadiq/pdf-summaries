@@ -11,6 +11,9 @@ dependencies = [
     "httpx2>=2.18.1",
     "langfuse>=5.3.0",
     "ollama>=0.6.5",
+    "opentelemetry-api>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
     "pillow>=13.0.0",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
@@ -49,7 +52,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "integration: needs Docker (Testcontainers)",
-    "live: calls a real model; off by default",
+    "live: calls a real model or the running Langfuse; off by default",
 ]
 
 [tool.ruff]

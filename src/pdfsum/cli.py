@@ -13,7 +13,7 @@ import structlog
 import typer
 from sqlalchemy import Engine, Row, select
 
-from pdfsum.config import Settings, get_settings
+from pdfsum.config import get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
@@ -21,6 +21,7 @@ from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
 from pdfsum.review.service import Decision, apply_decision
+from pdfsum.tracing.tracer import Tracer
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
 
@@ -58,8 +59,11 @@ def init_env(
         typer.echo("Admin password: unchanged, see LANGFUSE_INIT_USER_PASSWORD in .env")
 
 
-def _worker() -> tuple[Settings, Engine, Worker]:
-    """Logging, settings, database and summariser, as every worker command needs them."""
+def _worker() -> tuple[Tracer, Engine, Worker]:
+    """Logging, settings, database, summariser and tracer, as every worker command needs them."""
+    # Imported here: loading the Langfuse SDK is slow, and the healthcheck runs every 15 s.
+    from pdfsum.tracing.langfuse_tracer import make_tracer
+
     configure_logging()
     settings = get_settings()
     try:
@@ -68,7 +72,8 @@ def _worker() -> tuple[Settings, Engine, Worker]:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
     engine = make_engine(settings.database_url.get_secret_value())
-    return settings, engine, Worker(settings, engine, summarise)
+    tracer = make_tracer(settings)
+    return tracer, engine, Worker(settings, engine, summarise, tracer)
 
 
 # Slack on top of the longest gap between beats (see ``healthcheck``).
@@ -103,7 +108,7 @@ def run() -> None:
     # First, before anything can fail: a restarted container keeps its /tmp, and an old
     # heartbeat would make a worker that cannot start look healthy.
     clear_heartbeat(get_settings())
-    _, engine, worker = _worker()
+    tracer, engine, worker = _worker()
     stop = threading.Event()
 
     def request_stop(signum: int, _frame: FrameType | None) -> None:
@@ -115,6 +120,7 @@ def run() -> None:
     try:
         worker.run_forever(stop)
     finally:
+        tracer.shutdown()
         engine.dispose()
 
 
@@ -123,10 +129,11 @@ def process(
     file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The PDF.")],
 ) -> None:
     """Summarise one file now, then file it in processed/ or failed/ like any other."""
-    _, engine, worker = _worker()
+    tracer, engine, worker = _worker()
     try:
         result = worker.process_file(file)
     finally:
+        tracer.shutdown()
         engine.dispose()
     typer.echo(f"{result.document_id}: {result.status}")
     if result.last_error:

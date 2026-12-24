@@ -63,6 +63,8 @@ def test_calls_recorded_with_cost(conn: Connection) -> None:
             (1, 40),
             _result("claude-sonnet-5-5", "anthropic", Usage(1000, 200, 500)),
             None,
+            trace_id="t1",
+            observation_id="o1",
         ),
         CallRecord(
             "combine",
@@ -89,6 +91,8 @@ def test_calls_recorded_with_cost(conn: Connection) -> None:
     assert first.cost_usd == Decimal("0.004050")
     assert (first.latency_ms, first.outcome, first.error) == (1200, "ok", None)
     assert first.provider_request_id == "req_1"
+    assert (first.langfuse_trace_id, first.langfuse_observation_id) == ("t1", "o1")
+    assert (rows[1].langfuse_trace_id, rows[1].langfuse_observation_id) == (None, None)
     doc = conn.execute(select(documents).where(documents.c.id == doc_id)).one()
     assert (doc.total_input_tokens, doc.total_output_tokens) == (3000, 500)
     assert doc.total_cost_usd == Decimal("0.0111")

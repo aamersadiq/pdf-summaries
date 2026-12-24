@@ -64,6 +64,8 @@ def record_calls(
                 "outcome": _OK if call.error is None else (call.error_type or _FAILED),
                 "error": call.error,
                 "provider_request_id": request_id,
+                "langfuse_trace_id": call.trace_id,
+                "langfuse_observation_id": call.observation_id,
             }
         )
     if rows:

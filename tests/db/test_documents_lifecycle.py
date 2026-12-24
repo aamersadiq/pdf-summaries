@@ -51,8 +51,11 @@ def _success_args(**over: Any) -> dict[str, Any]:
 def test_claim_takes_pending_and_increments_attempts(conn: Connection) -> None:
     doc_id = _add(conn, asx_announcement_id="02791234", file_path="input/x.pdf", page_count=7)
     claimed = repo.claim_next(conn, 900, 3)
-    assert claimed == repo.Claimed(doc_id, Path("input/x.pdf"), "02791234", 1, 7)
+    assert claimed is not None
+    assert claimed[:5] == (doc_id, Path("input/x.pdf"), "02791234", 1, 7)
     row = _row(conn, doc_id)
+    assert (claimed.original_name, claimed.content_sha256) == ("a.pdf", row.content_sha256)
+    assert (claimed.registered_at, claimed.locked_until) == (row.created_at, row.locked_until)
     assert row.status == "processing"
     assert row.attempts == 1
     assert row.started_at is not None

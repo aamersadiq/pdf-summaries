@@ -14,6 +14,8 @@ from pdfsum.db.documents import Claimed
 from pdfsum.llm.base import PermanentLLMError
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.worker import Worker
+from pdfsum.tracing import langfuse_tracer
+from pdfsum.tracing.tracer import NoopTracer, Tracer
 
 pytestmark = pytest.mark.integration
 
@@ -112,3 +114,25 @@ def test_run_refuses_claude_without_an_api_key(
     out = runner.invoke(app, ["run"])
     assert out.exit_code == 2
     assert "ANTHROPIC_API_KEY" in out.output
+
+
+def test_process_traces_the_document_and_closes_the_tracer(
+    db: Engine, cli_env: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[bool] = []
+
+    class Recording(NoopTracer):
+        def shutdown(self) -> None:
+            closed.append(True)
+
+    seen: list[Settings] = []
+
+    def make(settings: Settings) -> Tracer:
+        seen.append(settings)
+        return Recording()
+
+    monkeypatch.setattr(langfuse_tracer, "make_tracer", make)
+    pdf = make_text_pdf(cli_env.input_dir / f"BHP_{ID}.pdf", ["one"])
+    out = runner.invoke(app, ["process", str(pdf)])
+    assert out.exit_code == 0, out.output
+    assert len(seen) == 1 and closed == [True]

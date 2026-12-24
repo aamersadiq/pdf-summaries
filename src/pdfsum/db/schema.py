@@ -137,6 +137,9 @@ llm_calls = Table(
     Column("outcome", Text, nullable=False),  # ok, or the error type
     Column("error", Text),
     Column("provider_request_id", Text),
+    # The generation in Langfuse for this call. Null when nothing was traced.
+    Column("langfuse_trace_id", Text),
+    Column("langfuse_observation_id", Text),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
     Index("ix_llm_calls_document_id", "document_id"),
 )
