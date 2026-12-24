@@ -58,3 +58,9 @@ def test_pillow_is_a_runtime_dependency() -> None:
     # `render_pages_png` calls pypdfium2's `bitmap.to_pil()`, which imports PIL lazily.
     # PIL is never imported by name in src/, so the AST check above cannot see it.
     assert "pillow" in _runtime_dependencies()
+
+
+def test_cryptography_is_a_runtime_dependency() -> None:
+    # pypdf needs `cryptography` to open AES-encrypted files (every real ASX PDF) but
+    # does not declare it, and src/ never imports it, so the AST check cannot see it.
+    assert "cryptography" in _runtime_dependencies()

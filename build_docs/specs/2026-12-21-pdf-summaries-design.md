@@ -169,7 +169,7 @@ The numbered steps below give the full rules behind each box.
 | Error | Handling |
 |---|---|
 | Rate limit, overloaded, 5xx, timeout | Retry inside the attempt with exponential backoff and jitter (the SDK's retries plus our own cap). If the attempt still fails, the row goes back to `pending` until `MAX_ATTEMPTS` (default 3) is reached, then `failed`. |
-| Encrypted, corrupt or zero-page PDF | `failed` immediately; move to `failed/`. |
+| Password-protected, corrupt or zero-page PDF | `failed` immediately; move to `failed/`. (revised 2026-12-24 by the user: PDFs that open without a password are processed) |
 | Request too large even after splitting | Split smaller (halve `SECTION_PAGES`) once, then `failed`. |
 | Model output doesn't match the schema | Re-ask once with the validation error, then count it as a failed attempt. |
 | File vanished from `input/` before processing | `failed` with reason `file_missing`. |

@@ -1,10 +1,14 @@
+from collections.abc import Callable
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from pypdf import PdfReader
+from pypdf.errors import DependencyError
 from tests.fixtures.pdfs import (
     make_corrupt_pdf,
     make_encrypted_pdf,
+    make_owner_only_aes_pdf,
     make_owner_only_encrypted_pdf,
     make_scanned_pdf,
     make_text_pdf,
@@ -13,6 +17,7 @@ from tests.fixtures.pdfs import (
     make_zero_page_pdf,
 )
 
+from pdfsum.pdf import tools
 from pdfsum.pdf.tools import (
     PdfUnreadable,
     extract_pages,
@@ -40,10 +45,49 @@ def test_encrypted_raises_unreadable_encrypted(tmp_path: Path) -> None:
     assert exc.value.reason == "encrypted"
 
 
-def test_empty_password_encrypted_still_unreadable(tmp_path: Path) -> None:
+_OWNER_ONLY = [
+    pytest.param(make_owner_only_encrypted_pdf, id="rc4"),
+    pytest.param(make_owner_only_aes_pdf, id="aes256"),
+]
+
+
+@pytest.mark.parametrize("build", _OWNER_ONLY)
+def test_owner_only_pdf_is_readable(tmp_path: Path, build: Callable[[Path], Path]) -> None:
+    path = build(tmp_path / "o.pdf")
+    assert PdfReader(str(path)).is_encrypted
+    assert page_count(path) == 1
+    assert "restricted" in page_texts(path)[0]
+
+
+@pytest.mark.parametrize("build", _OWNER_ONLY)
+def test_owner_only_extract_pages_is_not_encrypted(
+    tmp_path: Path, build: Callable[[Path], Path]
+) -> None:
+    path = build(tmp_path / "o.pdf")
+    out = extract_pages(path, 1, 1)  # full range: must still be rebuilt, never raw bytes
+    reader = PdfReader(BytesIO(out))
+    assert reader.is_encrypted is False
+    assert "restricted" in (reader.pages[0].extract_text() or "")
+
+
+@pytest.mark.parametrize("build", _OWNER_ONLY)
+def test_owner_only_render_returns_png(tmp_path: Path, build: Callable[[Path], Path]) -> None:
+    images = render_pages_png(build(tmp_path / "o.pdf"), 1, 1)
+    assert len(images) == 1
+    assert images[0].startswith(b"\x89PNG")
+
+
+def test_missing_cryptography_is_reported_as_encrypted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_crypto(*args: object, **kwargs: object) -> None:
+        raise DependencyError("cryptography>=3.1 is required for AES algorithm")
+
+    monkeypatch.setattr(tools, "PdfReader", no_crypto)
     with pytest.raises(PdfUnreadable) as exc:
-        page_count(make_owner_only_encrypted_pdf(tmp_path / "o.pdf"))
+        page_count(_text_pdf(tmp_path))
     assert exc.value.reason == "encrypted"
+    assert "cryptography" in str(exc.value)
 
 
 def test_corrupt_raises_unreadable_corrupt(tmp_path: Path) -> None:

@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Literal
 
 import pypdfium2
-from pypdf import PdfReader, PdfWriter
-from pypdf.errors import PyPdfError
+from pypdf import PasswordType, PdfReader, PdfWriter
+from pypdf.errors import DependencyError, PyPdfError
 
 UnreadableReason = Literal["encrypted", "corrupt", "no_pages"]
 
@@ -49,19 +49,24 @@ class PdfUnreadable(Exception):
 
 
 def _open(path: Path) -> PdfReader:
-    """Open a PDF and check it is usable: not encrypted, readable, and has pages.
+    """Open a PDF and check it is usable: opens without a password, readable, has pages.
 
-    Any encryption counts as `encrypted`, even when it opens with an empty
-    password: the file is sent to the model as-is, and the design says
-    encrypted PDFs fail.
+    A PDF encrypted only to restrict copying or printing (an owner password) opens
+    with an empty password and is processed. A PDF that needs a password to open
+    raises `PdfUnreadable("encrypted")`. Callers never send the raw file to a
+    model: pages are re-written (`extract_pages`), rendered or read as text, so no
+    encrypted bytes leave this module.
     """
     try:
         reader = PdfReader(str(path))
-        if reader.is_encrypted:
+        if reader.is_encrypted and reader.decrypt("") == PasswordType.NOT_DECRYPTED:
             raise PdfUnreadable("encrypted")
         n_pages = len(reader.pages)
     except PdfUnreadable:
         raise
+    except DependencyError as exc:
+        # pypdf needs `cryptography` for AES; a missing package is not a damaged file.
+        raise PdfUnreadable("encrypted", f"missing dependency: {exc}") from exc
     except _DAMAGED_PDF_ERRORS as exc:
         raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
     if n_pages == 0:

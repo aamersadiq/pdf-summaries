@@ -45,18 +45,29 @@ def make_corrupt_pdf(path: Path) -> Path:
     return path
 
 
-def make_owner_only_encrypted_pdf(path: Path) -> Path:
-    """Encrypted with an empty user password: opens anywhere, but is still encrypted."""
+def make_owner_only_encrypted_pdf(path: Path, algorithm: str | None = None) -> Path:
+    """Encrypted with an empty user password: opens anywhere, restricted by an owner password.
+
+    `algorithm` is passed to pypdf (default RC4-128; real ASX files use AES).
+    """
     source = path.with_name(path.stem + "_plain.pdf")
     make_text_pdf(source, ["restricted"])
     writer = PdfWriter()
     for page in PdfReader(str(source)).pages:
         writer.add_page(page)
-    writer.encrypt("", owner_password="owner")
+    if algorithm is None:
+        writer.encrypt("", owner_password="owner")
+    else:
+        writer.encrypt("", owner_password="owner", algorithm=algorithm)
     with path.open("wb") as f:
         writer.write(f)
     source.unlink()
     return path
+
+
+def make_owner_only_aes_pdf(path: Path) -> Path:
+    """Owner-only AES-256 PDF, like the real ASX announcements."""
+    return make_owner_only_encrypted_pdf(path, algorithm="AES-256")
 
 
 def make_truncated_pdf(path: Path, pages: int = 3) -> Path:

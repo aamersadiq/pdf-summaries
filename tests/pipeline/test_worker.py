@@ -9,7 +9,12 @@ from uuid import UUID
 import pytest
 from sqlalchemy import Engine, text, update
 from structlog.testing import capture_logs
-from tests.fixtures.pdfs import make_corrupt_pdf, make_encrypted_pdf, make_text_pdf
+from tests.fixtures.pdfs import (
+    make_corrupt_pdf,
+    make_encrypted_pdf,
+    make_owner_only_aes_pdf,
+    make_text_pdf,
+)
 from tests.pipeline.helpers import all_rows, doc_row, events, names
 
 from pdfsum.config import Settings
@@ -126,6 +131,21 @@ def test_encrypted_pdf_fails_without_calling_summariser(db: Engine, folders: Set
     assert summarise.calls == []
     assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_{pdf.name}")
     assert names(folders.failed_dir) == [f"{row['id']}_{pdf.name}"]
+
+
+def test_owner_only_aes_pdf_is_summarised(db: Engine, folders: Settings) -> None:
+    pdf = make_owner_only_aes_pdf(folders.input_dir / f"BHP_{ID}.pdf")
+    summarise = Scripted()
+    worker = Worker(folders, db, summarise)
+    _settle(worker)
+
+    assert worker.tick() == 1
+
+    row = _only_row(db)
+    assert row["status"] == "success"
+    assert row["page_count"] == 1
+    assert len(summarise.calls) == 1
+    assert row["file_path"] == str(folders.processed_dir / f"{row['id']}_{pdf.name}")
 
 
 def test_corrupt_pdf_fails_at_once(db: Engine, folders: Settings) -> None:

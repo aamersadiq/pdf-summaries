@@ -205,7 +205,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 - **Fencing token:** `attempts` is the token. `Claimed.attempts` is passed back to `save_success` and `record_failed_attempt`, which only act on a `processing` row whose `attempts` still match. If the row was reclaimed meanwhile, the late call raises `LostClaim` and changes nothing. A second success with the same content raises `DuplicateSuccess`.
 - **Order of operations:** the database is updated before a file is moved.
 - **What each failure does to a claimed row** (`pipeline/worker.py`):
-  - `PdfUnreadable` (encrypted, corrupt, no pages): failed at once, `last_error` is the reason, the model is never called.
+  - `PdfUnreadable` (encrypted, corrupt, no pages): failed at once, `last_error` is the reason, the model is never called. "Encrypted" means the PDF needs a password to open. PDFs locked only against copying or printing (empty password, as all real ASX files are) are decrypted in memory and processed (revised 2026-12-24); pages sent to a model are always re-written or rendered, never the raw encrypted bytes.
   - File gone after the claim: failed at once, `last_error='file_missing'`.
   - `OSError` while reading the PDF (a lock, a share hiccup) and `TransientLLMError`: counts an attempt; failed after `MAX_ATTEMPTS`. An unexpected error from the summariser is logged with its traceback and counts the same way.
   - `PermanentLLMError`: failed at once.
