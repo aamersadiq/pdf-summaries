@@ -127,8 +127,8 @@ def test_ollama_init_pulls_only_missing_models() -> None:
     assert init["restart"] == "no"
     assert init["environment"] == {
         "OLLAMA_HOST": "http://ollama:11434",
-        "OLLAMA_SUMMARY_MODEL": "${OLLAMA_SUMMARY_MODEL:-bonsai-2:9b}",
-        "OLLAMA_JUDGE_MODEL": "${OLLAMA_JUDGE_MODEL:-bonsai-2:9b}",
+        "OLLAMA_SUMMARY_MODEL": "${OLLAMA_SUMMARY_MODEL:-lfm3-vl:2b-q4_K_M}",
+        "OLLAMA_JUDGE_MODEL": "${OLLAMA_JUDGE_MODEL:-lfm3-vl:2b-q4_K_M}",
     }
     assert init["depends_on"] == {"ollama": {"condition": "service_healthy"}}
     assert init["entrypoint"] == [

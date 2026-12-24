@@ -36,10 +36,10 @@ def test_cost_unknown_model_is_zero() -> None:
 
 
 def test_cost_ollama_model_is_zero_even_if_priced() -> None:
-    prices: Prices = {"bonsai-2:9b": PRICES["test-model"]}
-    assert cost_usd("bonsai-2:9b", Usage(1_000_000, 0, 0), prices, provider="ollama") == Decimal(
-        "0"
-    )
+    prices: Prices = {"lfm3-vl:2b-q4_K_M": PRICES["test-model"]}
+    assert cost_usd(
+        "lfm3-vl:2b-q4_K_M", Usage(1_000_000, 0, 0), prices, provider="ollama"
+    ) == Decimal("0")
 
 
 def test_default_prices_file_exists_and_loads() -> None:

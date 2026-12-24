@@ -52,7 +52,7 @@ def _generate(client: OllamaClient, pdf: Path, first: int = 1, last: int = 2) ->
         kind="single",
         prompt="Summarise.",
         schema=Summary,
-        model="bonsai-2:9b",
+        model="lfm3-vl:2b-q4_K_M",
         pdf=PdfInput(pdf, first, last),
     )
 

@@ -18,7 +18,7 @@ def test_factory_picks_provider_and_model() -> None:
     client, model = make_llm_client(_s(llm_provider="ollama", ollama_judge_model="j:1"), "judge")
     assert isinstance(client, OllamaClient)
     assert model == "j:1"
-    assert make_llm_client(_s(llm_provider="ollama"), "summary")[1] == "bonsai-2:9b"
+    assert make_llm_client(_s(llm_provider="ollama"), "summary")[1] == "lfm3-vl:2b-q4_K_M"
 
 
 def test_factory_rejects_fake() -> None:

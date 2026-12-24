@@ -256,7 +256,7 @@ All configuration comes from the environment. `.env.example` documents every key
 | Evaluation | `JUDGE_SAMPLE_RATE=0.05` |
 | Langfuse | `LANGFUSE_ENABLED`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_REVIEW_QUEUE` (default "Summary review"), `REVIEW_SYNC_SECONDS=60` |
 
-**Defaults inside Compose.** `DATABASE_URL` defaults to host `postgres`, `OLLAMA_BASE_URL` to `http://ollama:11434`, `LANGFUSE_HOST` to `http://langfuse-web:3000`, and both local models to `bonsai-2:9b`. The default `DATABASE_URL` has no password: Compose builds the real one for each app service from `POSTGRES_PASSWORD`, so the password exists in one place only.
+**Defaults inside Compose.** `DATABASE_URL` defaults to host `postgres`, `OLLAMA_BASE_URL` to `http://ollama:11434`, `LANGFUSE_HOST` to `http://langfuse-web:3000`, and both local models to `lfm3-vl:2b-q4_K_M`. The default `DATABASE_URL` has no password: Compose builds the real one for each app service from `POSTGRES_PASSWORD`, so the password exists in one place only.
 
 **Compose-only keys.** They sit below the line `# ==== Docker Compose only (not read by the app) ====` in `.env.example`. The app ignores them; a test checks that every variable used in the compose files is documented there.
 

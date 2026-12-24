@@ -38,8 +38,8 @@ class Settings(BaseSettings):
     # LLM provider ("fake" is for tests and demos only; never valid for an eval run).
     llm_provider: Literal["anthropic", "ollama", "fake"] = "ollama"
     ollama_base_url: str = "http://ollama:11434"
-    ollama_summary_model: str = "bonsai-2:9b"
-    ollama_judge_model: str = "bonsai-2:9b"
+    ollama_summary_model: str = "lfm3-vl:2b-q4_K_M"
+    ollama_judge_model: str = "lfm3-vl:2b-q4_K_M"
     ollama_max_pages_per_request: int = 10
     ollama_num_ctx: int = 32768
     llm_timeout_seconds: float = 600

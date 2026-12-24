@@ -359,7 +359,7 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 | `LANGFUSE_REVIEW_QUEUE` | `Summary review` | Annotation queue name |
 | `REVIEW_SYNC_SECONDS` | 60 | How often decisions are read back |
 | `JUDGE_MODEL` | `claude-opus-5-5` | Judge in production |
-| `OLLAMA_JUDGE_MODEL` | `bonsai-2:9b` | Judge locally |
+| `OLLAMA_JUDGE_MODEL` | `lfm3-vl:2b-q4_K_M` | Judge locally |
 | `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share |
 | `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git) |
 | `config/eval_thresholds.yaml` | see §3.4 | Gate thresholds |
@@ -386,4 +386,4 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 
 - That Langfuse (our self-hosted version) accepts **PDF media attachments** on traces (§2.2).
 - The exact Langfuse API calls for **adding items to an annotation queue** and **listing scores since a time** (§4.2). The docs say queues are manageable through the API.
-- How well the **local judge** (the local model, `bonsai-2:9b` by default) agrees with the Claude judge. This is for information only; it never gates.
+- How well the **local judge** (the local model, `lfm3-vl:2b-q4_K_M` by default) agrees with the Claude judge. This is for information only; it never gates.

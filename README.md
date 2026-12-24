@@ -20,7 +20,7 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
    docker compose up -d --wait
    ```
 
-   The first start downloads about 1 GB of images and the local model (about 3 GB for the default `bonsai-2:9b`), so it takes a while. Later starts are quick: the model stays in its volume and is not downloaded again.
+   The first start downloads about 1 GB of images and the local model (about 1.5 GB for the default `lfm3-vl:2b-q4_K_M`), so it takes a while. Later starts are quick: the model stays in its volume and is not downloaded again.
 
    The worker summarises with the local Ollama model by default (`LLM_PROVIDER=ollama`). A `.env` made while the fake summariser was the default may still say `LLM_PROVIDER=fake`: change it to `ollama`. If the provider cannot be used (for example `LLM_PROVIDER=anthropic` with an empty `ANTHROPIC_API_KEY`), the worker stops at start and says why, and `up --wait` fails, because the worker never becomes healthy.
 
