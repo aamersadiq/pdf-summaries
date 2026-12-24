@@ -128,7 +128,9 @@ def extract_figures(text: str) -> list[Figure]:
         scale_end = match.end("scale") if match.group("scale") else match.end("scale2")
         cents = match.group("cents")
         percent = match.group("pct")
-        brackets = bool(match.group("open") and match.group("close"))
+        # Accounting style only: the bracket must hold just the number, "(3.4)". A bracket that
+        # starts with a currency mark or a word is an aside, "(XOF 14.25 billion)".
+        brackets = bool(match.group("open") and match.group("close") and not match.group("cur2"))
         negative = bool(match.group("neg")) or brackets
         bare = not (currency or scale_text or cents or percent or brackets or negative)
         if bare and re.fullmatch(r"\d{4}", number) and _MIN_YEAR <= int(number) <= _MAX_YEAR:

@@ -41,8 +41,8 @@ def test_brackets_mean_negative() -> None:
     assert extract_numbers("a loss of (3.4)") == [D("-3.4")]
 
 
-def test_brackets_with_currency_and_scale_are_negative() -> None:
-    assert extract_numbers("($3.4m)") == [D("-3400000")]
+def test_brackets_with_scale_are_negative() -> None:
+    assert extract_numbers("(3.4m)") == [D("-3400000")]
 
 
 def test_shares_with_scale() -> None:
@@ -267,7 +267,7 @@ def test_bracketed_source_loss_matches_positive_summary() -> None:
 
 def test_negative_summary_needs_negative_source() -> None:
     texts = _pages("Net profit 3.4 million")
-    summary = _summary(headline="Result ($3.4m)", key_points=["a", "b", "c"], key_figures=[])
+    summary = _summary(headline="Result (3.4m)", key_points=["a", "b", "c"], key_figures=[])
     assert check_numbers(summary, texts).status == "fail"
 
 
@@ -387,3 +387,35 @@ def test_i4_currency_code_defeats_the_year_rule() -> None:
 
 def test_i4_lowercase_word_is_not_a_currency_code() -> None:
     assert extract_numbers("the 2000") == []
+
+
+# --- R47: brackets around a currency are asides ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("(XOF 14.25 billion)", "14250000000"),
+        ("($3.4m)", "3400000"),
+        ("(US$35 million)", "35000000"),
+        ("(about 12%)", "12"),
+        ("(approximately US$35 million)", "35000000"),
+    ],
+)
+def test_r47_bracketed_aside_is_positive(text: str, expected: str) -> None:
+    assert extract_numbers(text) == [D(expected)]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [("(3.4)", "-3.4"), ("(3,400)", "-3400"), ("(3.4)m", "-3400000"), ("$(3.4)m", "-3400000")],
+)
+def test_r47_accounting_brackets_are_negative(text: str, expected: str) -> None:
+    assert extract_numbers(text) == [D(expected)]
+
+
+def test_r47_lender_aside_in_source_matches_key_figure() -> None:
+    texts = _pages("", "Lenders: AFG Bank Mali (XOF 14.25 billion), as Mandated Lead Arranger")
+    figure = KeyFigure(label="AFG facility", value="XOF 14.25 billion", page=2)
+    summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
+    assert check_numbers(summary, texts).status == "pass"
