@@ -14,10 +14,10 @@ Last updated: 2026-12-24
 
 ## Next step
 
-1. Phase 2 (summarisation), Tasks 2.1–2.5, run subagent-driven. Resume from the ledger's last line.
-2. Then prepare Gate 2 (real summaries look right) and wait for the user's approval before Phase 3.
-3. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
-4. **Asked the user (2026-12-24):** the local model `bonsai-2:9b` is far too slow on this CPU-only machine (0.38 tokens a second). May Claude download a smaller, faster local model to test against?
+1. Phase 2 code is done: Tasks 2.1–2.5 are built and reviewed clean.
+2. **Gate 2 is blocked on the user's answer.** The local model `bonsai-2:9b` is far too slow on this CPU-only machine (0.38 tokens a second), so no real local summary has run yet. Asked the user: may Claude look up and download one faster local model from the Ollama library and compare it on the same test PDF?
+3. Then run Gate 2: the user supplies 3–5 real announcements (one over 20 pages, one over 10), they run locally with `LLM_PROVIDER=ollama`, and Claude shows each summary next to its PDF. The user's `.env` still says `LLM_PROVIDER=fake`; it must change to `ollama` for Gate 2.
+4. Still open from Gate 1 (not blocking): the user's own F5 debugger check in VS Code.
 
 ## Decided by the user
 
@@ -119,3 +119,4 @@ Last updated: 2026-12-24
 - 2026-12-24: Task 2.3 (Claude and Ollama adapters) built (57d8c39), in review. The live Ollama test did not finish in 10 minutes. Claude measured `bonsai-2:9b` on this machine: CPU only, 2.66 tokens a second reading and 0.38 writing, with thinking on by default and a 4096-token context. Asked the user about trying a faster local model.
 - 2026-12-24: Task 2.3 is done and reviewed clean after one fix round (57d8c39..9c5d9ae). The Ollama request now turns thinking off and sets `OLLAMA_NUM_CTX` (32,768) and an output cap; a cut-off answer or an over-full request is caught; timeouts aren't retried on the spot. Its live Ollama step is still open, waiting on the user's answer about a faster local model. Task 2.4 (the summariser: one call, or split and combine) is dispatched.
 - 2026-12-24: Task 2.4 (summariser: one call, or split into parts of at most min(`SECTION_PAGES`, the model's page limit) and combine) is done and reviewed clean after one test-only fix round (9c5d9ae..a8e98e2). Task 2.5 (wire it into the worker, record every model call, keep the worker healthy and its lock alive during long documents) is dispatched. Claude's rulings: failed calls still get `llm_calls` rows; the lock is renewed during long documents; stale-health limit = max(2 × poll, LLM timeout) + 60 s; the default provider goes back to `ollama`, but the user's own `.env` stays on `fake`.
+- 2026-12-24: Task 2.5 (summariser wired into the worker; every model call recorded in `llm_calls`, in the same transaction as the summary; lock renewed and heartbeat beaten during long documents; stale limit max(2 × poll, LLM timeout) + 60 s; default provider back to `ollama`) is done and reviewed clean after one fix round (a8e98e2..c4c4e10). Claude checked: 316 passed, 6 skipped; ruff and mypy clean; the worker restarted on the new code and is healthy (still on `fake` per the user's `.env`). **Phase 2 code is done; Gate 2 waits on the local-model question.**
