@@ -176,13 +176,14 @@ Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the 
 
 These run inside the worker after every summary. They're plain code: fast, free and repeatable.
 
-**Format**
-- The JSON is valid against the schema.
-- `headline` is at most about 120 characters.
+**Format** (code: `check_format` in `src/pdfsum/checks/checks.py`)
+- `headline` is not empty and is at most 120 characters.
 - There are 3–6 `key_points`.
-- Documents up to `LONG_DOC_PAGES` (20) have no `sections` (the code enforces this: it empties them and logs `sections_dropped` if the model returns some). Longer ones have 3–7 sections, each with 2–5 points.
-- `announcement_type` is from the fixed list.
-- Every `key_figures` item has a page number within the document.
+- There are at most 6 `key_figures`, and each one's page is between 1 and the page count.
+- Documents up to `LONG_DOC_PAGES` (20) have no `sections` (the summariser also empties them and logs `sections_dropped`; the check still flags any that remain). Longer ones have 3–7 sections, each with 2–5 points.
+- A scanned or unreadable document passes only if its key points, key figures and sections are all empty. The 3–6 key-points rule does not apply to it.
+- A failure lists each problem as a readable sentence in `details["problems"]`; the list is empty on a pass.
+- The JSON schema and the `announcement_type` list are enforced when the model output is parsed, before this check.
 
 **Numbers in source**
 1. Pull every number out of the summary, including sections and key figures.
