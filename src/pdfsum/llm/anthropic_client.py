@@ -19,7 +19,7 @@ from anthropic.types import MessageParam, OutputConfigParam
 from pydantic import ValidationError
 from tenacity import (
     Retrying,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential_jitter,
 )
@@ -29,6 +29,7 @@ from pdfsum.config import Settings
 from pdfsum.llm.base import (
     CallKind,
     LLMResult,
+    LLMTimeoutError,
     PdfInput,
     PermanentLLMError,
     SchemaError,
@@ -41,6 +42,13 @@ from pdfsum.pdf.tools import extract_pages
 log = structlog.get_logger(__name__)
 
 _TRIES = 3
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    # A timeout can take as long as LLM_TIMEOUT_SECONDS, so it is not retried here.
+    return isinstance(exc, TransientLLMError) and not isinstance(exc, LLMTimeoutError)
+
+
 _TOKEN_HEADROOM = 0.8  # use at most 80% of the context window
 _SIZE_WORDS = ("too large", "too long", "too big", "exceed", "request size")
 
@@ -153,7 +161,7 @@ class AnthropicClient:
                 raise _map_error(exc) from exc
 
         retrying = Retrying(
-            retry=retry_if_exception_type(TransientLLMError),
+            retry=retry_if_exception(_is_retryable),
             stop=stop_after_attempt(_TRIES),
             wait=self._wait,
             reraise=True,
@@ -163,7 +171,9 @@ class AnthropicClient:
 
 
 def _map_error(exc: anthropic.APIError) -> Exception:
-    if isinstance(exc, anthropic.APIConnectionError):  # includes timeouts
+    if isinstance(exc, anthropic.APITimeoutError):
+        return LLMTimeoutError(f"timeout: {exc}")
+    if isinstance(exc, anthropic.APIConnectionError):
         return TransientLLMError(f"connection: {exc}")
     if isinstance(exc, anthropic.APIStatusError):
         status = exc.status_code

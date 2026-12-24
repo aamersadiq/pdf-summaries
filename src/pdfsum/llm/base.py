@@ -21,6 +21,10 @@ class TransientLLMError(Exception):
     """
 
 
+class LLMTimeoutError(TransientLLMError):
+    """The request timed out. Adapters do not retry it: the worker's attempt counter does."""
+
+
 class PermanentLLMError(Exception):
     """A model call failed in a way that will not change on retry (bad request, refusal).
 

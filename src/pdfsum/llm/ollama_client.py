@@ -13,7 +13,7 @@ import structlog
 from pydantic import ValidationError
 from tenacity import (
     Retrying,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential_jitter,
 )
@@ -23,6 +23,7 @@ from pdfsum.config import Settings
 from pdfsum.llm.base import (
     CallKind,
     LLMResult,
+    LLMTimeoutError,
     PdfInput,
     PermanentLLMError,
     SchemaError,
@@ -35,6 +36,11 @@ from pdfsum.pdf.tools import page_texts, render_pages_png
 log = structlog.get_logger(__name__)
 
 _TRIES = 3
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    # A timeout can take as long as LLM_TIMEOUT_SECONDS, so it is not retried here.
+    return isinstance(exc, TransientLLMError) and not isinstance(exc, LLMTimeoutError)
 
 
 class OllamaClient:
@@ -70,10 +76,21 @@ class OllamaClient:
                 model=model,
                 messages=[message],
                 format=schema.model_json_schema(),
+                think=False,
+                options={
+                    "num_ctx": self._settings.ollama_num_ctx,
+                    "num_predict": self._settings.llm_max_output_tokens,
+                },
             )
         )
         latency_ms = int((time.monotonic() - started) * 1000)
         raw = response.message.content or ""
+        prompt_tokens = response.prompt_eval_count or 0
+        if prompt_tokens + self._settings.llm_max_output_tokens > self._settings.ollama_num_ctx:
+            # The input may have been cut to fit the context window.
+            raise PermanentLLMError("too_large")
+        if response.done_reason == "length":
+            raise SchemaError(raw, "the answer was cut off at the output token limit")
         try:
             parsed = schema.model_validate_json(raw)
         except ValidationError as exc:
@@ -81,7 +98,7 @@ class OllamaClient:
         return LLMResult(
             parsed=parsed,
             raw=raw,
-            usage=Usage(response.prompt_eval_count or 0, response.eval_count or 0, 0),
+            usage=Usage(prompt_tokens, response.eval_count or 0, 0),
             latency_ms=latency_ms,
             model=model,
             provider=self.provider,
@@ -97,11 +114,13 @@ class OllamaClient:
                 return call()
             except ollama.ResponseError as exc:
                 raise _map_response_error(exc) from exc
-            except (httpx.TransportError, ConnectionError, TimeoutError) as exc:
+            except (httpx.TimeoutException, TimeoutError) as exc:
+                raise LLMTimeoutError(f"timeout: {exc}") from exc
+            except (httpx.TransportError, ConnectionError) as exc:
                 raise TransientLLMError(f"connection: {exc}") from exc
 
         retrying = Retrying(
-            retry=retry_if_exception_type(TransientLLMError),
+            retry=retry_if_exception(_is_retryable),
             stop=stop_after_attempt(_TRIES),
             wait=self._wait,
             reraise=True,

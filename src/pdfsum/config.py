@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     ollama_summary_model: str = "bonsai-2:9b"
     ollama_judge_model: str = "bonsai-2:9b"
     ollama_max_pages_per_request: int = 10
+    ollama_num_ctx: int = 32768
     llm_timeout_seconds: float = 600
     llm_max_output_tokens: int = 8000
 

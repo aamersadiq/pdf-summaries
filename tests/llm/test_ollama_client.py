@@ -9,7 +9,14 @@ from tests.fixtures.pdfs import make_text_pdf
 from tests.llm.helpers import GOOD, Server
 
 from pdfsum.config import Settings
-from pdfsum.llm.base import LLMResult, PdfInput, PermanentLLMError, SchemaError, TransientLLMError
+from pdfsum.llm.base import (
+    LLMResult,
+    LLMTimeoutError,
+    PdfInput,
+    PermanentLLMError,
+    SchemaError,
+    TransientLLMError,
+)
 from pdfsum.llm.ollama_client import OllamaClient
 from pdfsum.summarise.schema import Summary
 
@@ -105,16 +112,49 @@ def test_ollama_connection_error_is_transient(pdf: Path) -> None:
         _generate(client, pdf)
 
 
-def test_ollama_timeout_is_transient(pdf: Path) -> None:
+def test_ollama_timeout_is_transient_and_not_retried(pdf: Path) -> None:
+    calls: list[int] = []
+
     def slow(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
         raise httpx.ReadTimeout("slow", request=request)
 
     settings = Settings(_env_file=None)
     sdk = ollama.Client(host="http://ollama:11434", transport=httpx.MockTransport(slow))
     client = OllamaClient(settings, client=sdk)
     client._wait = wait_none()
-    with pytest.raises(TransientLLMError):
+    with pytest.raises(LLMTimeoutError):
         _generate(client, pdf)
+    assert len(calls) == 1
+
+
+def test_ollama_request_options_are_pinned(pdf: Path) -> None:
+    server = Server(_reply(json.dumps(GOOD)))
+    _generate(_client(server, ollama_num_ctx=20000, llm_max_output_tokens=1234), pdf)
+    body = server.body()
+    assert body["think"] is False
+    assert body["options"] == {"num_ctx": 20000, "num_predict": 1234}
+
+
+def test_ollama_done_reason_length_is_schema_error(pdf: Path) -> None:
+    server = Server(_reply('{"headline": "cut', done_reason="length"))
+    with pytest.raises(SchemaError) as info:
+        _generate(_client(server), pdf)
+    assert info.value.raw == '{"headline": "cut'
+
+
+def test_ollama_prompt_overflowing_context_is_too_large(pdf: Path) -> None:
+    server = Server(_reply(json.dumps(GOOD), prompt_eval_count=25_001))
+    client = _client(server, ollama_num_ctx=32768, llm_max_output_tokens=8000)
+    with pytest.raises(PermanentLLMError) as info:
+        _generate(client, pdf)
+    assert info.value.reason == "too_large"
+
+
+def test_ollama_prompt_just_inside_context_is_accepted(pdf: Path) -> None:
+    server = Server(_reply(json.dumps(GOOD), prompt_eval_count=24_768))
+    client = _client(server, ollama_num_ctx=32768, llm_max_output_tokens=8000)
+    assert _generate(client, pdf).usage.input_tokens == 24_768
 
 
 def test_ollama_4xx_is_permanent_without_retry(pdf: Path) -> None:

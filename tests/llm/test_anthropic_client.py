@@ -11,7 +11,14 @@ from tests.llm.helpers import GOOD, Server
 
 from pdfsum.config import Settings
 from pdfsum.llm.anthropic_client import AnthropicClient
-from pdfsum.llm.base import LLMResult, PdfInput, PermanentLLMError, SchemaError, TransientLLMError
+from pdfsum.llm.base import (
+    LLMResult,
+    LLMTimeoutError,
+    PdfInput,
+    PermanentLLMError,
+    SchemaError,
+    TransientLLMError,
+)
 from pdfsum.summarise.schema import Summary
 
 
@@ -175,3 +182,21 @@ def test_fits_uses_token_count_and_context_headroom(pdf: Path, tokens: int, expe
     client = _client(server, summary_context_tokens=1_000_000)
     assert client.fits_single_request(pdf, 2) is expected
     assert str(server.requests[0].url).endswith("/messages/count_tokens")
+
+
+def test_anthropic_timeout_is_transient_and_not_retried(pdf: Path) -> None:
+    calls: list[int] = []
+
+    def slow(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        raise httpx2.ReadTimeout("slow", request=request)
+
+    settings = Settings(_env_file=None, anthropic_api_key="k")
+    sdk = anthropic.Anthropic(
+        api_key="k", max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(slow))
+    )
+    client = AnthropicClient(settings, sdk_client=sdk)
+    client._wait = wait_none()
+    with pytest.raises(LLMTimeoutError):
+        _generate(client, pdf)
+    assert len(calls) == 1
