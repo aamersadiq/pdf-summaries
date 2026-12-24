@@ -1,5 +1,6 @@
 """`pdfsum review ...` and the rerun path through the worker."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from pdfsum.llm.base import LLMResult, Usage
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline.worker import LLMSummariser, Worker
+from pdfsum.review.service import apply_decision
 from pdfsum.summarise.schema import Summary
 
 pytestmark = pytest.mark.integration
@@ -134,3 +136,17 @@ def test_rerun_resets_to_pending_and_reprocesses_from_processed_dir(
     assert row["status"] == "success" and row["is_published"] is True
     assert row["summary_json"]["key_points"] == good
     assert names(cli_env.processed_dir) == in_processed  # re-read in place, not moved again
+
+
+def test_rerun_clears_reviewer_fields_but_keeps_score_id(db: Engine, cli_env: Settings) -> None:
+    good = ["Revenue was $5m.", "Profit was $1m.", "No dividend."]
+    worker, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD), _result(good)]))
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "rerun", "ann", "again", "score-1", datetime.now(UTC))
+
+    assert worker.tick() == 1
+
+    (row,) = all_rows(db)
+    assert row["review_state"] == "not_needed" and row["is_published"] is True
+    assert (row["reviewed_by"], row["review_note"], row["reviewed_at"]) == (None, None, None)
+    assert row["review_decision_score_id"] == "score-1"

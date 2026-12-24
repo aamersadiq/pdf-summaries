@@ -16,8 +16,8 @@ def test_fake_summarise_returns_pending_review_with_reason() -> None:
     assert "never publish" in saved.review_reasons[0]["detail"]
 
 
-def test_saved_summary_defaults_to_not_needed_with_own_reasons_list() -> None:
+def test_saved_summary_defaults_to_pending_review_with_own_reasons_list() -> None:
     a = SavedSummary({}, "", "other", "m", "v")
     b = SavedSummary({}, "", "other", "m", "v")
-    assert a.review_state is ReviewState.not_needed
+    assert a.review_state is ReviewState.pending_review
     assert a.review_reasons == [] and a.review_reasons is not b.review_reasons

@@ -68,7 +68,8 @@ class SavedSummary:
     announcement_type: str
     model: str
     prompt_version: str
-    review_state: ReviewState = ReviewState.not_needed
+    # Fail closed: a summary is held unless the checks release it (see ``_run_checks``).
+    review_state: ReviewState = ReviewState.pending_review
     review_reasons: list[dict[str, Any]] = field(default_factory=list)
     calls: list[CallRecord] = field(default_factory=list)
     check_results: list[CheckResult] = field(default_factory=list)
@@ -405,12 +406,14 @@ class Worker:
             self._record_calls(claimed, exc)
             self._fail(claimed, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False)
             return
-        if isinstance(self.summarise, LLMSummariser):
+        # Every summariser is checked, whatever review state it claims. Only the fake one's
+        # output is never checked: it is always held, with its own reason.
+        if saved.model != FAKE_MODEL:
             saved = self._run_checks(self.summarise, path, n_pages, saved)
         self._save_and_file(claimed, path, n_pages, saved)
 
     def _run_checks(
-        self, summariser: LLMSummariser, path: Path, n_pages: int, saved: SavedSummary
+        self, summariser: SummariseFn, path: Path, n_pages: int, saved: SavedSummary
     ) -> SavedSummary:
         """Run the checks. A failed check, or a check that crashes, holds the summary.
 
@@ -418,9 +421,10 @@ class Worker:
         """
         check = "checks"
         try:
+            denylist = summariser.denylist if isinstance(summariser, LLMSummariser) else None
             summary = Summary.model_validate(saved.summary_json)
             texts = page_texts(path)
-            results = run_checks(summary, n_pages, texts, self.settings, summariser.denylist)
+            results = run_checks(summary, n_pages, texts, self.settings, denylist)
         except Exception as exc:
             log.exception("checks_crashed", stage="checks", check=check)
             reason = {"check": check, "detail": {"error": f"{type(exc).__name__}: {exc}"}}

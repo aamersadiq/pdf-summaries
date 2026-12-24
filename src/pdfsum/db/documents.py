@@ -258,6 +258,12 @@ def save_success(
                     review_state=state,
                     needs_review=state is ReviewState.pending_review,
                     review_reasons=review_reasons,
+                    # A new summary has no reviewer: clear the old decision's reviewer fields
+                    # (set before a rerun). review_decision_score_id stays on purpose: the
+                    # Phase 4 Langfuse sync needs it to ignore a decision it already applied.
+                    reviewed_by=None,
+                    reviewed_at=None,
+                    review_note=None,
                     last_error=None,
                     locked_until=None,
                     completed_at=func.now(),

@@ -20,7 +20,7 @@ from tests.pipeline.helpers import all_rows, doc_row, events, names
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed
-from pdfsum.db.schema import documents
+from pdfsum.db.schema import ReviewState, documents
 from pdfsum.llm.base import PermanentLLMError, TransientLLMError
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.register import register_file
@@ -695,3 +695,64 @@ def test_heartbeat_written_by_tick_and_while_idle(
     worker.run_forever(stop)
     assert folders.heartbeat_file.exists()
     assert len(beats) >= 3  # before the tick, after it, and during the idle wait
+
+
+# --- the check gate fails closed (R51) ---
+
+
+def _plain(points: list[str], state: ReviewState = ReviewState.not_needed) -> Scripted:
+    def action(_c: Claimed, _p: Path, _n: int) -> SavedSummary:
+        summary = {
+            "headline": "ABC update",
+            "announcement_type": "other",
+            "key_points": points,
+            "key_figures": [],
+            "sections": [],
+            "is_scanned_or_unreadable": False,
+        }
+        return SavedSummary(summary, "md", "other", "some-model", "v1", review_state=state)
+
+    return Scripted(action)
+
+
+def test_saved_summary_defaults_to_pending_review() -> None:
+    assert SavedSummary({}, "", "other", "m", "v1").review_state is ReviewState.pending_review
+
+
+def test_plain_summariser_with_clean_summary_is_checked_and_published(
+    db: Engine, folders: Settings
+) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, _plain(["One fact.", "Two facts.", "Three facts."]))
+    _settle(worker)
+    assert worker.tick() == 1
+    row = _only_row(db)
+    assert row["is_published"] is True and row["review_state"] == "not_needed"
+    with db.connect() as c:
+        n = c.execute(text("select count(*) from eval_results")).scalar_one()
+    assert n == 3
+
+
+def test_plain_summariser_claiming_not_needed_with_wrong_figure_is_held(
+    db: Engine, folders: Settings
+) -> None:
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(folders, db, _plain(["Revenue was $99m.", "Two facts.", "Three facts."]))
+    _settle(worker)
+    assert worker.tick() == 1
+    row = _only_row(db)
+    assert row["is_published"] is False and row["review_state"] == "pending_review"
+    assert [r["check"] for r in row["review_reasons"]] == ["numbers"]
+
+
+def test_plain_summariser_returning_pending_review_is_still_checked(
+    db: Engine, folders: Settings
+) -> None:
+    """The checks decide; a summariser cannot hold or release a summary on its own."""
+    _drop_pdf(folders, f"BHP_{ID}.pdf")
+    worker = Worker(
+        folders, db, _plain(["One fact.", "Two facts.", "Three facts."], ReviewState.pending_review)
+    )
+    _settle(worker)
+    worker.tick()
+    assert _only_row(db)["is_published"] is True
