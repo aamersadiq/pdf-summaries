@@ -271,6 +271,25 @@ def save_success(
         raise LostClaim(str(doc_id))
 
 
+def renew_lock(conn: Connection, doc_id: UUID, claimed_attempts: int, ttl_seconds: int) -> bool:
+    """Push the lock of a row this worker still owns to ``now() + ttl_seconds``.
+
+    Fenced like ``save_success``: returns False (and changes nothing) if the row is not
+    ``processing`` or its ``attempts`` differ from ``claimed_attempts``, that is, another
+    worker reclaimed it after the lock ran out.
+    """
+    result = conn.execute(
+        update(documents)
+        .where(
+            documents.c.id == doc_id,
+            documents.c.status == DocStatus.processing,
+            documents.c.attempts == claimed_attempts,
+        )
+        .values(locked_until=func.now() + func.make_interval(0, 0, 0, 0, 0, 0, ttl_seconds))
+    )
+    return result.rowcount == 1
+
+
 def record_failed_attempt(
     conn: Connection,
     doc_id: UUID,

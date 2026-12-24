@@ -104,10 +104,11 @@ def test_process_command_exits_1_when_the_file_fails(db: Engine, cli_env: Settin
     assert "no_announcement_id" in out.output
 
 
-def test_run_refuses_a_provider_with_no_summariser_yet(
+def test_run_refuses_claude_without_an_api_key(
     cli_env: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     out = runner.invoke(app, ["run"])
     assert out.exit_code == 2
-    assert "LLM_PROVIDER=ollama" in out.output
+    assert "ANTHROPIC_API_KEY" in out.output

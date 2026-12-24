@@ -5,7 +5,7 @@ implement ``LLMClient``. Errors are split so the worker knows what to do with th
 """
 
 from pathlib import Path
-from typing import Literal, NamedTuple, Protocol, TypeVar
+from typing import Any, Literal, NamedTuple, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -14,7 +14,19 @@ T = TypeVar("T", bound=BaseModel)
 CallKind = Literal["single", "section", "combine", "judge"]
 
 
-class TransientLLMError(Exception):
+class LLMError(Exception):
+    """Base of the errors the worker acts on.
+
+    ``calls`` is set by ``summarise_document`` to the ``CallRecord`` list made before the
+    error, so the worker can still write those calls to ``llm_calls``.
+    """
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)
+        self.calls: list[Any] = []
+
+
+class TransientLLMError(LLMError):
     """A model call failed in a way that may succeed later (timeout, rate limit, 5xx).
 
     The worker counts the attempt and tries again on a later scan, up to ``MAX_ATTEMPTS``.
@@ -25,7 +37,7 @@ class LLMTimeoutError(TransientLLMError):
     """The request timed out. Adapters do not retry it: the worker's attempt counter does."""
 
 
-class PermanentLLMError(Exception):
+class PermanentLLMError(LLMError):
     """A model call failed in a way that will not change on retry (bad request, refusal).
 
     The worker fails the document at once. The message is a short reason code that

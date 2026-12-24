@@ -299,3 +299,39 @@ def test_sections_run_in_parallel_and_results_keep_section_order() -> None:
     positions = [prompt.index(f'"first_page": {n}') for n in (1, 11, 21)]
     assert positions == sorted(positions)
     assert "Profit {up}" in prompt  # braces in the notes survive
+
+
+def test_failed_calls_are_attached_to_a_transient_error() -> None:
+    fake = FakeLLMClient([SchemaError("a", "e1"), SchemaError("b", "e2")])
+    with pytest.raises(TransientLLMError) as caught:
+        summarise_document(PDF, 5, fake, "m", make_settings())
+    calls = caught.value.calls
+    assert [(c.kind, c.result, c.model) for c in calls] == [("single", None, "m")] * 2
+    assert [c.error for c in calls] == ["e1", "e2"]
+
+
+def test_failed_calls_are_attached_to_a_permanent_error() -> None:
+    fake = FakeLLMClient([PermanentLLMError("refusal")])
+    with pytest.raises(PermanentLLMError) as caught:
+        summarise_document(PDF, 5, fake, "m", make_settings())
+    calls = caught.value.calls
+    assert [(c.error, c.error_type) for c in calls] == [("refusal", "PermanentLLMError")]
+
+
+def test_calls_made_before_a_later_failure_are_kept() -> None:
+    script: list[BaseModel | Exception] = [notes(1, 10), TransientLLMError("boom")]
+    fake = FakeLLMClient(script, max_pages=10)
+    with pytest.raises(TransientLLMError) as caught:
+        summarise_document(PDF, 12, fake, "m", make_settings(max_concurrency=1))
+    calls = caught.value.calls
+    assert [(c.kind, c.error is None) for c in calls] == [("section", True), ("section", False)]
+
+
+def test_calls_are_attached_to_any_other_error_too() -> None:
+    def stop() -> None:
+        raise RuntimeError("stop")
+
+    fake = FakeLLMClient([summary()])
+    with pytest.raises(RuntimeError) as caught:
+        summarise_document(PDF, 5, fake, "m", make_settings(), on_progress=stop)
+    assert caught.value.calls == []  # type: ignore[attr-defined]

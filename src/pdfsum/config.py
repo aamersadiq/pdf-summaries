@@ -36,8 +36,7 @@ class Settings(BaseSettings):
     heartbeat_file: Path = Path("/tmp/pdfsum-worker.heartbeat")
 
     # LLM provider ("fake" is for tests and demos only; never valid for an eval run).
-    # The default is "fake" until Task 2.5 builds the real summariser; switch to "ollama" then.
-    llm_provider: Literal["anthropic", "ollama", "fake"] = "fake"
+    llm_provider: Literal["anthropic", "ollama", "fake"] = "ollama"
     ollama_base_url: str = "http://ollama:11434"
     ollama_summary_model: str = "bonsai-2:9b"
     ollama_judge_model: str = "bonsai-2:9b"

@@ -17,7 +17,7 @@ def test_defaults_match_env_example() -> None:
     assert s.max_attempts == 3
     assert s.long_doc_pages == 20
     assert s.judge_sample_rate == 0.05
-    assert s.llm_provider == "fake"  # until Task 2.5 builds the real summariser
+    assert s.llm_provider == "ollama"
     assert s.heartbeat_file == Path("/tmp/pdfsum-worker.heartbeat")
     assert s.langfuse_review_queue == "Summary review"
     assert s.prompts_dir == Path("prompts")

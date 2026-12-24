@@ -17,7 +17,7 @@ from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
-from pdfsum.pipeline.worker import UnsupportedProvider, Worker, clear_heartbeat, make_summarise
+from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
 
@@ -61,15 +61,15 @@ def _worker() -> tuple[Settings, Engine, Worker]:
     settings = get_settings()
     try:
         summarise = make_summarise(settings)
-    except UnsupportedProvider as exc:
+    except ProviderNotReady as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
     engine = make_engine(settings.database_url.get_secret_value())
     return settings, engine, Worker(settings, engine, summarise)
 
 
-# The heartbeat may be this much older than two poll intervals before the worker is unhealthy.
-_HEARTBEAT_MARGIN_SECONDS = 10
+# Slack on top of the longest gap between beats (see ``healthcheck``).
+_HEARTBEAT_MARGIN_SECONDS = 60
 
 
 @app.command()
@@ -77,14 +77,19 @@ def healthcheck() -> None:
     """Exit 0 while the worker's heartbeat is fresh, else 1 (the compose healthcheck)."""
     settings = get_settings()
     path = settings.heartbeat_file
-    limit = 2 * settings.poll_interval_seconds + _HEARTBEAT_MARGIN_SECONDS
+    # The worker beats at every model call, so the longest silence is one call (it may take
+    # up to LLM_TIMEOUT_SECONDS) or one idle poll wait. "Stale" means longer than that.
+    limit = (
+        max(2 * settings.poll_interval_seconds, settings.llm_timeout_seconds)
+        + _HEARTBEAT_MARGIN_SECONDS
+    )
     try:
         age = time.time() - path.stat().st_mtime
     except FileNotFoundError:
         typer.echo(f"No heartbeat yet at {path}: the worker has not started its loop.")
         raise typer.Exit(1) from None
     if age > limit:
-        typer.echo(f"Heartbeat is stale: {age:.0f}s old (limit {limit}s). The loop is stuck.")
+        typer.echo(f"Heartbeat is stale: {age:.0f}s old (limit {limit:.0f}s). The loop is stuck.")
         raise typer.Exit(1)
     typer.echo(f"Healthy: heartbeat {age:.0f}s old.")
 

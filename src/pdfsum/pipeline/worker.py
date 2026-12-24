@@ -16,12 +16,16 @@ from uuid import UUID
 
 import structlog
 from sqlalchemy import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
+from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
-from pdfsum.llm.base import PermanentLLMError, TransientLLMError
+from pdfsum.llm.base import LLMClient, PermanentLLMError, TransientLLMError
+from pdfsum.llm.costs import Prices, load_prices
+from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count
 from pdfsum.pipeline.files import StabilityTracker, target_path
 from pdfsum.pipeline.reconcile import (
@@ -32,6 +36,7 @@ from pdfsum.pipeline.reconcile import (
     retry_moves,
 )
 from pdfsum.pipeline.register import register_file
+from pdfsum.summarise.summariser import CallRecord, summarise_document
 from pdfsum.tracing.tracer import NoopTracer, Tracer
 
 log = structlog.get_logger()
@@ -39,15 +44,18 @@ log = structlog.get_logger()
 FILE_MISSING = "file_missing"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
+# A document's lock is renewed during a long summary, but no more often than this.
+LOCK_RENEW_SECONDS = 30.0
 FAKE_MODEL = "fake"
 
 
 @dataclass(frozen=True)
 class SavedSummary:
-    """What the worker saves for a document. Task 2.5 builds it from ``SummaryOutcome``.
+    """What the worker saves for a document, built from the summariser's ``SummaryOutcome``.
 
     The summariser, not the worker, decides the review state: only ``not_needed`` and
-    ``approved`` summaries are published.
+    ``approved`` summaries are published. ``calls`` are the model calls made; the worker
+    writes them to ``llm_calls``.
     """
 
     summary_json: dict[str, Any]
@@ -57,6 +65,7 @@ class SavedSummary:
     prompt_version: str
     review_state: ReviewState = ReviewState.not_needed
     review_reasons: list[dict[str, Any]] = field(default_factory=list)
+    calls: list[CallRecord] = field(default_factory=list)
 
 
 class SummariseFn(Protocol):
@@ -100,18 +109,67 @@ def fake_summarise(claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSumma
     )
 
 
-class UnsupportedProvider(Exception):
-    """``LLM_PROVIDER`` names a provider whose summariser is not built yet."""
+class LLMSummariser:
+    """The real summariser: one model client, one model, one price table.
+
+    ``run`` takes the worker's ``on_progress`` (heartbeat and lock renewal); a plain call does
+    not. It does not touch the database: the calls go back in ``SavedSummary.calls`` (or on
+    the exception as ``.calls``) and the worker records them.
+    """
+
+    def __init__(self, settings: Settings, client: LLMClient, model: str, prices: Prices) -> None:
+        self.settings = settings
+        self.client = client
+        self.model = model
+        self.prices = prices
+
+    def run(
+        self,
+        claimed: Claimed,
+        pdf_path: Path,
+        n_pages: int,
+        on_progress: Callable[[], None] | None = None,
+    ) -> SavedSummary:
+        outcome = summarise_document(
+            pdf_path, n_pages, self.client, self.model, self.settings, on_progress
+        )
+        summary = outcome.summary
+        return SavedSummary(
+            summary_json=summary.model_dump(),
+            markdown=outcome.markdown,
+            announcement_type=summary.announcement_type,
+            model=outcome.model,
+            prompt_version=outcome.prompt_version,
+            review_state=ReviewState.not_needed,  # Phase 3 sets it from the checks
+            review_reasons=[],
+            calls=outcome.calls,
+        )
+
+    def __call__(self, claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSummary:
+        return self.run(claimed, pdf_path, n_pages)
+
+
+class ProviderNotReady(Exception):
+    """``LLM_PROVIDER`` cannot be used as configured (say, Claude without an API key)."""
 
 
 def make_summarise(settings: Settings) -> SummariseFn:
-    """The summariser for ``LLM_PROVIDER``. Phase 1 has only the fake one."""
+    """The summariser for ``LLM_PROVIDER``. Fails at start, never on the first document."""
     if settings.llm_provider == "fake":
         return fake_summarise
-    raise UnsupportedProvider(
-        f"LLM_PROVIDER={settings.llm_provider} has no summariser yet: it arrives in Phase 2 "
-        "(Task 2.5). Until then set LLM_PROVIDER=fake to run the file pipeline."
-    )
+    if settings.llm_provider == "anthropic" and not settings.anthropic_api_key.get_secret_value():
+        raise ProviderNotReady(
+            "LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY. Set it in .env, "
+            "or use LLM_PROVIDER=ollama."
+        )
+    try:
+        prices = load_prices(settings.prices_file)
+    except (OSError, ValueError) as exc:
+        raise ProviderNotReady(
+            f"Cannot read the price table {settings.prices_file}: {exc}"
+        ) from exc
+    client, model = make_llm_client(settings, "summary")
+    return LLMSummariser(settings, client, model, prices)
 
 
 def clear_heartbeat(settings: Settings) -> None:
@@ -147,6 +205,7 @@ class Worker:
         self.tracer: Tracer = tracer if tracer is not None else NoopTracer()
         self._clock = clock
         self._tracker = StabilityTracker()
+        self._prices: Prices = summarise.prices if isinstance(summarise, LLMSummariser) else {}
         # Set by run_forever (SIGINT/SIGTERM): the tick ends after the current document.
         self.stop = threading.Event()
 
@@ -290,23 +349,97 @@ class Worker:
             self._fail(claimed, f"file_unreadable: {exc}", permanent=False)
             return
         try:
-            saved = self.summarise(claimed, path, n_pages)
+            if isinstance(self.summarise, LLMSummariser):
+                saved = self.summarise.run(claimed, path, n_pages, self.progress_for(claimed))
+            else:
+                saved = self.summarise(claimed, path, n_pages)
+        except LostClaim as exc:
+            # The lock ran out and another worker has the row: it is theirs now.
+            log.warning("claim_lost", stage="summarise")
+            self._record_calls(claimed, exc)
+            return
         except TransientLLMError as exc:
+            self._record_calls(claimed, exc)
             self._fail(claimed, f"llm_transient: {exc}", permanent=False)
             return
         except PermanentLLMError as exc:
+            self._record_calls(claimed, exc)
             self._fail(claimed, f"llm_permanent: {exc}", permanent=True)
             return
         except Exception as exc:
             log.exception("summarise_crashed", stage="summarise")
+            self._record_calls(claimed, exc)
             self._fail(claimed, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False)
             return
         self._save_and_file(claimed, path, n_pages, saved)
+
+    def progress_for(self, claimed: Claimed) -> Callable[[], None]:
+        """The ``on_progress`` callback for one document, called before every model call.
+
+        It beats the heartbeat every time, so a long document keeps the worker healthy. It
+        also renews the document's lock, at most every ``LOCK_RENEW_SECONDS``, so a slow
+        document is not reclaimed while it runs. It may be called from several threads.
+        If the renewal finds the row is no longer ours, it raises ``LostClaim`` (now and on
+        every later call), which stops the summariser before it spends more.
+        """
+        guard = threading.Lock()
+        last_renewed: float | None = None
+        lost = False
+
+        def progress() -> None:
+            nonlocal last_renewed, lost
+            self._beat()
+            with guard:
+                if not lost:
+                    now = self._clock()
+                    if last_renewed is None or now - last_renewed >= LOCK_RENEW_SECONDS:
+                        try:
+                            with self.engine.begin() as conn:
+                                renewed = repo.renew_lock(
+                                    conn,
+                                    claimed.id,
+                                    claimed.attempts,
+                                    self.settings.lock_ttl_seconds,
+                                )
+                        except SQLAlchemyError:
+                            # A database blip is not a lost lock; try again at the next call.
+                            log.warning("lock_renew_failed", stage="summarise", exc_info=True)
+                            return
+                        last_renewed = now
+                        lost = not renewed
+                if lost:
+                    raise LostClaim(str(claimed.id))
+
+        return progress
+
+    def _record_calls(self, claimed: Claimed, source: BaseException | SavedSummary) -> None:
+        """Write the model calls to ``llm_calls``. Never fails the document: it logs instead."""
+        calls: list[CallRecord] = list(getattr(source, "calls", []))
+        if not calls:
+            return
+        try:
+            with self.engine.begin() as conn:
+                tokens_in, tokens_out, cost = record_calls(
+                    conn, claimed.id, calls, self.settings.prompt_version, self._prices
+                )
+        except Exception:
+            log.exception("llm_calls_not_recorded", stage="record", calls=len(calls))
+            return
+        log.info(
+            "llm_calls_recorded",
+            stage="record",
+            calls=len(calls),
+            input_tokens=tokens_in,
+            output_tokens=tokens_out,
+            cost_usd=str(cost),
+        )
 
     def _save_and_file(
         self, claimed: Claimed, path: Path, n_pages: int, saved: SavedSummary
     ) -> None:
         """Save the summary and the file's final path in one transaction, then move it."""
+        # Their own transaction: the model was paid for even if the save finds the claim lost.
+        self._record_calls(claimed, saved)
         dest = self.settings.processed_dir
         target = target_path(path, dest, claimed.id)
         try:

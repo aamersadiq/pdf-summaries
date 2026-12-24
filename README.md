@@ -22,11 +22,11 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
 
    The first start downloads about 1 GB of images and the local model (about 3 GB for the default `bonsai-2:9b`), so it takes a while. Later starts are quick: the model stays in its volume and is not downloaded again.
 
-   **Until Phase 2** the worker has only the fake summariser, which writes a fixed placeholder summary, and `LLM_PROVIDER=fake` is the default. A `.env` made before this change may still say `LLM_PROVIDER=ollama`: set it to `fake`. With any other value the worker stops at start and says why, and `up --wait` fails, because the worker never becomes healthy.
+   The worker summarises with the local Ollama model by default (`LLM_PROVIDER=ollama`). A `.env` made while the fake summariser was the default may still say `LLM_PROVIDER=fake`: change it to `ollama`. If the provider cannot be used (for example `LLM_PROVIDER=anthropic` with an empty `ANTHROPIC_API_KEY`), the worker stops at start and says why, and `up --wait` fails, because the worker never becomes healthy.
 
 3. Open Langfuse at http://localhost:3000 and sign in with the admin login. The `pdf-summaries` project and its API keys are already there.
 
-   The worker is healthy only while its loop runs: it touches a heartbeat file on every loop, and its healthcheck (`pdfsum healthcheck`) fails once that is older than two poll intervals.
+   The worker is healthy only while its loop runs: it touches a heartbeat file on every loop and before every model call, and its healthcheck (`pdfsum healthcheck`) fails once that is older than the longer of two poll intervals and one model request (`LLM_TIMEOUT_SECONDS`), plus a minute.
 
 4. Drop PDFs into `data/input/`. Within about a minute each one is recorded in the database and moved to `data/processed/` or `data/failed/` (renamed `<document_id>_<name>`). To keep the PDF folders somewhere else (another disk or a share), set `PDF_DATA_DIR` in `.env`; it holds `input/`, `processed/` and `failed/`. The default is `./data`.
 

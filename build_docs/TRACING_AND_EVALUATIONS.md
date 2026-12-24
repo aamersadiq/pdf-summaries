@@ -50,7 +50,7 @@ The process flow below marks where each kind of check happens and what each step
 1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped.
 2. **Register** (span `register`). Everything from here to "Save" sits inside one `summarise-document` trace, one trace per attempt. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, more than one different ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
 3. **Claim** (span `claim`). The worker locks the row and counts the attempt.
-4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`).
+4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`), failed calls included (outcome = the error class, with the error text; no tokens).
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
 6. **Programmatic checks** (teal; a span and a score each):
    - **format:** the agreed shape;
@@ -126,7 +126,7 @@ summarise-document                         (trace)
 
 ### 2.3 Postgres mirror
 
-Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs. `documents.langfuse_trace_id` points to the latest trace. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL.
+Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the Langfuse trace and observation IDs. `documents.langfuse_trace_id` points to the latest trace. Cost and token totals are summed onto the `documents` row, so spend reports need only SQL. The rows are written by the worker (`record_calls`) after each attempt, successful or not, so a retried document keeps the spend of its failed attempts.
 
 ### 2.4 Logs
 

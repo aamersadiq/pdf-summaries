@@ -41,6 +41,8 @@ class CallRecord(NamedTuple):
     page_range: tuple[int, int] | None
     result: LLMResult[Any] | None
     error: str | None
+    error_type: str | None = None
+    model: str = ""
 
 
 class SummaryOutcome(NamedTuple):
@@ -65,11 +67,37 @@ def summarise_document(
 ) -> SummaryOutcome:
     """Summarise ``pdf_path`` (``n_pages`` pages).
 
-    ``on_progress`` is called before every model call (the worker uses it as a heartbeat). It
-    may be called from several threads. If this raises, the call records are lost to the
-    caller.
+    ``on_progress`` is called before every model call (the worker uses it as a heartbeat and
+    to renew the document's lock). It may be called from several threads. If it raises, the
+    summary stops and that exception propagates.
+
+    Whatever is raised carries the calls made so far as ``exc.calls``, so failed work still
+    gets its ``llm_calls`` rows.
     """
     records: list[CallRecord] = []
+    try:
+        summary = _summarise(pdf_path, n_pages, client, model, settings, on_progress, records)
+    except BaseException as exc:
+        exc.calls = records  # type: ignore[attr-defined]
+        raise
+    return SummaryOutcome(
+        summary=summary,
+        markdown=render_markdown(summary),
+        calls=records,
+        model=model,
+        prompt_version=settings.prompt_version,
+    )
+
+
+def _summarise(
+    pdf_path: Path,
+    n_pages: int,
+    client: LLMClient,
+    model: str,
+    settings: Settings,
+    on_progress: Callable[[], None] | None,
+    records: list[CallRecord],
+) -> Summary:
     ctx = _Ctx(pdf_path, n_pages, client, model, settings, on_progress)
     summary: Summary | None = None
     if client.fits_single_request(pdf_path, n_pages):
@@ -81,13 +109,7 @@ def summarise_document(
             log.warning("single_request_too_large", pages=n_pages)
     if summary is None:
         summary = ctx.split_and_combine(records)
-    return SummaryOutcome(
-        summary=summary,
-        markdown=render_markdown(summary),
-        calls=records,
-        model=model,
-        prompt_version=settings.prompt_version,
-    )
+    return summary
 
 
 class _Ctx:
@@ -131,7 +153,11 @@ class _Ctx:
                     kind=kind, prompt=prompt, schema=schema, model=self.model, pdf=pdf
                 )
             except SchemaError as exc:
-                records.append(CallRecord(kind, section_index, page_range, None, exc.error))
+                records.append(
+                    CallRecord(
+                        kind, section_index, page_range, None, exc.error, "SchemaError", self.model
+                    )
+                )
                 if attempt == 2:
                     raise TransientLLMError(
                         f"The model's answer did not fit the schema twice: {exc.error}"
@@ -141,10 +167,22 @@ class _Ctx:
                     "Return only JSON that matches the schema."
                 )
             except (TransientLLMError, PermanentLLMError) as exc:
-                records.append(CallRecord(kind, section_index, page_range, None, str(exc)))
+                records.append(
+                    CallRecord(
+                        kind,
+                        section_index,
+                        page_range,
+                        None,
+                        str(exc),
+                        type(exc).__name__,
+                        self.model,
+                    )
+                )
                 raise
             else:
-                records.append(CallRecord(kind, section_index, page_range, result, None))
+                records.append(
+                    CallRecord(kind, section_index, page_range, result, None, None, self.model)
+                )
                 return result.parsed
         raise AssertionError("unreachable")  # pragma: no cover
 

@@ -383,3 +383,41 @@ def test_terminal_rows_in_folder(conn: Connection) -> None:
     _add(conn, status="failed", file_path=str(Path("in_other") / "d.pdf"))
     rows = repo.terminal_rows_in_folder(conn, folder)
     assert [r.id for r in rows] == [stuck]
+
+
+def test_renew_lock_extends_the_lock_of_the_claimed_attempt(conn: Connection) -> None:
+    doc_id = _add(conn, asx_announcement_id="02791234")
+    claimed = repo.claim_next(conn, 10, 3)
+    assert claimed is not None
+
+    assert repo.renew_lock(conn, doc_id, claimed.attempts, 900) is True
+
+    left = conn.execute(
+        text("select extract(epoch from locked_until - now()) from documents where id = :i"),
+        {"i": doc_id},
+    ).scalar_one()
+    assert 890 < left <= 900
+
+
+def test_renew_lock_is_refused_after_the_row_was_reclaimed(conn: Connection) -> None:
+    doc_id = _add(conn, asx_announcement_id="02791234")
+    first = repo.claim_next(conn, 900, 3)
+    assert first is not None
+    conn.execute(
+        update(documents)
+        .where(documents.c.id == doc_id)
+        .values(locked_until=text("now() - interval '1 second'"))
+    )
+    second = repo.claim_next(conn, 900, 3)
+    assert second is not None and second.attempts == 2
+
+    assert repo.renew_lock(conn, doc_id, first.attempts, 900) is False
+    assert repo.renew_lock(conn, doc_id, second.attempts, 900) is True
+
+
+def test_renew_lock_is_refused_when_the_row_is_not_processing(conn: Connection) -> None:
+    doc_id = _add(conn, asx_announcement_id="02791234")
+    claimed = repo.claim_next(conn, 900, 3)
+    assert claimed is not None
+    repo.record_failed_attempt(conn, doc_id, "x", 3, True, claimed_attempts=claimed.attempts)
+    assert repo.renew_lock(conn, doc_id, claimed.attempts, 900) is False
