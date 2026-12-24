@@ -109,6 +109,10 @@ def _summarise(
             log.warning("single_request_too_large", pages=n_pages)
     if summary is None:
         summary = ctx.split_and_combine(records)
+    if n_pages <= settings.long_doc_pages and summary.sections:
+        # The contract: a short document has no sections. Enforce it here, not only in the prompt.
+        log.warning("sections_dropped", count=len(summary.sections), pages=n_pages)
+        summary = summary.model_copy(update={"sections": []})
     return summary
 
 

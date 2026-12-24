@@ -180,7 +180,7 @@ These run inside the worker after every summary. They're plain code: fast, free 
 - The JSON is valid against the schema.
 - `headline` is at most about 120 characters.
 - There are 3–6 `key_points`.
-- Documents up to `LONG_DOC_PAGES` (20) have no `sections`. Longer ones have 3–7 sections, each with 2–5 points.
+- Documents up to `LONG_DOC_PAGES` (20) have no `sections` (the code enforces this: it empties them and logs `sections_dropped` if the model returns some). Longer ones have 3–7 sections, each with 2–5 points.
 - `announcement_type` is from the fixed list.
 - Every `key_figures` item has a page number within the document.
 

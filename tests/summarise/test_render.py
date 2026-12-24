@@ -22,7 +22,7 @@ def test_render_short_summary() -> None:
         "**XYZ raises $25m via placement at $0.42**\n"
         "- Placement to institutional investors, 12% discount to last close\n"
         "- Funds for Stage 2 drilling at Mt Example and working capital\n"
-        "**Key figures:** $25.0m raised · $0.42/share · 59.5m new shares"
+        "**Key figures:** raised: $25.0m (p. 1) · $0.42/share (p. 1) · new shares: 59.5m (p. 2)"
     )
 
 
@@ -51,3 +51,18 @@ def test_render_long_summary_has_section_headings() -> None:
         "- p3\n"
         "- p4"
     )
+
+
+def test_render_figure_whose_label_repeats_the_value_shows_value_once() -> None:
+    summary = Summary(
+        headline="h",
+        announcement_type="other",
+        key_points=["p"],
+        key_figures=[
+            KeyFigure(label=" $5M ", value="$5m", page=3),
+            KeyFigure(label="   ", value="12%", page=4),
+        ],
+        sections=[],
+        is_scanned_or_unreadable=False,
+    )
+    assert render_markdown(summary).endswith("**Key figures:** $5m (p. 3) · 12% (p. 4)")

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from structlog.testing import capture_logs
 
 from pdfsum.config import Settings
 from pdfsum.llm.base import (
@@ -20,7 +21,7 @@ from pdfsum.llm.base import (
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.summarise.prompts import load_prompt
 from pdfsum.summarise.render import render_markdown
-from pdfsum.summarise.schema import Fact, SectionNotes, Summary
+from pdfsum.summarise.schema import Fact, Section, SectionNotes, Summary
 from pdfsum.summarise.summariser import summarise_document
 
 PDF = Path("x.pdf")
@@ -358,3 +359,41 @@ def test_client_max_concurrency_caps_the_pool() -> None:
     client = Counting(script, max_pages=10, max_concurrency=1)
     summarise_document(PDF, 25, client, "m", make_settings(max_concurrency=4))
     assert state["peak"] == 1
+
+
+def with_sections() -> Summary:
+    return summary().model_copy(update={"sections": [Section(title="Other", points=["x", "y"])]})
+
+
+def test_short_doc_sections_are_dropped_and_logged() -> None:
+    fake = FakeLLMClient([with_sections()])
+    with capture_logs() as logs:
+        out = summarise_document(PDF, 5, fake, "m", make_settings(long_doc_pages=20))
+    assert out.summary.sections == []
+    assert "###" not in out.markdown
+    dropped = [e for e in logs if e["event"] == "sections_dropped"]
+    assert len(dropped) == 1 and dropped[0]["count"] == 1 and dropped[0]["log_level"] == "warning"
+
+
+def test_short_doc_without_sections_logs_nothing() -> None:
+    fake = FakeLLMClient([summary()])
+    with capture_logs() as logs:
+        summarise_document(PDF, 5, fake, "m", make_settings(long_doc_pages=20))
+    assert not [e for e in logs if e["event"] == "sections_dropped"]
+
+
+def test_short_doc_split_and_combine_also_drops_sections() -> None:
+    fake = FakeLLMClient([notes(1, 2), notes(3, 4), with_sections()], max_pages=2)
+    out = summarise_document(
+        PDF, 4, fake, "m", make_settings(long_doc_pages=20, section_pages=2, max_concurrency=1)
+    )
+    assert [c.kind for c in fake.calls][-1] == "combine"
+    assert out.summary.sections == []
+
+
+def test_long_doc_keeps_its_sections() -> None:
+    fake = FakeLLMClient([with_sections()])
+    with capture_logs() as logs:
+        out = summarise_document(PDF, 21, fake, "m", make_settings(long_doc_pages=20))
+    assert len(out.summary.sections) == 1
+    assert not [e for e in logs if e["event"] == "sections_dropped"]

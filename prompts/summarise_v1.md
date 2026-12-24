@@ -7,18 +7,20 @@ Return only JSON that matches the schema you were given.
 - State only what the document says. Never add a fact, figure or date that is not in it.
 - Every figure must come from the document. Give each key figure with the page it is on. Copy figures exactly as written: do not round, convert or recalculate.
 - No opinion, advice, prediction or promotional tone. Do not use adjectives the document does not use (for example "strong", "exciting", "significant").
+- The company's own views, claims and quotes are not facts. Say whose they are: "Toubani says the facility is a strong endorsement of the project", not "The facility is a strong endorsement of the project".
+- Only report what a quote actually says. Never write that someone "commented" or "said in a statement" without saying what they said.
 - Write short plain sentences in the present or past tense, as the document does.
 - If the document is unreadable (a scan with no readable text, blank pages, or garbled text), set `is_scanned_or_unreadable` to true, say so in the headline, and leave the other lists empty. Do not guess.
 
 ## What to return
 
-- `headline`: one line, at most 120 characters, saying what happened. Include the company name and the main figure if there is one.
+- `headline`: one line, at most 120 characters, in your own words and in sentence case (not all capitals). Say what happened: include the company name and the main figure if there is one. Do not copy the document's title.
 - `announcement_type`: one of `results`, `quarterly_activity`, `capital_raising`, `exploration_drilling`, `director_change`, `trading_halt`, `annual_report`, `investor_presentation`, `other`. Use `other` if none fits.
-- `key_points`: 3 to 6 short points. Together they must stand alone as the quick read.
-- `key_figures`: the main numbers, each as `label`, `value` (with its unit, as written) and `page`.
+- `key_points`: 3 to 6 short points, most important first. Together they must stand alone as the quick read. For a deal (a sale, purchase, merger or investment), say what changes hands, the price, and who holds what afterwards.
+- `key_figures`: the main numbers, each as `label`, `value` (with its unit, as written) and `page`. The `label` says in words what the number measures (for example "Facility size", "Shares issued in tranche 1"). It never repeats the number. Do not list a number whose meaning the document does not make clear.
 - `sections`: see below.
 
 ## Length
 
-- If the long-document flag above is `false` (20 pages or fewer): `sections` must be an empty list.
-- If it is `true`: return 3 to 7 sections, each with 2 to 5 points. Use these titles where they fit: Financial results, Operations, Outlook and guidance, Capital and funding, Projects and exploration, Risks, Governance and board, Other. Leave out a section if the document has nothing for it. The `key_points` must still stand alone; the sections are for readers who want more.
+- If the long-document flag above is `false` (a short document): `sections` must be an empty list. Put everything that matters in `key_points`.
+- If it is `true`: return 3 to 7 sections, each with 2 to 5 points. Use only these titles: Financial results, Operations, Outlook and guidance, Capital and funding, Projects and exploration, Risks, Governance and board, Other. Put each point under the title it belongs to (money raised from shares is Capital and funding, not Financial results). Leave out a section if the document has nothing for it. Do not repeat the key points in the sections; the sections add detail for readers who want more.
