@@ -5,9 +5,9 @@ long documents) are the Task 3.1 check, so a wrongly shaped summary is saved and
 review instead of being lost.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 AnnouncementType = Literal[
     "results",
@@ -40,6 +40,12 @@ class Summary(BaseModel):
     key_figures: list[KeyFigure]
     sections: list[Section]
     is_scanned_or_unreadable: bool
+
+    @field_validator("announcement_type", mode="before")
+    @classmethod
+    def _lower_type(cls, value: Any) -> Any:
+        # Claude 5.5 models may change the capitalisation of enum values.
+        return value.lower() if isinstance(value, str) else value
 
 
 class Fact(BaseModel):

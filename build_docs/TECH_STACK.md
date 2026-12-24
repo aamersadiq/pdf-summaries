@@ -58,7 +58,7 @@ Last updated: 2026-12-24
 | Pydantic v2 | Summary JSON schema and validation | Proposed |
 | pydantic-settings | Configuration from environment variables / `.env` | Proposed |
 | Typer | The `pdfsum` command-line tool | Proposed |
-| tenacity | Retries with backoff for LLM calls | Proposed |
+| tenacity | Retries with backoff and jitter for LLM calls (3 tries, transient errors only; the SDKs' own retries are off) | Decided |
 | PyYAML | Reading the price table (`config/prices.yaml`, Task 2.2) and the `facts.yaml` test cases | Decided |
 
 ## Observability

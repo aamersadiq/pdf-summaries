@@ -1,0 +1,175 @@
+"""The Claude adapter.
+
+The PDF goes in as a native ``document`` block before the text prompt. The answer is
+structured output (``output_config.format``), so the model returns JSON that fits the schema.
+We validate the text ourselves (not ``messages.parse``) so ``stop_reason`` is checked first
+and a bad answer keeps its raw text.
+The SDK's own retries are off: tenacity here is the only retry layer.
+"""
+
+import base64
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
+
+import anthropic
+import structlog
+from anthropic.types import MessageParam, OutputConfigParam
+from pydantic import ValidationError
+from tenacity import (
+    Retrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
+from tenacity.wait import wait_base
+
+from pdfsum.config import Settings
+from pdfsum.llm.base import (
+    CallKind,
+    LLMResult,
+    PdfInput,
+    PermanentLLMError,
+    SchemaError,
+    T,
+    TransientLLMError,
+    Usage,
+)
+from pdfsum.pdf.tools import extract_pages
+
+log = structlog.get_logger(__name__)
+
+_TRIES = 3
+_TOKEN_HEADROOM = 0.8  # use at most 80% of the context window
+_SIZE_WORDS = ("too large", "too long", "too big", "exceed", "request size")
+
+
+class AnthropicClient:
+    provider = "anthropic"
+
+    def __init__(
+        self, settings: Settings, *, sdk_client: anthropic.Anthropic | None = None
+    ) -> None:
+        self._settings = settings
+        self._client = sdk_client or anthropic.Anthropic(
+            api_key=settings.anthropic_api_key.get_secret_value(),
+            timeout=settings.llm_timeout_seconds,
+            max_retries=0,
+        )
+        self._wait: wait_base = wait_exponential_jitter(initial=1, max=30)
+
+    # -- public ---------------------------------------------------------------------
+
+    def generate(
+        self,
+        *,
+        kind: CallKind,
+        prompt: str,
+        schema: type[T],
+        model: str,
+        pdf: PdfInput | None = None,
+    ) -> LLMResult[T]:
+        messages = self._messages(prompt, pdf)
+        output_config = cast(
+            OutputConfigParam,
+            {"format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}},
+        )
+        started = time.monotonic()
+        response = self._with_retries(
+            lambda: self._client.messages.create(
+                model=model,
+                max_tokens=self._settings.llm_max_output_tokens,
+                messages=messages,
+                output_config=output_config,
+            )
+        )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        raw = "".join(b.text for b in response.content if b.type == "text")
+        if response.stop_reason == "refusal":
+            raise PermanentLLMError("refusal")
+        if response.stop_reason == "max_tokens":
+            raise SchemaError(raw, "the answer was cut off at the output token limit")
+        try:
+            parsed = schema.model_validate_json(raw)
+        except ValidationError as exc:
+            raise SchemaError(raw, str(exc)) from exc
+        usage = response.usage
+        return LLMResult(
+            parsed=parsed,
+            raw=raw,
+            usage=Usage(
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_input_tokens or 0,
+            ),
+            latency_ms=latency_ms,
+            model=model,
+            provider=self.provider,
+            request_id=getattr(response, "_request_id", None),
+        )
+
+    def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:
+        if n_pages > self._settings.max_pages_per_request:
+            return False
+        pdf = PdfInput(pdf_path, 1, n_pages)
+        counted = self._with_retries(
+            lambda: self._client.messages.count_tokens(
+                model=self._settings.summary_model,
+                messages=self._messages("Summarise.", pdf),
+            )
+        )
+        return counted.input_tokens < _TOKEN_HEADROOM * self._settings.summary_context_tokens
+
+    # -- internals ------------------------------------------------------------------
+
+    @classmethod
+    def _messages(cls, prompt: str, pdf: PdfInput | None) -> list[MessageParam]:
+        return [cast(MessageParam, {"role": "user", "content": cls._content(prompt, pdf)})]
+
+    @staticmethod
+    def _content(prompt: str, pdf: PdfInput | None) -> list[dict[str, object]]:
+        blocks: list[dict[str, object]] = []
+        if pdf is not None:
+            data = base64.standard_b64encode(extract_pages(pdf.path, pdf.first_page, pdf.last_page))
+            blocks.append(
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": data.decode("ascii"),
+                    },
+                }
+            )
+        blocks.append({"type": "text", "text": prompt})
+        return blocks
+
+    def _with_retries[R](self, call: Callable[[], R]) -> R:
+        def attempt() -> R:
+            try:
+                return call()
+            except anthropic.APIError as exc:
+                raise _map_error(exc) from exc
+
+        retrying = Retrying(
+            retry=retry_if_exception_type(TransientLLMError),
+            stop=stop_after_attempt(_TRIES),
+            wait=self._wait,
+            reraise=True,
+            before_sleep=lambda s: log.warning("llm_retry", attempt=s.attempt_number),
+        )
+        return retrying(attempt)
+
+
+def _map_error(exc: anthropic.APIError) -> Exception:
+    if isinstance(exc, anthropic.APIConnectionError):  # includes timeouts
+        return TransientLLMError(f"connection: {exc}")
+    if isinstance(exc, anthropic.APIStatusError):
+        status = exc.status_code
+        if status == 429 or status >= 500:
+            return TransientLLMError(f"http {status}: {exc.message}")
+        if status == 413 or (status == 400 and any(w in exc.message.lower() for w in _SIZE_WORDS)):
+            return PermanentLLMError("too_large")
+        return PermanentLLMError(f"http_{status}")
+    return PermanentLLMError("api_error")

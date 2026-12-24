@@ -1,0 +1,119 @@
+"""The Ollama adapter (local development).
+
+Ollama models cannot read a PDF, so each page goes in as an image, plus the page's text.
+"""
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import ollama
+import structlog
+from pydantic import ValidationError
+from tenacity import (
+    Retrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
+from tenacity.wait import wait_base
+
+from pdfsum.config import Settings
+from pdfsum.llm.base import (
+    CallKind,
+    LLMResult,
+    PdfInput,
+    PermanentLLMError,
+    SchemaError,
+    T,
+    TransientLLMError,
+    Usage,
+)
+from pdfsum.pdf.tools import page_texts, render_pages_png
+
+log = structlog.get_logger(__name__)
+
+_TRIES = 3
+
+
+class OllamaClient:
+    provider = "ollama"
+
+    def __init__(self, settings: Settings, *, client: ollama.Client | None = None) -> None:
+        self._settings = settings
+        self._client = client or ollama.Client(
+            host=settings.ollama_base_url, timeout=settings.llm_timeout_seconds
+        )
+        self._wait: wait_base = wait_exponential_jitter(initial=1, max=30)
+
+    def generate(
+        self,
+        *,
+        kind: CallKind,
+        prompt: str,
+        schema: type[T],
+        model: str,
+        pdf: PdfInput | None = None,
+    ) -> LLMResult[T]:
+        message: dict[str, object] = {"role": "user", "content": prompt}
+        if pdf is not None:
+            texts = page_texts(pdf.path)[pdf.first_page - 1 : pdf.last_page]
+            labelled = "\n\n".join(
+                f"--- page {n} ---\n{text}" for n, text in enumerate(texts, start=pdf.first_page)
+            )
+            message["content"] = f"{prompt}\n\n{labelled}"
+            message["images"] = render_pages_png(pdf.path, pdf.first_page, pdf.last_page)
+        started = time.monotonic()
+        response = self._with_retries(
+            lambda: self._client.chat(
+                model=model,
+                messages=[message],
+                format=schema.model_json_schema(),
+            )
+        )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        raw = response.message.content or ""
+        try:
+            parsed = schema.model_validate_json(raw)
+        except ValidationError as exc:
+            raise SchemaError(raw, str(exc)) from exc
+        return LLMResult(
+            parsed=parsed,
+            raw=raw,
+            usage=Usage(response.prompt_eval_count or 0, response.eval_count or 0, 0),
+            latency_ms=latency_ms,
+            model=model,
+            provider=self.provider,
+            request_id=None,
+        )
+
+    def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:
+        return n_pages <= self._settings.ollama_max_pages_per_request
+
+    def _with_retries[R](self, call: Callable[[], R]) -> R:
+        def attempt() -> R:
+            try:
+                return call()
+            except ollama.ResponseError as exc:
+                raise _map_response_error(exc) from exc
+            except (httpx.TransportError, ConnectionError, TimeoutError) as exc:
+                raise TransientLLMError(f"connection: {exc}") from exc
+
+        retrying = Retrying(
+            retry=retry_if_exception_type(TransientLLMError),
+            stop=stop_after_attempt(_TRIES),
+            wait=self._wait,
+            reraise=True,
+            before_sleep=lambda s: log.warning("llm_retry", attempt=s.attempt_number),
+        )
+        return retrying(attempt)
+
+
+def _map_response_error(exc: ollama.ResponseError) -> Exception:
+    status = exc.status_code
+    if status >= 500:
+        return TransientLLMError(f"http {status}: {exc.error}")
+    if status == 413:
+        return PermanentLLMError("too_large")
+    return PermanentLLMError(f"http_{status}")

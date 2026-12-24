@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     ollama_summary_model: str = "bonsai-2:9b"
     ollama_judge_model: str = "bonsai-2:9b"
     ollama_max_pages_per_request: int = 10
+    llm_timeout_seconds: float = 600
+    llm_max_output_tokens: int = 8000
 
     # Models and prompts (Claude)
     summary_model: str = "claude-sonnet-5-5"
@@ -52,6 +54,7 @@ class Settings(BaseSettings):
 
     # Large documents
     max_pages_per_request: int = 100
+    summary_context_tokens: int = 1_000_000
     section_pages: int = 40
     long_doc_pages: int = 20
 

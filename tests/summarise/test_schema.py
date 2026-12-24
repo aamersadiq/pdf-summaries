@@ -66,3 +66,9 @@ def test_section_notes_round_trip() -> None:
         facts=[Fact(text="Revenue rose", figures=["$1.2bn"], page=3)],
     )
     assert SectionNotes.model_validate_json(notes.model_dump_json()) == notes
+
+
+def test_announcement_type_is_lower_cased_before_validation() -> None:
+    data = _summary().model_dump()
+    data["announcement_type"] = "Capital_Raising"
+    assert Summary.model_validate(data).announcement_type == "capital_raising"
