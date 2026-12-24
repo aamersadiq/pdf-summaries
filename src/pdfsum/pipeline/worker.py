@@ -25,6 +25,7 @@ from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
 from pdfsum.db.evals import save_check_results
 from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
+from pdfsum.limits import LOCK_RENEW_SECONDS
 from pdfsum.llm.base import LLMClient, PermanentLLMError, TransientLLMError
 from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.factory import make_llm_client
@@ -48,8 +49,6 @@ FILE_MISSING = "file_missing"
 TOO_MANY_PAGES = "too_many_pages"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
-# A document's lock is renewed during a long summary, but no more often than this.
-LOCK_RENEW_SECONDS = 30.0
 FAKE_MODEL = "fake"
 FAKE_REASONS: list[dict[str, Any]] = [
     {

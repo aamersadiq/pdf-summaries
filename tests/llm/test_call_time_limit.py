@@ -12,11 +12,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
+import ollama
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from structlog.testing import capture_logs
 from tests.llm.helpers import GOOD
 from tests.llm.slow_server import Mode, SlowServer, slow_server
 
@@ -90,7 +93,7 @@ def test_a_call_longer_than_the_limit_times_out_and_hangs_up(
     with slow_server(reply, mode=mode, trickle_seconds=LIMIT + GRACE + 2) as server:
         monkeypatch.setenv("ANTHROPIC_BASE_URL", server.url)
         started = time.monotonic()
-        with pytest.raises(LLMTimeoutError):
+        with capture_logs() as logs, pytest.raises(LLMTimeoutError):
             call(server)
         elapsed = time.monotonic() - started
 
@@ -98,6 +101,7 @@ def test_a_call_longer_than_the_limit_times_out_and_hangs_up(
         assert server.client_closed.wait(timeout=2), "the server never saw the client hang up"
         assert not server.answered.is_set()
         assert server.requests == 1  # a timeout is not retried (R29)
+        assert not [e for e in logs if e["event"].startswith("llm_deadline")]
         assert _deadline_threads() == []
 
 
@@ -188,3 +192,21 @@ def test_a_claude_call_over_https_also_times_out_and_hangs_up(
         assert server.client_closed.wait(timeout=2), "the server never saw the client hang up"
         assert not server.answered.is_set()
     assert _deadline_threads() == []
+
+
+def test_a_limit_that_finds_no_socket_to_cut_is_logged() -> None:
+    # A transport that never opens a socket (here a mock that sleeps) cannot be cut:
+    # the call runs on, but the miss is logged so it cannot go unnoticed.
+    def slow(request: httpx.Request) -> httpx.Response:
+        time.sleep(0.3)
+        return httpx.Response(200, json=OLLAMA_REPLY)
+
+    settings = Settings(_env_file=None, llm_timeout_seconds=0.1)
+    sdk = ollama.Client(host="http://ollama:11434", transport=httpx.MockTransport(slow))
+    with capture_logs() as logs:
+        OllamaClient(settings, client=sdk).generate(
+            kind="single", prompt="Summarise.", schema=Summary, model="m"
+        )
+    unenforced = [e for e in logs if e["event"] == "llm_deadline_unenforced"]
+    assert len(unenforced) == 1
+    assert unenforced[0]["limit_seconds"] == 0.1

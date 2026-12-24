@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pdfsum.limits import CONNECT_TIMEOUT_SECONDS, LOCK_RENEW_SECONDS
+
 
 class Settings(BaseSettings):
     """All settings. Names and defaults follow .env.example."""
@@ -86,10 +88,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _timeout_inside_lock(self) -> "Settings":
-        if self.llm_timeout_seconds >= self.lock_ttl_seconds:
+        # A call may run up to the connect timeout past its limit (``llm/deadline.py``),
+        # and the lock is renewed at most every LOCK_RENEW_SECONDS.
+        if (
+            self.llm_timeout_seconds + CONNECT_TIMEOUT_SECONDS + LOCK_RENEW_SECONDS
+            >= self.lock_ttl_seconds
+        ):
             raise ValueError(
-                "LLM_TIMEOUT_SECONDS must be shorter than LOCK_TTL_SECONDS, "
-                "so a model call can never outlive the document's lock"
+                f"LLM_TIMEOUT_SECONDS ({self.llm_timeout_seconds:g}) plus the connect timeout "
+                f"({CONNECT_TIMEOUT_SECONDS:g}) plus the lock renewal interval "
+                f"({LOCK_RENEW_SECONDS:g}) must be less than LOCK_TTL_SECONDS "
+                f"({self.lock_ttl_seconds}), so a model call can never outlive the "
+                "document's lock"
             )
         return self
 

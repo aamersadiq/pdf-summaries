@@ -78,13 +78,20 @@ def test_env_example_values_equal_defaults(tmp_path: Path) -> None:
         assert a == b, name
 
 
-def test_llm_timeout_must_be_shorter_than_the_lock() -> None:
-    with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS must be shorter than LOCK_TTL"):
-        Settings(_env_file=None, llm_timeout_seconds=900, lock_ttl_seconds=900)
-    with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS must be shorter than LOCK_TTL"):
-        Settings(_env_file=None, llm_timeout_seconds=1000, lock_ttl_seconds=900)
-    ok = Settings(_env_file=None, llm_timeout_seconds=899, lock_ttl_seconds=900)
-    assert ok.llm_timeout_seconds == 899
+def test_a_model_call_and_a_lock_renewal_fit_inside_the_lock() -> None:
+    # A call may run CONNECT_TIMEOUT_SECONDS past LLM_TIMEOUT_SECONDS, and the lock is
+    # renewed at most every LOCK_RENEW_SECONDS (5 + 30 = 35 s).
+    ok = Settings(_env_file=None, llm_timeout_seconds=600, lock_ttl_seconds=900)
+    assert ok.llm_timeout_seconds == 600
+    for timeout in (870, 865, 900, 1000):
+        with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS .* LOCK_TTL_SECONDS") as info:
+            Settings(_env_file=None, llm_timeout_seconds=timeout, lock_ttl_seconds=900)
+        message = str(info.value)
+        assert f"LLM_TIMEOUT_SECONDS ({timeout:g})" in message
+        assert "connect timeout (5)" in message
+        assert "lock renewal interval (30)" in message
+        assert "LOCK_TTL_SECONDS (900)" in message
+    assert Settings(_env_file=None, llm_timeout_seconds=864, lock_ttl_seconds=900)
 
 
 def test_max_pages_must_be_at_least_one() -> None:

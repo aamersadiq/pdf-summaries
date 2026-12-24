@@ -10,6 +10,9 @@ that sends a byte now and then is never timed out. ``CallDeadline`` adds the tot
   the server sees the connection end, so it stops the work (Ollama stops generating).
 - The error the HTTP stack then raises becomes ``LLMTimeoutError``. The timer thread is
   cancelled and joined before the call returns, so nothing outlives the call.
+- If the limit passes during a try that opened no socket the trace saw, nothing can be cut:
+  that is logged as ``llm_deadline_unenforced``. A try that ends more than
+  ``CONNECT_TIMEOUT_SECONDS`` after the limit is logged as ``llm_deadline_overrun``.
 
 The adapters' HTTP clients must use ``attach`` as a request hook, turn keep-alive off (so
 every request opens a connection the trace reports) and use ``CONNECT_TIMEOUT_SECONDS``
@@ -25,10 +28,16 @@ from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Protocol, Self
 
+import structlog
+
+from pdfsum.limits import CONNECT_TIMEOUT_SECONDS
 from pdfsum.llm.base import LLMTimeoutError
 
-CONNECT_TIMEOUT_SECONDS = 5.0
-"""The most one connect may take. It also bounds how far a call can run past its limit."""
+__all__ = ["CONNECT_TIMEOUT_SECONDS", "CallDeadline", "attach"]
+# CONNECT_TIMEOUT_SECONDS is the most one connect may take. A call ends within its limit
+# plus that, plus the DNS lookup, which cannot be cut.
+
+log = structlog.get_logger(__name__)
 
 _TRACED_EVENTS = ("connect_tcp.complete", "start_tls.complete")
 
@@ -52,6 +61,7 @@ class CallDeadline:
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
         self._expired = False
+        self._in_try = False
         self._timer: threading.Timer | None = None
         self._token: Any = None
 
@@ -84,8 +94,11 @@ class CallDeadline:
 
     def run[R](self, call: Callable[[], R]) -> R:
         """Run one try. Any error raised once the limit has passed becomes ``LLMTimeoutError``."""
-        if self._expired:
-            raise LLMTimeoutError(f"timeout: the {self.seconds:g} s limit for this call passed")
+        with self._lock:
+            if self._expired or self.remaining() <= 0:
+                raise LLMTimeoutError(f"timeout: the {self.seconds:g} s limit for this call passed")
+            self._sockets.clear()  # those of an earlier try are closed already
+            self._in_try = True
         try:
             return call()
         except Exception as exc:
@@ -94,6 +107,16 @@ class CallDeadline:
                     f"timeout: the call ran past its {self.seconds:g} s limit"
                 ) from exc
             raise
+        finally:
+            with self._lock:
+                self._in_try = False
+            over = time.monotonic() - self._ends
+            if over > CONNECT_TIMEOUT_SECONDS:
+                log.error(
+                    "llm_deadline_overrun",
+                    limit_seconds=self.seconds,
+                    overrun_seconds=round(over, 3),
+                )
 
     def sleep(self, seconds: float) -> None:
         """A retry backoff that never sleeps past the limit (for tenacity's ``sleep``)."""
@@ -106,6 +129,11 @@ class CallDeadline:
             self._expired = True
             for sock in self._sockets:
                 _shutdown(sock)
+            unenforced = self._in_try and not self._sockets
+        if unenforced:
+            # The try opened no connection the trace saw (for example an injected client
+            # without the hook), so nothing was cut: the call runs on past its limit.
+            log.error("llm_deadline_unenforced", limit_seconds=self.seconds)
 
     def _trace(self, event: str, info: Mapping[str, Any]) -> None:
         if not event.endswith(_TRACED_EVENTS):

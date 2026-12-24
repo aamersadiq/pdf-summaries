@@ -3,7 +3,9 @@ import time
 
 import httpx
 import pytest
+from structlog.testing import capture_logs
 
+from pdfsum.llm import deadline as deadline_module
 from pdfsum.llm.base import LLMTimeoutError
 from pdfsum.llm.deadline import CallDeadline, attach
 
@@ -71,3 +73,57 @@ def test_the_request_hook_only_tags_requests_made_inside_a_call() -> None:
     with CallDeadline(5):
         attach(inside)
     assert callable(inside.extensions["trace"])
+
+
+def test_no_try_starts_once_the_time_is_up_even_before_the_timer_fires() -> None:
+    called = False
+
+    def call() -> None:
+        nonlocal called
+        called = True
+
+    deadline = CallDeadline(0.05)
+    deadline._expire = lambda: None  # type: ignore[method-assign]  # a timer that is late
+    with deadline:
+        time.sleep(0.1)
+        assert not deadline.expired
+        with pytest.raises(LLMTimeoutError):
+            deadline.run(call)
+    assert not called
+
+
+def test_a_limit_that_cuts_no_socket_is_logged() -> None:
+    def no_socket() -> int:
+        time.sleep(0.2)
+        return 7
+
+    with capture_logs() as logs, CallDeadline(0.05) as deadline:
+        assert deadline.run(no_socket) == 7
+    unenforced = [e for e in logs if e["event"] == "llm_deadline_unenforced"]
+    assert len(unenforced) == 1
+    assert unenforced[0]["log_level"] == "error"
+    assert unenforced[0]["limit_seconds"] == 0.05
+
+
+def test_the_timer_firing_between_tries_is_not_logged() -> None:
+    with capture_logs() as logs, CallDeadline(0.05) as deadline:
+        deadline.run(lambda: None)
+        _wait_until_expired(deadline)
+    assert not [e for e in logs if e["event"].startswith("llm_deadline")]
+
+
+def test_a_try_that_ends_long_after_the_limit_is_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deadline_module, "CONNECT_TIMEOUT_SECONDS", 0.05)
+    with capture_logs() as logs, CallDeadline(0.05) as deadline:
+        deadline.run(lambda: time.sleep(0.3))
+    overrun = [e for e in logs if e["event"] == "llm_deadline_overrun"]
+    assert len(overrun) == 1
+    assert overrun[0]["log_level"] == "error"
+    assert overrun[0]["limit_seconds"] == 0.05
+    assert overrun[0]["overrun_seconds"] > 0.1
+
+
+def test_a_try_that_ends_inside_the_grace_is_not_an_overrun() -> None:
+    with capture_logs() as logs, CallDeadline(0.05) as deadline:
+        deadline.run(lambda: time.sleep(0.15))
+    assert not [e for e in logs if e["event"] == "llm_deadline_overrun"]
