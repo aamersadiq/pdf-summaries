@@ -1,5 +1,6 @@
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -243,8 +244,9 @@ class _KeyedClient:
 
     provider = "keyed"
 
-    def __init__(self, n_sections: int, max_pages: int) -> None:
+    def __init__(self, n_sections: int, max_pages: int, max_concurrency: int = 3) -> None:
         self.max_pages = max_pages
+        self.max_concurrency = max_concurrency
         self.n_sections = n_sections
         self.barrier = threading.Barrier(n_sections, timeout=5)
         self.others_done = threading.Semaphore(0)
@@ -335,3 +337,24 @@ def test_calls_are_attached_to_any_other_error_too() -> None:
     with pytest.raises(RuntimeError) as caught:
         summarise_document(PDF, 5, fake, "m", make_settings(), on_progress=stop)
     assert caught.value.calls == []  # type: ignore[attr-defined]
+
+
+def test_client_max_concurrency_caps_the_pool() -> None:
+    lock = threading.Lock()
+    state = {"now": 0, "peak": 0}
+
+    class Counting(FakeLLMClient):
+        def generate(self, **kw: Any) -> Any:
+            if kw["kind"] == "section":
+                with lock:
+                    state["now"] += 1
+                    state["peak"] = max(state["peak"], state["now"])
+                time.sleep(0.05)
+                with lock:
+                    state["now"] -= 1
+            return super().generate(**kw)
+
+    script = [notes(1, 10), notes(11, 20), notes(21, 25), summary()]
+    client = Counting(script, max_pages=10, max_concurrency=1)
+    summarise_document(PDF, 25, client, "m", make_settings(max_concurrency=4))
+    assert state["peak"] == 1

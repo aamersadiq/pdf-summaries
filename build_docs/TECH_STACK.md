@@ -30,7 +30,7 @@ Last updated: 2026-12-24
 | Local judge model: same as the summary model | Saves pulling a second large model. | Proposed |
 
 **How the providers differ:**
-- **PDF input.** Ollama models can't take a PDF directly. With `LLM_PROVIDER=ollama`, the worker renders each page to an image and sends it with that page's text. It sends fewer pages per request (`OLLAMA_MAX_PAGES_PER_REQUEST`, default 10), so large documents are split more often.
+- **PDF input.** Ollama models can't take a PDF directly. With `LLM_PROVIDER=ollama`, the worker renders each page to an image and sends it with that page's text. It sends fewer pages per request (`OLLAMA_MAX_PAGES_PER_REQUEST`, default 5), so large documents are split more often. Five, because on CPU a 5-page request takes about 3–5 minutes, safely inside the 600 s timeout (10 pages took 5–10 minutes). It also sends one request at a time (`OLLAMA_MAX_CONCURRENCY`, default 1), because one CPU-only Ollama works on one request at a time, and queued requests would time out.
 - **Structured output.** Claude uses tool use or structured outputs. Ollama uses its `format` (JSON schema) option. Both are checked against the same schema.
 - **Tracing.** Token counts come from each provider's response. Cost is recorded as 0 for Ollama.
 - **Quality.** Local models are for building and testing the pipeline. **The evaluation gate always runs on the production provider (Claude).** A local eval run is for information only and can't approve a prompt or model change.

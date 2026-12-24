@@ -49,6 +49,7 @@ class OllamaClient:
     def __init__(self, settings: Settings, *, client: ollama.Client | None = None) -> None:
         self._settings = settings
         self.max_pages = settings.ollama_max_pages_per_request
+        self.max_concurrency = settings.ollama_max_concurrency
         self._client = client or ollama.Client(
             host=settings.ollama_base_url, timeout=settings.llm_timeout_seconds
         )

@@ -33,3 +33,5 @@ def test_clients_expose_their_page_limit() -> None:
     s = Settings(_env_file=None, anthropic_api_key="k")
     assert AnthropicClient(s).max_pages == s.max_pages_per_request
     assert OllamaClient(s).max_pages == s.ollama_max_pages_per_request
+    assert AnthropicClient(s).max_concurrency == s.max_concurrency
+    assert OllamaClient(s).max_concurrency == s.ollama_max_concurrency

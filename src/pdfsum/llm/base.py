@@ -107,6 +107,8 @@ class LLMClient(Protocol):
     provider: str
     max_pages: int
     """The most pages one request may carry (a section is never bigger)."""
+    max_concurrency: int
+    """The most requests this provider should be sent at once."""
 
     def generate(
         self,

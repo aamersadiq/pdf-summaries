@@ -18,6 +18,8 @@ def test_defaults_match_env_example() -> None:
     assert s.long_doc_pages == 20
     assert s.judge_sample_rate == 0.05
     assert s.llm_provider == "ollama"
+    assert s.ollama_max_concurrency == 1
+    assert s.ollama_max_pages_per_request == 5
     assert s.heartbeat_file == Path("/tmp/pdfsum-worker.heartbeat")
     assert s.langfuse_review_queue == "Summary review"
     assert s.prompts_dir == Path("prompts")
@@ -72,3 +74,12 @@ def test_env_example_values_equal_defaults(tmp_path: Path) -> None:
         if hasattr(a, "get_secret_value"):
             a, b = a.get_secret_value(), b.get_secret_value()
         assert a == b, name
+
+
+def test_llm_timeout_must_be_shorter_than_the_lock() -> None:
+    with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS must be shorter than LOCK_TTL"):
+        Settings(_env_file=None, llm_timeout_seconds=900, lock_ttl_seconds=900)
+    with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS must be shorter than LOCK_TTL"):
+        Settings(_env_file=None, llm_timeout_seconds=1000, lock_ttl_seconds=900)
+    ok = Settings(_env_file=None, llm_timeout_seconds=899, lock_ttl_seconds=900)
+    assert ok.llm_timeout_seconds == 899

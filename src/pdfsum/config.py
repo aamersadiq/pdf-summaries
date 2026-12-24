@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,7 +40,8 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://ollama:11434"
     ollama_summary_model: str = "lfm3-vl:2b-q4_K_M"
     ollama_judge_model: str = "lfm3-vl:2b-q4_K_M"
-    ollama_max_pages_per_request: int = 10
+    ollama_max_pages_per_request: int = 5
+    ollama_max_concurrency: int = 1
     ollama_num_ctx: int = 32768
     llm_timeout_seconds: float = 600
     llm_max_output_tokens: int = 8000
@@ -77,6 +78,15 @@ class Settings(BaseSettings):
         except re.error as exc:
             raise ValueError(f"ASX_ID_PATTERN is not a valid regular expression: {exc}") from exc
         return value
+
+    @model_validator(mode="after")
+    def _timeout_inside_lock(self) -> "Settings":
+        if self.llm_timeout_seconds >= self.lock_ttl_seconds:
+            raise ValueError(
+                "LLM_TIMEOUT_SECONDS must be shorter than LOCK_TTL_SECONDS, "
+                "so a model call can never outlive the document's lock"
+            )
+        return self
 
 
 @lru_cache

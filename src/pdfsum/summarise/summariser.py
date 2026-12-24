@@ -252,7 +252,9 @@ class _Ctx:
                 return local, None, exc
             return local, notes, None
 
-        workers = max(1, min(self.settings.max_concurrency, len(ranges)))
+        workers = max(
+            1, min(self.settings.max_concurrency, self.client.max_concurrency, len(ranges))
+        )
         with ThreadPoolExecutor(max_workers=workers) as pool:
             outcomes = list(pool.map(run, range(len(ranges))))
 

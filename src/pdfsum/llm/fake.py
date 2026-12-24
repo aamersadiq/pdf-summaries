@@ -27,10 +27,14 @@ class FakeLLMClient:
     provider = "fake"
 
     def __init__(
-        self, script: Sequence[BaseModel | LLMResult[Any] | Exception], max_pages: int = 100
+        self,
+        script: Sequence[BaseModel | LLMResult[Any] | Exception],
+        max_pages: int = 100,
+        max_concurrency: int = 4,
     ) -> None:
         self._script = list(script)
         self.max_pages = max_pages
+        self.max_concurrency = max_concurrency
         self.calls: list[RecordedCall] = []
 
     def generate(
