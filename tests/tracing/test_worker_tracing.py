@@ -1,5 +1,6 @@
 """The worker with a tracer: what each attempt sends, and that a fault never touches a document."""
 
+import json
 import logging
 import socket
 import time
@@ -34,7 +35,14 @@ from tests.tracing.helpers import (
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import llm_calls
-from pdfsum.llm.base import LLMResult, PermanentLLMError, SchemaError, TransientLLMError
+from pdfsum.llm.base import (
+    CallMeta,
+    LLMResult,
+    PermanentLLMError,
+    SchemaError,
+    TransientLLMError,
+    Usage,
+)
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pdf.tools import page_count, page_texts
@@ -190,9 +198,17 @@ def test_split_document_nests_every_call_under_summarise(
 
 def test_failed_calls_are_generations_too(db: Engine, real: Settings, rec: Recorder) -> None:
     _drop(real)
-    _run_once(_worker(real, db, [SchemaError("{oops", "not valid"), result()], rec.tracer))
+    call = CallMeta(Usage(1000, 200, 0), MODEL, "anthropic", 900, "req_bad")
+    error = SchemaError("{oops", "not valid", call=call)
+    _run_once(_worker(real, db, [error, result()], rec.tracer))
     first, second = sorted(rec.named("single"), key=lambda s: s.start_time or 0)
     assert level(first) == "ERROR" and meta(first, "error_type") == "SchemaError"
+    assert json.loads(attr(first, "langfuse.observation.usage_details")) == {
+        "input": 1000,
+        "output": 200,
+        "cache_read_input_tokens": 0,
+    }
+    assert json.loads(attr(first, "langfuse.observation.cost_details")) == {"total": 0.004}
     assert (meta(first, "try"), meta(second, "try")) == (1, 2)
     assert [c.outcome for c in _calls(db)] == ["SchemaError", "ok"]
     assert tags(rec.one("summarise-document")) == ["provider:fake"]

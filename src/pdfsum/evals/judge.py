@@ -22,33 +22,53 @@ from pdfsum.summarise.schema import Summary
 _TOP_SCORE = 5
 
 
-class Faithfulness(BaseModel):
-    """How well the PDF supports the summary: 1 (mostly unsupported) to 5 (every claim)."""
+# The docstrings and field descriptions of the answer models are sent to the model with the
+# schema, so they must agree with the prompts. The model writes the fields in this order.
 
-    faithfulness: int = Field(ge=1, le=_TOP_SCORE)
+
+class Faithfulness(BaseModel):
+    """The evidence first, then the score: 1 (mostly unsupported) to 5 (every claim supported)."""
+
     unsupported_claims: list[str]
     tone_issues: list[str]
     notes: str
+    faithfulness: int = Field(ge=1, le=_TOP_SCORE)
 
     @model_validator(mode="after")
     def _top_score_has_no_claims(self) -> Self:
-        # Only this contradiction could pass a doubtful summary. A low score with no claims
-        # still holds it, so it is kept.
+        # This contradiction would pass a doubtful summary as fully supported. A lower score
+        # with no claims is kept: 3 or below still holds the summary.
         if self.faithfulness == _TOP_SCORE and self.unsupported_claims:
             raise ValueError(f"a score of {_TOP_SCORE} cannot list unsupported claims")
         return self
 
 
-class Coverage(BaseModel):
-    """Which facts of a case are in the summary, and which traps it fell into.
+class CoverageAnswer(BaseModel):
+    """Which facts are in the summary and which must-not-include items it says, all by id."""
 
-    As returned by ``judge_coverage``, every fact id is in exactly one of the two lists and
-    ``must_not_include_hits`` holds the text of each trap.
+    present_ids: list[str]
+    missing_ids: list[str]
+    must_not_include_hits: list[str] = Field(
+        description="The ids (such as trap-1) of the must-not-include items that are hits."
+    )
+
+
+class Coverage(BaseModel):
+    """The checked answer: every fact id of the case is in exactly one of the two lists.
+
+    Built by ``judge_coverage``, never by a model. ``must_not_include_hits`` holds the words
+    of each trap, not its id.
     """
 
     present_ids: list[str]
     missing_ids: list[str]
     must_not_include_hits: list[str]
+
+    @model_validator(mode="after")
+    def _has_facts(self) -> Self:
+        if not self.present_ids and not self.missing_ids:
+            raise ValueError("coverage needs at least one fact")
+        return self
 
     @property
     def coverage(self) -> float:
@@ -112,7 +132,7 @@ def judge_coverage(
     result = client.generate(
         kind="judge",
         prompt="\n\n".join((template, *blocks)),
-        schema=Coverage,
+        schema=CoverageAnswer,
         model=model,
     )
     return LLMResult(
@@ -126,7 +146,7 @@ def judge_coverage(
     )
 
 
-def _checked(result: LLMResult[Coverage], facts: Facts, traps: dict[str, str]) -> Coverage:
+def _checked(result: LLMResult[CoverageAnswer], facts: Facts, traps: dict[str, str]) -> Coverage:
     """The model's answer, trusted only as far as its ids are real and consistent."""
     answer = result.parsed
     ids = [item.id for item in facts.must_include]

@@ -1,18 +1,27 @@
 """The two judges, against a scripted client."""
 
 import json
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import anthropic
+import httpx
 import httpx2
+import ollama
 import pytest
 from pydantic import BaseModel, ValidationError
 from tests.llm.helpers import Server
 
 from pdfsum.config import Settings
 from pdfsum.evals.cases import FactItem, Facts
-from pdfsum.evals.judge import Coverage, Faithfulness, judge_coverage, judge_faithfulness
+from pdfsum.evals.judge import (
+    Coverage,
+    CoverageAnswer,
+    Faithfulness,
+    judge_coverage,
+    judge_faithfulness,
+)
 from pdfsum.llm.anthropic_client import AnthropicClient
 from pdfsum.llm.base import (
     CallMeta,
@@ -24,7 +33,8 @@ from pdfsum.llm.base import (
     Usage,
 )
 from pdfsum.llm.fake import FakeLLMClient
-from pdfsum.summarise.schema import Summary
+from pdfsum.llm.ollama_client import OllamaClient
+from pdfsum.summarise.schema import AnnouncementType, Summary
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
 PDF = Path("x.pdf")
@@ -64,8 +74,8 @@ def _grade(score: int = 5, claims: list[str] | None = None) -> Faithfulness:
 
 def _answer(
     present: list[str], missing: list[str] | None = None, hits: list[str] | None = None
-) -> Coverage:
-    return Coverage(
+) -> CoverageAnswer:
+    return CoverageAnswer(
         present_ids=present, missing_ids=missing or [], must_not_include_hits=hits or []
     )
 
@@ -193,7 +203,7 @@ def test_coverage_ratio() -> None:
     assert result.parsed.coverage == 0.8
     assert result.parsed.missing_ids == ["f5"]
     (call,) = client.calls
-    assert (call.kind, call.model, call.schema, call.pdf) == ("judge", MODEL, Coverage, None)
+    assert (call.kind, call.model, call.schema, call.pdf) == ("judge", MODEL, CoverageAnswer, None)
 
 
 def test_a_fact_in_neither_list_counts_as_missing_and_repeats_count_once() -> None:
@@ -233,7 +243,9 @@ def test_trap_hits_come_back_as_the_original_text() -> None:
     ],
     ids=["unknown-present", "unknown-missing", "both-lists", "unknown-trap", "trap-as-text"],
 )
-def test_a_wrong_coverage_answer_is_rejected_with_what_it_used(answer: Coverage) -> None:
+def test_a_wrong_coverage_answer_is_rejected_with_what_it_used(
+    answer: CoverageAnswer,
+) -> None:
     ready: LLMResult[BaseModel] = LLMResult(
         parsed=answer,
         raw="the raw answer",
@@ -262,3 +274,63 @@ def test_the_checked_coverage_keeps_the_call_details() -> None:
     )
     result = _coverage(FakeLLMClient([ready]), _facts(2))
     assert (result.raw, result.call) == ("raw", ready.call)
+
+
+def _sent_schema(provider: str, schema: type[BaseModel]) -> dict[str, Any]:
+    """The JSON schema in the request a real adapter sends (the answer itself is not used)."""
+    bodies: list[dict[str, Any]] = []
+    if provider == "anthropic":
+
+        def claude(request: httpx2.Request) -> httpx2.Response:
+            bodies.append(json.loads(request.content))
+            return httpx2.Response(400, json={"type": "error", "error": {"message": "stop"}})
+
+        sdk = anthropic.Anthropic(
+            api_key="k",
+            max_retries=0,
+            http_client=httpx2.Client(transport=httpx2.MockTransport(claude)),
+        )
+        settings = Settings(_env_file=None, anthropic_api_key="k")
+        with pytest.raises(PermanentLLMError):
+            AnthropicClient(settings, sdk_client=sdk).generate(
+                kind="judge", prompt="p", schema=schema, model=MODEL
+            )
+        return dict(bodies[0]["output_config"]["format"]["schema"])
+
+    def local(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": "stop"})
+
+    client = ollama.Client(host="http://ollama:11434", transport=httpx.MockTransport(local))
+    with pytest.raises(PermanentLLMError):
+        OllamaClient(Settings(_env_file=None), client=client).generate(
+            kind="judge", prompt="p", schema=schema, model=MODEL
+        )
+    return dict(bodies[0]["format"])
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "ollama"])
+def test_the_model_is_asked_for_the_evidence_before_the_score(provider: str) -> None:
+    order = ["unsupported_claims", "tone_issues", "notes", "faithfulness"]
+    sent = _sent_schema(provider, Faithfulness)
+    assert list(sent["properties"]) == order
+    assert sent["required"] == order
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "ollama"])
+def test_the_coverage_schema_asks_for_trap_ids_as_the_prompt_does(provider: str) -> None:
+    sent = _sent_schema(provider, CoverageAnswer)
+    assert "trap-1" in sent["properties"]["must_not_include_hits"]["description"]
+    assert "text" not in json.dumps(sent).lower()
+
+
+def test_coverage_needs_at_least_one_fact() -> None:
+    with pytest.raises(ValidationError):
+        Coverage(present_ids=[], missing_ids=[], must_not_include_hits=[])
+
+
+def test_the_judge_prompt_lists_the_same_announcement_types_as_the_schema() -> None:
+    prompt = (PROMPTS / "judge_faithfulness_v1.md").read_text(encoding="utf-8")
+    (line,) = [x for x in prompt.splitlines() if x.startswith("- `announcement_type` is one of")]
+    listed = re.findall(r"`([a-z_]+)`", line.split(":", 1)[1].split(".")[0])
+    assert listed == list(get_args(AnnouncementType))
