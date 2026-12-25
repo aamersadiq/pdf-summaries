@@ -2,7 +2,7 @@
 
 Read this first when starting a new session. It records where the work with the user stands, what has been decided, and what comes next.
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ## Where we are
 
@@ -189,3 +189,4 @@ Last updated: 2026-12-25
 - 2026-12-25: **User decided:** spend up to US$1 on Claude to draft the first 3 answer keys ("Yes, draft 3"). This does not cover the other 30 or an eval run.
 - 2026-12-25: Drafted `quarterly-002`, `results-002` and `exploration-005` with claude-opus-5-5: 3 calls, no retries, **US$0.214296** (0.027, 0.074, 0.114), about 8-9 s each, all recorded in `llm_calls`. Claude checked the facts against the PDFs' text and found no wrong fact; a person has not reviewed them (`reviewed: false`). New estimate for the other 30: about US$2.
 - 2026-12-25: Found while checking, **not fixed yet**: (1) the number check reads "14.0 cents" as 0.14 but "14.0 cps" as 14.0, so a correct summary that writes "cps" where the PDF writes "cents" fails; (2) PDF text with joined letters (the single character for "fi") hides number words such as "five", which gives false warnings on answer keys; (3) the results draft packs up to 5 figures in one fact, and the coverage judge needs every figure, so good summaries would lose marks. Claude proposes fixing 1 and 2 and a `draft_facts_v2` prompt before drafting the rest.
+- 2026-12-26: **User decided:** "Fix them now": the two number-check bugs and the drafting prompt. Task 5.5 is being built (cps as cents, joined letters in PDF text, `draft_facts_v2`), then reviewed. No Claude API spend is included. After it: ask before redrafting Collins Foods (about US$0.07) and drafting the other 30 (about US$2).
