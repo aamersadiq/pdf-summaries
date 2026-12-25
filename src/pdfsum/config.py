@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     summary_model: str = "claude-sonnet-5-5"
     judge_model: str = "claude-opus-5-5"
     prompt_version: str = "v1"
+    judge_prompt_version: str = "v1"
     prompts_dir: Path = Path("prompts")
     prices_file: Path = Path("config/prices.yaml")
     tone_denylist_file: Path = Path("config/tone_denylist.txt")

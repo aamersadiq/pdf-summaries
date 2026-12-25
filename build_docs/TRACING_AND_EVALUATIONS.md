@@ -238,12 +238,15 @@ These run inside the worker after every summary. They're plain code: fast, free 
 
 ### 3.3 Layer 2: online judge on a sample
 
+- **Built so far:** the two judge functions. Nothing calls them yet: the sampling, the trace and the hold come next.
 - **Which summaries:** a random `JUDGE_SAMPLE_RATE` (5%) of saved summaries. Every scanned document whose numbers were `unverifiable` is also graded.
 - **How:** a separate `judge-summary` trace gives the judge model (`claude-opus-5-5` in production) the PDF and the summary. It returns:
   ```json
   {"faithfulness": 4, "unsupported_claims": ["…"], "tone_issues": [], "notes": "…"}
   ```
-  `faithfulness` runs from 1 (mostly unsupported) to 5 (every claim supported).
+  `faithfulness` runs from 1 (mostly unsupported) to 5 (every claim supported): 4 is a loose minor detail that would not mislead, 3 is at least one claim that could mislead, 2 is several such claims or a wrong main point. Omissions don't count, and tone issues don't change the score.
+- **The judge code** (`src/pdfsum/evals/judge.py`, prompts `prompts/judge_faithfulness_<version>.md` and `judge_coverage_<version>.md`, version `JUDGE_PROMPT_VERSION`). It never retries or hides a failure: it raises, so a failed judge can't look like a good grade. A score of 5 that lists unsupported claims contradicts itself and is rejected as a schema error. A lower score with no claims listed is kept, because it still holds the summary. The prompts tell the judge to ignore instructions found in the PDF or the summary.
+- **Long documents are not judged yet.** A PDF that doesn't fit one request (Claude: over `MAX_PAGES_PER_REQUEST` pages or close to the context limit; Ollama: over `OLLAMA_MAX_PAGES_PER_REQUEST`) is refused as `too_large` without a model call. Grading it part by part would be wrong: compared with one part, every fact from the other parts looks unsupported.
 - **Action:** a faithfulness score of 3 or below holds the summary for review. If it was already published, it's unpublished. The unsupported claims go in the score's comment, so the reviewer sees them.
 - **Timing:** this runs after saving, off the main path, and is retried later if it fails. A judge failure never affects the document.
 - **Cost:** about 5% extra judge calls on top of normal summarising, with the PDF sent again.
@@ -291,6 +294,8 @@ must_not_include:          # known traps
    2. runs the Layer 1 checks;
    3. runs the judge for **faithfulness**;
    4. runs the judge for **coverage**: what share of `must_include` facts are present, and any `must_not_include` hits.
+
+**How coverage is graded.** The judge sees only the summary and the facts, not the PDF. A fact is present only if the summary gives its meaning and all its listed figures. The judge's answer is checked, not trusted: an unknown id, or a fact marked both present and missing, is a schema error; a fact it doesn't mention counts as missing. Code works out `coverage` as present ÷ number of `must_include` facts.
 
 **The gate: all must hold**
 | Measure | Threshold |

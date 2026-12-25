@@ -18,6 +18,7 @@ def test_defaults_match_env_example() -> None:
     assert s.long_doc_pages == 20
     assert s.max_pages == 10
     assert s.judge_sample_rate == 0.05
+    assert s.judge_prompt_version == "v1"
     assert s.llm_provider == "ollama"
     assert s.ollama_max_concurrency == 1
     assert s.ollama_max_pages_per_request == 5
