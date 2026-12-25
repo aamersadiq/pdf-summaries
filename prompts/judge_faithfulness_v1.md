@@ -34,9 +34,10 @@ Write them in this order, so that you collect the evidence before you score it.
 ## Score
 
 - 5: every claim is supported. `unsupported_claims` is empty.
-- 4: every fact, figure, date and name is in the PDF and is right; only some wording is loose about something the PDF does say.
-- 3: a fact, figure, date or name is wrong or is not in the PDF.
+- 4: every fact, figure, date and name is in the PDF and is right; only some wording is loose about something the PDF does say, or a key figure gives the wrong `page`.
+- 3: a fact, figure, date or name is wrong or is not in the PDF. A wrong `page` alone does not count here.
 - 2: several are, or a main point (the headline, the main figure, what happened) is.
 - 1: the summary is mostly unsupported.
-- One invented or wrong detail is enough for 3, however small it looks. A score below 5 must name why in `unsupported_claims`.
+- One invented or wrong detail is enough for 3, however small it looks. The one exception is a wrong `page`: if the figure's value and label are right and it is in the PDF, a wrong page is not a wrong fact, so wrong pages on their own score 4. A figure that is nowhere in the PDF is 3 or below, whatever its page.
+- A score below 5 must name why in `unsupported_claims`, wrong pages included.
 - A score of 3 or below holds the summary back for a person to check.
