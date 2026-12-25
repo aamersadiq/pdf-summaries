@@ -4,7 +4,7 @@ import random
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,13 @@ from pdfsum.db.evals import save_grade
 from pdfsum.db.schema import eval_results, llm_calls
 from pdfsum.evals import online
 from pdfsum.evals.judge import Faithfulness
-from pdfsum.evals.online import Judge, judge_lock_seconds, make_judge, should_judge
+from pdfsum.evals.online import (
+    RETRY_DELAYS,
+    Judge,
+    judge_lock_seconds,
+    make_judge,
+    should_judge,
+)
 from pdfsum.llm.base import (
     CallMeta,
     LLMResult,
@@ -39,7 +45,7 @@ from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline.worker import LLMSummariser, Worker, fake_summarise
 from pdfsum.review.service import Decision, apply_decision
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer
-from pdfsum.tracing.tracer import NoopHandle, NoopTracer, Tracer
+from pdfsum.tracing.tracer import NoopHandle, NoopTracer, ReviewScore, Tracer
 
 integration = pytest.mark.integration
 
@@ -478,14 +484,16 @@ def test_judge_failure_leaves_document_untouched(db: Engine, real: Settings) -> 
 
 
 @integration
-def test_a_failed_attempt_is_due_again_on_the_next_turn(db: Engine, real: Settings) -> None:
+def test_a_paid_answer_that_does_not_fit_is_recorded_and_tried_again(
+    db: Engine, real: Settings
+) -> None:
     _drop(real)
     call = CallMeta(Usage(2000, 100, 0), JUDGE, "anthropic", 700, "req_bad")
     worker = _worker(real, db, FakeLLMClient([SchemaError("{", "cut off", call=call), _grade()]))
     _summarise(worker)
     _judge_now(worker, db)
     assert _grades(db) == []
-    worker.tick()  # nothing moved the time by hand
+    _judge_now(worker, db)
     assert [g.passed for g in _grades(db)] == [True]
     calls = _judge_calls(db)
     assert [(c.outcome, c.cost_usd) for c in calls] == [("SchemaError", COST), ("ok", COST)]
@@ -545,7 +553,7 @@ def test_a_grade_that_cannot_be_saved_is_not_a_pass(
     assert row["judge_after"] is not None and row["judge_attempts"] == 1
     assert len(_judge_calls(db)) == 1  # paid for, so on record
 
-    worker.tick()
+    _judge_now(worker, db)
     assert _one(db)["review_state"] == "pending_review"
     assert [g.passed for g in _grades(db)] == [False] and len(_judge_calls(db)) == 2
 
@@ -555,7 +563,7 @@ def test_a_grade_that_can_never_be_saved_ends_as_not_graded(
     db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _drop(real)
-    worker = _worker(real, db, FakeLLMClient([_grade()] * 3))
+    worker = _worker(real, db, FakeLLMClient([LOW] * 3))
     _summarise(worker)
 
     def boom(conn: Any, doc_id: Any, score: int | None, *a: Any) -> None:
@@ -564,12 +572,14 @@ def test_a_grade_that_can_never_be_saved_ends_as_not_graded(
         save_grade(conn, doc_id, score, *a)
 
     monkeypatch.setattr(online, "save_grade", boom)
-    _judge_now(worker, db)
-    worker.tick()
-    worker.tick()
-    worker.tick()
+    with capture_logs() as logs:
+        for _ in range(4):
+            _judge_now(worker, db)
     (grade,) = _grades(db)
-    assert grade.passed is None and "disk full" in grade.details["reason"]
+    # Short, with the score: the database's own message may hold SQL and its parameters.
+    assert grade.passed is None
+    assert grade.details["reason"] == "not_saved: RuntimeError (the judge's score was 2)"
+    assert {e["score"] for e in events(logs, "judge_result_not_saved")} == {2}
     assert _one(db)["judge_after"] is None and len(_judge_calls(db)) == 3
 
 
@@ -601,6 +611,62 @@ def test_a_restart_between_save_and_judging_loses_nothing(db: Engine, real: Sett
     _summarise(_worker(real, db, FakeLLMClient([])))
     _judge_now(_worker(real, db, FakeLLMClient([_grade()])), db)
     assert [g.passed for g in _grades(db)] == [True]
+
+
+@integration
+def test_a_grade_is_saved_again_before_it_is_given_up(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the last attempt too: a low grade in hand must not leave the summary published."""
+    _drop(real)
+    client = FakeLLMClient([LOW])
+    worker = _worker(real, db, client)
+    _summarise(worker)
+    _set(db, "judge_attempts = 2")
+    failures = [RuntimeError("connection lost")]
+
+    def once(*a: Any) -> None:
+        if failures:
+            raise failures.pop()
+        save_grade(*a)
+
+    monkeypatch.setattr(online, "save_grade", once)
+    _judge_now(worker, db)
+    row = _one(db)
+    assert (row["review_state"], row["judge_after"]) == ("pending_review", None)
+    assert [g.score for g in _grades(db)] == [2]
+    assert len(client.calls) == len(_judge_calls(db)) == 1
+
+
+@integration
+def test_a_long_reason_is_cut(db: Engine, real: Settings) -> None:
+    _drop(real)
+    worker = _worker(real, db, FakeLLMClient([PermanentLLMError("line one\n" + "x" * 5000)]))
+    _summarise(worker)
+    _judge_now(worker, db)
+    reason = _grades(db)[0].details["reason"]
+    assert len(reason) <= 200 and "\n" not in reason and reason.startswith("line one x")
+
+
+@integration
+def test_failed_attempts_are_spaced_out(db: Engine, real: Settings) -> None:
+    """A few minutes of provider trouble must not use up every attempt."""
+    assert RETRY_DELAYS == (timedelta(minutes=5), timedelta(minutes=30))
+    _drop(real)
+    client = FakeLLMClient([TransientLLMError("overloaded")] * 4)
+    worker = _worker(real, db, client)
+    real.max_attempts = 4
+    _summarise(worker)
+    for calls, minutes in ((1, 5), (2, 30), (3, 30)):  # more attempts than delays: the last
+        _judge_now(worker, db)
+        with db.connect() as c:
+            wait = c.execute(text("select judge_after - now() from documents")).scalar_one()
+        assert timedelta(0) <= timedelta(minutes=minutes) - wait < timedelta(seconds=30)
+        _set(db, "judge_after = judge_after - interval '4 minutes'")
+        worker.tick()
+        assert len(client.calls) == calls  # not due yet
+    _judge_now(worker, db)
+    assert _one(db)["judge_after"] is None and len(_grades(db)) == 1
 
 
 class _Killed(BaseException):
@@ -710,6 +776,45 @@ def test_no_judging_starts_once_stop_is_set(db: Engine, real: Settings) -> None:
 
 
 @integration
+@pytest.mark.parametrize("stop_during", ["page count", "size check"])
+def test_a_stop_before_a_request_gives_the_attempt_back(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch, stop_during: str
+) -> None:
+    requests: list[str] = []
+
+    class Client(FakeLLMClient):
+        def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:
+            requests.append("size check")
+            if stop_during == "size check":
+                worker.stop.set()
+            return True
+
+    def count(path: Path) -> int:
+        if stop_during == "page count":
+            worker.stop.set()
+        return 1
+
+    _drop(real)
+    client = Client([_grade()])
+    worker = _worker(real, db, client)
+    _summarise(worker)
+    monkeypatch.setattr(online, "page_count", count)
+    _judge_now(worker, db)
+
+    assert client.calls == [] and _judge_calls(db) == [] and _grades(db) == []
+    assert requests == ([] if stop_during == "page count" else ["size check"])
+    row = _one(db)
+    assert row["judge_attempts"] == 0 and row["is_published"] is True
+    with db.connect() as c:
+        assert c.execute(text("select judge_after <= now() from documents")).scalar_one()
+
+    stop_during = "never"
+    worker.stop.clear()
+    worker.tick()  # the next start
+    assert [g.passed for g in _grades(db)] == [True] and _one(db)["judge_attempts"] == 1
+
+
+@integration
 def test_the_loop_stops_from_idle_without_judging(db: Engine, real: Settings) -> None:
     real.poll_interval_seconds = 60
     _drop(real)
@@ -776,6 +881,42 @@ def test_the_judge_has_its_own_trace_in_the_document_s_session(db: Engine, real:
     (score,) = [s for s in rec.scores if s["name"] == "faithfulness"]
     assert (score["trace_id"], score["value"]) == (row["langfuse_trace_id"], 2.0)
     assert score["data_type"] == "NUMERIC" and CLAIM in score["comment"]
+
+
+@integration
+def test_an_approve_from_before_the_hold_does_not_publish_it_again(
+    db: Engine, real: Settings
+) -> None:
+    class Approved(Spy):
+        def review_decisions(self, trace_ids: Any) -> Any:
+            at = _one(db)["completed_at"] + timedelta(seconds=5)
+            kind = ("ANNOTATION", "CATEGORICAL", "trace")
+            return [ReviewScore("s", TRACE, "review_decision", "approve", "u", None, at, *kind)]
+
+    _drop(real)
+    tracer = Approved(db)
+    worker = _worker(real, db, FakeLLMClient([LOW]), tracer=tracer)
+    _summarise(worker)
+    assert _one(db)["held_at"] is None
+    _judge_now(worker, db)
+    row = _one(db)
+    assert row["review_state"] == "pending_review" and row["held_at"] is not None
+    assert tracer.items == [TRACE]
+
+
+@integration
+def test_a_judge_reason_on_a_held_summary_keeps_the_hold_time(db: Engine, real: Settings) -> None:
+    _drop(real)
+    worker = _worker(real, db, FakeLLMClient([LOW]), [result(BAD), result()])
+    _summarise(worker)
+    held_at = _one(db)["held_at"]
+    assert held_at is not None
+    _judge_now(worker, db)
+    assert len(_one(db)["review_reasons"]) == 2 and _one(db)["held_at"] == held_at
+    with db.begin() as c:
+        assert apply_decision(c, _one(db)["id"], "rerun", "ann", None, None, datetime.now(UTC))
+    assert worker.tick() == 1
+    assert _one(db)["held_at"] is None  # the claim cleared it, and the new summary is published
 
 
 @integration

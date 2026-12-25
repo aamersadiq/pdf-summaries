@@ -10,3 +10,9 @@ how far a call can run past ``LLM_TIMEOUT_SECONDS``, apart from the DNS lookup."
 LOCK_RENEW_SECONDS = 30.0
 """A document's lock is renewed during a long summary, but no more often than this
 (``pipeline/worker.py``)."""
+
+SETTLE_SECONDS = 30
+"""How long other work leaves a summary alone after its save. Until then its PDF may still be
+on the move (so the judge waits, ``db/documents.py``) and its first add to the review queue may
+be under way (so the review sync waits, ``review/sync.py``). The judge must not start sooner
+than the sync, or a summary it takes down would not be queued at once."""

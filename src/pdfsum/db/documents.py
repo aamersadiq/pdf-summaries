@@ -12,13 +12,10 @@ from sqlalchemy import Connection, Row, case, desc, func, insert, literal, selec
 from sqlalchemy.exc import IntegrityError
 
 from pdfsum.db.schema import DocStatus, ReviewState, documents
+from pdfsum.limits import SETTLE_SECONDS
 
 _SUCCESS_SHA_INDEX = "uq_documents_content_sha256_success"
 LOCK_EXPIRED = "lock_expired"
-JUDGE_DELAY_SECONDS = 30
-"""A new summary is graded no sooner than this. The PDF is moved right after the save, and
-another worker must not look for it (or read half a copy) in the meantime. The review sync
-also leaves a row alone for this long, so a summary the judge takes down is queued at once."""
 
 log = structlog.get_logger()
 
@@ -176,6 +173,7 @@ _CLAIM = text(
         started_at = now(),
         langfuse_trace_id = NULL,
         review_queued_at = NULL,
+        held_at = NULL,
         judge_after = NULL,
         judge_attempts = 0,
         last_error = CASE WHEN d.status = 'processing' THEN :err ELSE d.last_error END
@@ -206,8 +204,9 @@ def claim_next(
 
     A ``processing`` row whose lock expired and which has used ``max_attempts`` is failed
     (``lock_expired``) and not returned. A reclaim below the cap also records ``lock_expired``.
-    A claim clears ``langfuse_trace_id`` and ``review_queued_at``: the last attempt's trace says
-    nothing about this one. It also ends the judging of the old summary (``judge_after``).
+    A claim clears ``langfuse_trace_id``, ``review_queued_at`` and ``held_at``: the last
+    attempt's trace and hold say nothing about this one. It also ends the judging of the
+    old summary (``judge_after``).
     ``Claimed.attempts`` is the fencing token: pass it to ``save_success`` and
     ``record_failed_attempt``.
     """
@@ -315,13 +314,14 @@ def save_success(
                     review_state=state,
                     needs_review=state is ReviewState.pending_review,
                     review_reasons=review_reasons,
+                    held_at=func.clock_timestamp() if state is ReviewState.pending_review else None,
                     # A new summary has no reviewer: clear the old decision's reviewer fields
                     # (set before a rerun). review_decision_score_id stays on purpose: the
                     # Langfuse sync needs it to recognise a decision it already applied.
                     reviewed_by=None,
                     reviewed_at=None,
                     review_note=None,
-                    judge_after=_in_seconds(JUDGE_DELAY_SECONDS) if judge else None,
+                    judge_after=_in_seconds(SETTLE_SECONDS) if judge else None,
                     judge_attempts=0,
                     last_error=None,
                     locked_until=None,

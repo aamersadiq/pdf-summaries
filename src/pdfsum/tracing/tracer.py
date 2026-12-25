@@ -19,10 +19,18 @@ from uuid import UUID
 from pdfsum.llm.base import CallMeta, LLMResult
 
 Outcome = Literal[
-    "published", "held", "duplicate", "failed", "claim_lost", "graded", "summary_changed"
+    "published",
+    "held",
+    "duplicate",
+    "failed",
+    "claim_lost",
+    "graded",
+    "summary_changed",
+    "stopped",
 ]
-"""How an attempt ended. ``failed`` and ``held`` also tag the trace. ``graded`` and
-``summary_changed`` (the grade was for an older summary) are the judge's."""
+"""How an attempt ended. ``failed`` and ``held`` also tag the trace. The last three are the
+judge's: ``summary_changed`` means the grade was for an older summary, ``stopped`` that the
+worker was told to stop before the call."""
 
 
 class ReviewScore(NamedTuple):

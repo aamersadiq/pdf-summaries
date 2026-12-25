@@ -10,7 +10,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 import structlog
-from sqlalchemy import Connection, select, update
+from sqlalchemy import Connection, case, func, select, update
 
 from pdfsum.db.schema import DocStatus, ReviewState, documents
 
@@ -25,7 +25,12 @@ FAKE_MODEL = "fake"
 
 
 def hold_for_review(conn: Connection, doc_id: UUID, reasons: list[dict[str, Any]]) -> None:
-    """Mark a document as waiting for a person. It is not published until approved."""
+    """Mark a document as waiting for a person. It is not published until approved.
+
+    ``held_at`` is set only when the document was not held yet: a reason added to a held one
+    does not undo a decision that was made meanwhile.
+    """
+    already_held = documents.c.review_state == ReviewState.pending_review
     conn.execute(
         update(documents)
         .where(documents.c.id == doc_id)
@@ -33,6 +38,7 @@ def hold_for_review(conn: Connection, doc_id: UUID, reasons: list[dict[str, Any]
             review_state=ReviewState.pending_review,
             needs_review=True,
             review_reasons=reasons,
+            held_at=case((already_held, documents.c.held_at), else_=func.clock_timestamp()),
         )
     )
 
@@ -74,6 +80,8 @@ def apply_decision(
       current trace: the reviewer saw another summary than the one held now;
     - ``expected_code`` (``summary_code`` of the summary the reviewer read) is not the code of
       the summary held now;
+    - a Langfuse decision (one with a ``score_id``) was made before the summary was held
+      (``held_at``): it was about a summary nobody had doubts on yet. No ``held_at``, no limit;
     - the score was already applied, or is older than the decision taken last (``at`` is when
       the score was made or last edited, and an edit keeps the score's id);
     - it would publish the fake summariser's output (user decision, 2026-12-24).
@@ -89,6 +97,7 @@ def apply_decision(
             documents.c.review_state,
             documents.c.review_decision_score_id,
             documents.c.reviewed_at,
+            documents.c.held_at,
             documents.c.langfuse_trace_id,
             documents.c.model,
             documents.c.id,
@@ -121,6 +130,14 @@ def apply_decision(
     if expected_code is not None and expected_code != summary_code(row):
         log.warning(
             "review_decision_ignored", document_id=str(doc_id), reason="code_does_not_match"
+        )
+        return False
+    if score_id is not None and row.held_at is not None and at < row.held_at:
+        log.warning(
+            "review_decision_ignored",
+            document_id=str(doc_id),
+            reason="decided_before_hold",
+            score_id=score_id,
         )
         return False
     if score_id is not None and _already_counted(row, score_id, at):

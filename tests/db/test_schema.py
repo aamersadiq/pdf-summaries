@@ -148,3 +148,33 @@ def test_migration_matches_schema_and_round_trips(fresh_url: str) -> None:
 
     command.upgrade(cfg, "head")
     assert _state(fresh_url)[0] == TABLES
+
+
+def test_rows_held_before_0005_get_the_time_of_their_save(fresh_url: str) -> None:
+    """Until then only the save could hold a summary, so ``completed_at`` is the hold time."""
+    cfg = _config(fresh_url)
+    command.upgrade(cfg, "0004")
+    engine = make_engine(fresh_url)
+    try:
+        with engine.begin() as c:
+            for state in ("pending_review", "not_needed", "approved"):
+                c.execute(
+                    text(
+                        "insert into documents (original_name, file_path, content_sha256, status,"
+                        " review_state, completed_at) values ('a', 'a', :sha, 'success',"
+                        " cast(:s as review_state), '2026-12-24 10:00+00')"
+                    ),
+                    {"s": state, "sha": uuid.uuid4().hex * 2},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as c:
+            rows = c.execute(
+                text("select review_state::text, held_at = completed_at from documents")
+            ).all()
+        assert {state: same for state, same in rows} == {
+            "pending_review": True,
+            "not_needed": None,
+            "approved": None,
+        }
+    finally:
+        engine.dispose()

@@ -3,13 +3,17 @@
 The worker decides once per summary (``should_judge``) and stores the decision with it, in
 ``documents.judge_after``. When it has no document to summarise it calls ``judge_next``, which
 grades at most one. Whatever happens here, the document's status stays as it is and nothing is
-raised; a failed attempt is tried again, up to ``MAX_ATTEMPTS`` in all.
+raised; a failed attempt is tried again after a while, up to ``MAX_ATTEMPTS`` in all.
+
+``keep_going`` is called right before each request. The worker beats its heartbeat there, and
+returns False once it has been told to stop: then no request is made.
 """
 
 import random
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, Literal, NamedTuple
 
 import structlog
@@ -22,8 +26,9 @@ from pdfsum.db.judging import (
     claim_for_judging,
     close,
     close_used_up,
+    give_back,
     lock_claimed,
-    make_due,
+    try_again,
 )
 from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
@@ -45,6 +50,10 @@ FAITHFULNESS = "faithfulness"
 HOLD_AT = 3
 """A score of this or below takes the summary down until a person has decided."""
 ATTEMPTS_USED_UP = "attempts_used_up"
+RETRY_DELAYS = (timedelta(minutes=5), timedelta(minutes=30))
+"""The wait after the first and the second failed attempt (and any later one), so that a few
+minutes of provider trouble do not end the grading."""
+_MAX_REASON = 200
 
 
 @dataclass(frozen=True)
@@ -85,7 +94,11 @@ def judge_lock_seconds(settings: Settings) -> float:
 
 
 def judge_next(
-    engine: Engine, tracer: Tracer, judge: Judge, settings: Settings, beat: Callable[[], None]
+    engine: Engine,
+    tracer: Tracer,
+    judge: Judge,
+    settings: Settings,
+    keep_going: Callable[[], bool],
 ) -> bool:
     """Grade the summary that is due longest, if any. True if that took it down. Never raises."""
     try:
@@ -97,7 +110,7 @@ def judge_next(
             claim = claim_for_judging(conn, judge_lock_seconds(settings), settings.max_attempts)
         if claim is None:
             return False
-        return judge_saved_document(engine, tracer, judge, settings, claim, beat)
+        return judge_saved_document(engine, tracer, judge, settings, claim, keep_going)
     except Exception:
         log.exception("judge_failed", stage="judge")
         return False
@@ -109,7 +122,7 @@ def judge_saved_document(
     judge: Judge,
     settings: Settings,
     claim: JudgeClaim,
-    beat: Callable[[], None],
+    keep_going: Callable[[], bool],
 ) -> bool:
     """One attempt to grade one claimed summary. True if it was taken down for review.
 
@@ -135,13 +148,15 @@ def judge_saved_document(
         if trace.trace_id
         else nullcontext(),
     ):
-        answer = _ask(judge, settings, claim, trace, beat)
+        answer = _ask(judge, settings, claim, trace, keep_going)
         stored = _store_or_retry(engine, judge, settings, claim, answer)
         if stored.outcome == "graded" and answer.grade is not None:
             trace.finish("graded", output=answer.grade.model_dump())
             _post_score(tracer, claim, answer.grade)
         elif stored.outcome == "summary_changed":
             trace.finish("summary_changed", error="the document changed during the judge call")
+        elif stored.outcome == "stopped":
+            trace.finish("stopped")
         else:
             trace.finish("failed", error=stored.reason)
             trace.update(will_retry=stored.outcome == "again")
@@ -159,6 +174,18 @@ class _Answer(NamedTuple):
     permanent: bool = False
     call: CallRecord | None = None
     """The model call, if one was made. A failed one may have been paid for too."""
+    stopped: bool = False
+    """The worker was told to stop before the call: this was no attempt."""
+
+
+class _Stopping(Exception):
+    """Internal: told to stop, right before a request."""
+
+
+def _short(text: str) -> str:
+    """One line of a readable length. A failed model call has its full error in ``llm_calls``."""
+    line = " ".join(text.split())
+    return line if len(line) <= _MAX_REASON else line[: _MAX_REASON - 3] + "..."
 
 
 def _ask(
@@ -166,10 +193,9 @@ def _ask(
     settings: Settings,
     claim: JudgeClaim,
     trace: TraceHandle,
-    beat: Callable[[], None],
+    keep_going: Callable[[], bool],
 ) -> _Answer:
     """Call the judge once. Every error comes back as an answer without a grade."""
-    beat()  # the size check may take as long as a model call
     trace.attach_pdf(claim.file_path)
     try:
         n_pages = page_count(claim.file_path)
@@ -178,21 +204,22 @@ def _ask(
     except PdfUnreadable as exc:
         return _Answer(reason=exc.reason, permanent=True)
     except OSError as exc:  # a lock or a share hiccup
-        return _Answer(reason=f"file_unreadable: {exc}")
+        return _Answer(reason=_short(f"file_unreadable: {exc}"))
     trace.update(page_count=n_pages)
 
     pages = (1, n_pages)
     started: list[GenerationHandle] = []
 
     def before_call(prompt: str) -> None:
-        beat()
+        if not keep_going():
+            raise _Stopping
         started.append(
             trace.generation("judge", model=judge.model, prompt=prompt, pages=pages, kind="judge")
         )
 
     def failed(exc: Exception, reason: str, *, permanent: bool = False) -> _Answer:
         if not started:  # no model call was made
-            return _Answer(reason=reason, permanent=permanent)
+            return _Answer(reason=_short(reason), permanent=permanent)
         schema = exc if isinstance(exc, SchemaError) else None
         used = schema.call if schema else None
         error_type = type(exc).__name__
@@ -208,7 +235,7 @@ def _ask(
         failed_call = record(started[0])._replace(
             error=str(exc), error_type=error_type, failed_call=used
         )
-        return _Answer(reason=reason, permanent=permanent, call=failed_call)
+        return _Answer(reason=_short(reason), permanent=permanent, call=failed_call)
 
     def record(generation: GenerationHandle) -> CallRecord:
         return CallRecord(
@@ -222,6 +249,8 @@ def _ask(
             observation_id=generation.observation_id,
         )
 
+    if not keep_going():  # the size check is a request too
+        return _Answer(stopped=True)
     try:
         result = judge_faithfulness(
             judge.client,
@@ -233,6 +262,8 @@ def _ask(
             prompts_dir=settings.prompts_dir,
             before_call=before_call,
         )
+    except _Stopping:
+        return _Answer(stopped=True)
     except PermanentLLMError as exc:
         return failed(exc, exc.reason, permanent=True)
     except (TransientLLMError, SchemaError) as exc:
@@ -250,7 +281,7 @@ def _ask(
 
 
 class _Stored(NamedTuple):
-    outcome: Literal["graded", "again", "not_graded", "summary_changed"]
+    outcome: Literal["graded", "again", "not_graded", "summary_changed", "stopped"]
     reason: str = ""
     taken_down: bool = False
 
@@ -266,12 +297,21 @@ def _not_graded(judge: Judge, settings: Settings, reason: str) -> dict[str, Any]
 def _store_or_retry(
     engine: Engine, judge: Judge, settings: Settings, claim: JudgeClaim, answer: _Answer
 ) -> _Stored:
-    """Store the answer. If the database refuses it, that attempt has failed: never a pass."""
-    try:
-        return _store(engine, judge, settings, claim, answer)
-    except Exception as exc:
-        log.exception("judge_result_not_saved", stage="judge")
-        reason = answer.reason or f"not_saved: {type(exc).__name__}: {exc}"
+    """Store the answer; if that fails, once more, because the grade was paid for and may be a
+    low one. If the database refuses it again, the attempt has failed: never a pass."""
+    score = answer.grade.faithfulness if answer.grade else None
+    reason = answer.reason
+    for _ in range(2):
+        try:
+            return _store(engine, judge, settings, claim, answer)
+        except Exception as exc:
+            log.exception("judge_result_not_saved", stage="judge", score=score)
+            if answer.grade is not None:
+                # Not the database's own message: it can hold the statement and its data.
+                reason = f"not_saved: {type(exc).__name__} (the judge's score was {score})"
+    if answer.stopped:
+        # The claim's lock runs out by itself; only then is the summary due again.
+        return _Stored("stopped")
     if answer.call is not None:  # the model was paid for
         try:
             with engine.begin() as conn:
@@ -299,13 +339,17 @@ def _store(
             record_calls(conn, claim.id, [answer.call], settings.judge_prompt_version, judge.prices)
         if row is None:
             stored = _Stored("summary_changed")
+        elif answer.stopped:
+            give_back(conn, claim)
+            stored = _Stored("stopped")
         elif answer.grade is None:
             if answer.permanent or claim.attempt >= settings.max_attempts:
                 save_grade(conn, claim.id, None, _not_graded(judge, settings, answer.reason))
                 close(conn, claim.id)
                 stored = _Stored("not_graded", answer.reason)
             else:
-                make_due(conn, claim.id)
+                delay = RETRY_DELAYS[min(claim.attempt, len(RETRY_DELAYS)) - 1]
+                try_again(conn, claim.id, delay)
                 stored = _Stored("again", answer.reason)
         else:
             score = answer.grade.faithfulness
@@ -339,6 +383,8 @@ def _log_stored(stored: _Stored, answer: _Answer, review_state: str | None) -> N
         )
     elif stored.outcome == "not_graded":
         log.error("judge_not_graded", stage="judge", reason=stored.reason)
+    elif stored.outcome == "stopped":
+        log.info("judge_stopped", stage="judge", hint="The next start grades this summary.")
     elif stored.outcome == "again":
         log.warning("judge_attempt_failed", stage="judge", error=stored.reason, will_retry=True)
     elif answer.grade is not None:

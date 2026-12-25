@@ -642,3 +642,81 @@ def test_tracing_off_does_nothing(db: Engine) -> None:
         sync.queue(doc_id)
         assert sync.run() == 0
     assert logs == []
+
+
+# --- decisions made before the hold ---
+
+
+def _held_now(engine: Engine) -> UUID:
+    """A summary held at NOW, after it had been published for a while."""
+    doc_id = _held(engine, queued=False)
+    with engine.begin() as c:
+        c.execute(text("update documents set held_at = :t where id = :i"), {"t": NOW, "i": doc_id})
+    return doc_id
+
+
+@pytest.mark.parametrize("value", ["approve", "reject", "rerun"])
+def test_a_decision_made_before_the_hold_is_ignored_and_logged_once(db: Engine, value: str) -> None:
+    doc_id = _held_now(db)
+    spy = Spy(_score(A, value, -1))
+    sync = ReviewSync(db, spy)
+    with capture_logs() as logs:
+        assert sync.run() == sync.run() == 0
+    assert _state(db, doc_id) == HELD and spy.items == [A]
+    assert [e["reason"] for e in logs if "ignored" in e["event"]] == ["decided_before_hold"]
+
+
+def test_it_is_logged_even_if_it_was_logged_before_the_hold(db: Engine) -> None:
+    doc_id = _held_now(db)
+    _held(db, B, queued=True)  # something is held, so recent scores are read
+    with db.begin() as c:
+        c.execute(
+            text("update documents set review_state = 'not_needed' where id = :i"), {"i": doc_id}
+        )
+    sync = ReviewSync(db, Spy(_score(A, "approve", -1)))
+    with capture_logs() as logs:
+        sync.run()
+        with db.begin() as c:
+            c.execute(
+                text("update documents set review_state = 'pending_review' where id = :i"),
+                {"i": doc_id},
+            )
+        sync.run()
+    reasons = [e["reason"] for e in events(logs, "review_score_ignored")]
+    assert reasons == ["already_decided", "decided_before_hold"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "state"),
+    [
+        ("approve", "approve", ("approved", True)),
+        ("approve", "reject", ("rejected", False)),
+        ("approve", "rerun", ("not_needed", False)),
+        ("reject", "rerun", ("not_needed", False)),
+        # An approve publishes, so any score that disagrees keeps the summary held.
+        ("reject", "approve", HELD),
+        ("rerun", "approve", HELD),
+        ("maybe", "approve", HELD),
+    ],
+)
+def test_an_old_score_does_not_stop_a_new_decision_unless_it_contradicts_an_approve(
+    db: Engine, old: str, new: str, state: tuple[str, bool]
+) -> None:
+    doc_id = _held_now(db)
+    spy = Spy(_score(A, old, -1), _score(A, new, 1, author="u2"))
+    with capture_logs() as logs:
+        assert ReviewSync(db, spy).run() == (state != HELD)
+    assert _state(db, doc_id) == state
+    assert bool(events(logs, "review_decisions_conflict")) is (state == HELD)
+    if state != HELD:
+        assert doc_row(db, doc_id)["reviewed_by"] == "Langfuse user u2"
+
+
+def test_an_old_score_that_is_edited_after_the_hold_counts(db: Engine) -> None:
+    doc_id = _held_now(db)
+    spy = Spy(_score(A, "approve", -1, score_id="s"))
+    sync = ReviewSync(db, spy)
+    assert sync.run() == 0
+    spy.stored = [_score(A, "approve", 1, score_id="s")]
+    assert sync.run() == 1
+    assert _state(db, doc_id) == ("approved", True)

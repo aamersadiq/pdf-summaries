@@ -88,6 +88,8 @@ documents = Table(
     # When this summary's trace was put in the Langfuse review queue. Null: not (yet) there.
     Column("review_queued_at", DateTime(timezone=True)),
     Column("review_decision_score_id", Text),
+    # When the summary last went into pending_review. A decision made before it does not count.
+    Column("held_at", DateTime(timezone=True)),
     # The online judge's queue (db/judging.py). Null: this summary has nothing to be graded.
     Column("judge_after", DateTime(timezone=True)),
     Column("judge_attempts", Integer, nullable=False, server_default=text("0")),

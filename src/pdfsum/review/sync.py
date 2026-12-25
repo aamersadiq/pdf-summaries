@@ -25,6 +25,7 @@ from sqlalchemy import Connection, Engine, func, or_, select
 
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus, ReviewState, documents
+from pdfsum.limits import SETTLE_SECONDS
 from pdfsum.review.service import REVIEW_SCORE, Decision, apply_decision
 from pdfsum.tracing.tracer import ReviewScore, Tracer
 
@@ -38,7 +39,7 @@ READS_PER_PASS = 4
 ADDS_PER_PASS = 100
 CLOCK_MARGIN = timedelta(days=1)
 """Allowed difference between Langfuse's clocks (a reviewer's browser included) and ours."""
-QUEUE_RETRY_AFTER = timedelta(seconds=30)
+QUEUE_RETRY_AFTER = timedelta(seconds=SETTLE_SECONDS)
 """A row saved more recently is left alone: its first add may still be on its way."""
 
 ADVISORY_LOCK = 0x7064667372766965
@@ -87,6 +88,7 @@ class ReviewSync:
         self._failed_adds: set[str] = set()
         # What was already logged or refused, so that a pass a minute does not fill the log.
         self._logged: set[_Key] = set()
+        self._too_early: set[_Key] = set()
         self._refused: set[_Key] = set()
         self._conflicts: set[frozenset[_Key]] = set()
         self._no_trace: set[UUID] = set()
@@ -166,7 +168,12 @@ class ReviewSync:
         """Returns the number of decisions applied."""
         with self._engine.connect() as conn:
             held = conn.execute(
-                select(documents.c.id, documents.c.langfuse_trace_id, _STARTED.label("started"))
+                select(
+                    documents.c.id,
+                    documents.c.langfuse_trace_id,
+                    documents.c.held_at,
+                    _STARTED.label("started"),
+                )
                 .where(documents.c.langfuse_trace_id.is_not(None), *_HELD)
                 .order_by(_STARTED, documents.c.id)
             ).all()
@@ -178,7 +185,7 @@ class ReviewSync:
             if not self._may_call(deadline, "decisions"):
                 return applied
             self._turn += 1  # also when it fails: the next pass starts with the group behind it
-            by_trace = {row.langfuse_trace_id: row.id for row in rows}
+            by_trace = {row.langfuse_trace_id: row for row in rows}
             scores = self._tracer.review_decisions(list(by_trace))
             if scores is None:  # not all of them were read, so one that disagrees may be missing
                 return applied
@@ -194,7 +201,7 @@ class ReviewSync:
         self._turn %= len(chunks)
         return (chunks[self._turn :] + chunks[: self._turn])[:READS_PER_PASS]
 
-    def _apply(self, by_trace: Mapping[str, UUID], scores: Sequence[ReviewScore]) -> int:
+    def _apply(self, by_trace: Mapping[str, Any], scores: Sequence[ReviewScore]) -> int:
         """Apply what the reviewers decided, at most one decision for each trace."""
         # One entry for each score, its newest version. A Langfuse that is set to skip its
         # de-duplication (ours is not) can list an edited score twice.
@@ -209,7 +216,8 @@ class ReviewSync:
                 self._ignore(found, "unknown_trace")
         applied = 0
         for trace_id, group in groups.items():
-            score = self._decide(by_trace[trace_id], trace_id, group)
+            row = by_trace[trace_id]
+            score = self._decide(row.id, trace_id, group, row.held_at)
             if score is None or _key(score) in self._refused:
                 continue
             decision: Decision = score.value  # type: ignore[assignment]  # _decide checked
@@ -217,7 +225,7 @@ class ReviewSync:
                 with self._engine.begin() as conn:
                     done = apply_decision(
                         conn,
-                        by_trace[trace_id],
+                        row.id,
                         decision,
                         _reviewer(score),
                         score.comment,
@@ -236,16 +244,29 @@ class ReviewSync:
         return applied
 
     def _decide(
-        self, document_id: UUID, trace_id: str, group: Sequence[ReviewScore]
+        self,
+        document_id: UUID,
+        trace_id: str,
+        group: Sequence[ReviewScore],
+        held_at: datetime | None,
     ) -> ReviewScore | None:
         """The score to apply, if any.
 
         An approve publishes, so it counts only when no other score disagrees, an unreadable one
         included, whichever is newer. Otherwise the summary stays held until people sort it out.
         Reject and rerun publish nothing: the newest wins, and reject wins a tie.
+
+        A score from before the hold is never applied. All it can still do is disagree with an
+        approve, which keeps the summary held. An edit after the hold makes it a new decision.
         """
-        values = {score.value for score in group}
-        if "approve" in values and len(values) > 1:
+        current = [s for s in group if held_at is None or s.updated_at >= held_at]
+        for score in group:
+            if score not in current and _key(score) not in self._too_early:
+                # Its own memory: the score may have been logged before, for another reason.
+                _remember(self._too_early, _key(score))
+                self._log_ignored(score, "decided_before_hold")
+        approved = any(score.value == "approve" for score in current)
+        if approved and len({score.value for score in group}) > 1:
             conflict = frozenset(_key(score) for score in group)
             if conflict not in self._conflicts:
                 _remember(self._conflicts, conflict)
@@ -260,7 +281,7 @@ class ReviewSync:
                     "`pdfsum review`.",
                 )
             return None
-        valid = [score for score in group if self._is_valid(score)]
+        valid = [score for score in current if self._is_valid(score)]
         if not valid:
             return None
         newest = max(valid, key=lambda s: (s.updated_at, s.value == "reject", s.score_id))
@@ -333,6 +354,10 @@ class ReviewSync:
         if _key(score) in self._logged:
             return
         _remember(self._logged, _key(score))
+        self._log_ignored(score, reason)
+
+    @staticmethod
+    def _log_ignored(score: ReviewScore, reason: str) -> None:
         log.warning(
             "review_score_ignored",
             reason=reason,

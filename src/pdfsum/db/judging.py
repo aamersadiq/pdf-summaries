@@ -5,7 +5,7 @@
 summary, and ``documents.claim_next`` resets them. Every time comes from the database clock.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -110,6 +110,18 @@ def close(conn: Connection, doc_id: UUID) -> None:
     conn.execute(update(documents).where(documents.c.id == doc_id).values(judge_after=None))
 
 
-def make_due(conn: Connection, doc_id: UUID) -> None:
-    """Try again on a later turn of the loop. Call it under ``lock_claimed``."""
-    conn.execute(update(documents).where(documents.c.id == doc_id).values(judge_after=func.now()))
+def try_again(conn: Connection, doc_id: UUID, delay: timedelta) -> None:
+    """The attempt failed: the next one is due after ``delay``. Call it under ``lock_claimed``."""
+    conn.execute(
+        update(documents).where(documents.c.id == doc_id).values(judge_after=func.now() + delay)
+    )
+
+
+def give_back(conn: Connection, claim: JudgeClaim) -> None:
+    """The attempt was never made: it does not count, and the summary is due now. Call it under
+    ``lock_claimed``."""
+    conn.execute(
+        update(documents)
+        .where(documents.c.id == claim.id)
+        .values(judge_after=func.now(), judge_attempts=claim.attempt - 1)
+    )

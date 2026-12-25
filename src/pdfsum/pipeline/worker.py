@@ -375,7 +375,9 @@ class Worker:
         """Let the judge grade one saved summary, if one is due. It never raises."""
         if self.judge is None or self.stop.is_set():
             return
-        if judge_next(self.engine, self.tracer, self.judge, self.settings, self._beat):
+        if judge_next(
+            self.engine, self.tracer, self.judge, self.settings, self._beat_unless_stopping
+        ):
             self._next_sync = None  # a summary was taken down: into the review queue now
         self._beat()
         self._sync_reviews()

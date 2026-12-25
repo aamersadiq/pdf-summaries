@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import Engine, select, text
+from structlog.testing import capture_logs
 
 from pdfsum.checks.checks import CheckResult
 from pdfsum.db import documents as repo
@@ -151,6 +152,7 @@ def test_the_same_score_edited_after_it_was_applied_counts_again_if_held_again(d
     with db.begin() as c:
         assert apply_decision(c, doc_id, "reject", "ann", None, "s1", NOW)
         hold_for_review(c, doc_id, REASONS)
+        c.execute(text("update documents set held_at = null"))  # this test is on the score only
         assert apply_decision(c, doc_id, "reject", "ann", None, "s1", NOW) is False
         # Older than the decision already taken: made before this hold.
         before = NOW - timedelta(minutes=1)
@@ -184,3 +186,46 @@ def test_save_check_results_writes_one_row_each(db: Engine) -> None:
     assert by_name["numbers"]["details"] == {"status": "fail", "missing": ["$99m"]}
     assert all(r["document_id"] == doc_id for r in rows)
     assert all(r["eval_run_id"] is None and r["test_case_id"] is None for r in rows)
+
+
+# --- when the summary was held ---
+
+
+def _held_at(engine: Engine, doc_id: UUID, at: datetime | None) -> None:
+    with engine.begin() as c:
+        c.execute(text("update documents set held_at = :t where id = :i"), {"t": at, "i": doc_id})
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "rerun"])
+def test_a_langfuse_decision_older_than_the_hold_is_refused(db: Engine, decision: Decision) -> None:
+    doc_id = _held(db)
+    _held_at(db, doc_id, NOW)
+    before = _row(db, doc_id)
+    early = NOW - timedelta(microseconds=1)
+    with capture_logs() as logs, db.begin() as c:
+        assert not apply_decision(c, doc_id, decision, "ann", None, "s1", early)
+    assert _row(db, doc_id) == before
+    assert [e["reason"] for e in logs] == ["decided_before_hold"]
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, decision, "ann", None, "s1", NOW)
+
+
+def test_a_cli_decision_and_a_row_without_a_hold_time_have_no_limit(db: Engine) -> None:
+    by_cli, no_time = _held(db), _held(db)
+    _held_at(db, by_cli, NOW + timedelta(hours=1))  # clocks may differ
+    with db.begin() as c:
+        assert apply_decision(c, by_cli, "approve", "ann", None, None, NOW)
+        assert apply_decision(c, no_time, "approve", "ann", None, "s1", NOW)
+
+
+def test_the_hold_time_is_set_once_per_hold(db: Engine) -> None:
+    doc_id = _held(db, "not_needed")
+    assert _row(db, doc_id)["held_at"] is None
+    with db.begin() as c:
+        hold_for_review(c, doc_id, REASONS)
+    first = _row(db, doc_id)["held_at"]
+    assert first is not None
+    with db.begin() as c:  # a reason is added to a row that is held already
+        hold_for_review(c, doc_id, REASONS * 2)
+    row = _row(db, doc_id)
+    assert row["held_at"] == first and row["review_reasons"] == REASONS * 2
