@@ -11,7 +11,7 @@ from pdfsum.checks.checks import CheckResult
 from pdfsum.db import documents as repo
 from pdfsum.db.evals import save_check_results
 from pdfsum.db.schema import DocStatus, documents, eval_results
-from pdfsum.review.service import apply_decision, hold_for_review
+from pdfsum.review.service import Decision, apply_decision, hold_for_review, summary_code
 
 pytestmark = pytest.mark.integration
 
@@ -115,6 +115,23 @@ def test_a_decision_for_another_trace_is_refused(db: Engine) -> None:
     with db.begin() as c:
         assert apply_decision(c, doc_id, "approve", "ann", None, "s1", NOW, expected_trace_id="new")
     assert _row(db, doc_id)["is_published"] is True
+
+
+def test_the_code_names_one_summary(db: Engine) -> None:
+    doc_id = _held(db)
+    code = summary_code(_row(db, doc_id))
+    assert len(code) == 8 and summary_code(_row(db, doc_id)) == code
+    with db.begin() as c:  # summarised again, with the very same words
+        c.execute(text("update documents set completed_at = now()"))
+    new = summary_code(_row(db, doc_id))
+    assert new != code
+    with db.begin() as c:
+        decisions: tuple[Decision, ...] = ("approve", "reject", "rerun")
+        for decision in decisions:
+            assert not apply_decision(
+                c, doc_id, decision, "ann", None, None, NOW, expected_code=code
+            )
+        assert apply_decision(c, doc_id, "approve", "ann", None, None, NOW, expected_code=new)
 
 
 def test_fake_output_can_be_rejected_but_never_approved(db: Engine) -> None:

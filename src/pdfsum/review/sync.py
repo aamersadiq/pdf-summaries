@@ -9,12 +9,13 @@ rows that are held *now*. There is no "since the last sync" to get wrong, so it 
 how long the worker was down or whose clock is off.
 
 One pass is limited: each call to Langfuse waits a few seconds at most, no new call starts after
-``HALF_PASS_SECONDS`` in either half, and an outage ends the pass at its first call.
+``HALF_PASS_SECONDS`` in either half, and a half ends at its first failed read. The next pass
+goes on behind the read that failed, so one bad group never keeps the others waiting.
 """
 
 import time
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 from typing import Any, get_args
 from uuid import UUID
@@ -24,7 +25,7 @@ from sqlalchemy import Connection, Engine, func, or_, select
 
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus, ReviewState, documents
-from pdfsum.review.service import CLI_SCORE_PREFIX, REVIEW_SCORE, Decision, apply_decision
+from pdfsum.review.service import REVIEW_SCORE, Decision, apply_decision
 from pdfsum.tracing.tracer import ReviewScore, Tracer
 
 log = structlog.get_logger()
@@ -40,7 +41,8 @@ CLOCK_MARGIN = timedelta(days=1)
 QUEUE_RETRY_AFTER = timedelta(seconds=30)
 """A row saved more recently is left alone: its first add may still be on its way."""
 
-_ADVISORY_LOCK = 0x7064667372766965  # any fixed number; "pdfsrvie" in ASCII
+ADVISORY_LOCK = 0x7064667372766965
+"""Any fixed number would do; this is "pdfsrvie" in ASCII."""
 _MAX_REMEMBERED = 10_000
 
 _HELD = (
@@ -64,17 +66,29 @@ def _reviewer(score: ReviewScore) -> str:
 
 class ReviewSync:
     def __init__(
-        self, engine: Engine, tracer: Tracer, keep_going: Callable[[], bool] = lambda: True
+        self,
+        engine: Engine,
+        tracer: Tracer,
+        keep_going: Callable[[], bool] = lambda: True,
+        *,
+        accept_api_scores: bool = False,
     ) -> None:
-        """``keep_going`` is called before every call to Langfuse. The worker beats its
-        heartbeat there, and returns False once it has been told to stop."""
+        """``keep_going`` is called before every call to Langfuse in ``run``. The worker beats
+        its heartbeat there, and returns False once it has been told to stop.
+
+        ``accept_api_scores`` is for the live test, which cannot click in the web page. With it,
+        a script could publish a summary, so nothing else may set it.
+        """
         self._engine = engine
         self._tracer = tracer
         self._keep_going = keep_going
+        self._sources = {"ANNOTATION", "API"} if accept_api_scores else {"ANNOTATION"}
         self._turn = 0
+        self._failed_adds: set[str] = set()
         # What was already logged or refused, so that a pass a minute does not fill the log.
         self._logged: set[_Key] = set()
         self._refused: set[_Key] = set()
+        self._conflicts: set[frozenset[_Key]] = set()
         self._no_trace: set[UUID] = set()
 
     def queue(self, document_id: UUID) -> None:
@@ -105,32 +119,51 @@ class ReviewSync:
             return 0
         applied = 0
         try:
-            # One worker at a time, else two could add the same row to the queue.
-            with self._engine.begin() as lock:
-                if not lock.execute(
-                    select(func.pg_try_advisory_xact_lock(_ADVISORY_LOCK))
-                ).scalar_one():
+            with self._only_worker() as alone:
+                if not alone:
                     return 0
-                reachable = True
                 try:
-                    applied, reachable = self._read_decisions()
+                    applied = self._read_decisions()
                 except Exception as exc:
                     _failed("decisions", exc)
-                if reachable:
-                    self._fill_queue()
+                self._fill_queue()
         except Exception as exc:
             _failed("pass", exc)
         return applied
 
-    def _until(self) -> Callable[[], bool]:
+    @contextmanager
+    def _only_worker(self) -> Iterator[bool]:
+        """One worker at a time, else two could add the same row to the queue.
+
+        The lock belongs to a database session, not a transaction, so none is open while we
+        wait for Langfuse. The connection is taken out of the pool and closed at the end: even
+        if the unlock fails, nothing can go on holding the lock.
+        """
+        with self._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.detach()
+            alone = bool(
+                conn.execute(select(func.pg_try_advisory_lock(ADVISORY_LOCK))).scalar_one()
+            )
+            try:
+                yield alone
+            finally:
+                if alone:
+                    with suppress(Exception):
+                        conn.execute(select(func.pg_advisory_unlock(ADVISORY_LOCK)))
+
+    def _may_call(self, deadline: float, step: str) -> bool:
         """Whether another call may start in this half of the pass."""
-        deadline = time.monotonic() + HALF_PASS_SECONDS
-        return lambda: time.monotonic() < deadline and self._keep_going()
+        if not self._keep_going():
+            return False
+        if time.monotonic() < deadline:
+            return True
+        log.warning("review_sync_out_of_time", step=step, hint="The next pass goes on from here.")
+        return False
 
     # --- decisions ---
 
-    def _read_decisions(self) -> tuple[int, bool]:
-        """(decisions applied, whether Langfuse answered)."""
+    def _read_decisions(self) -> int:
+        """Returns the number of decisions applied."""
         with self._engine.connect() as conn:
             held = conn.execute(
                 select(documents.c.id, documents.c.langfuse_trace_id, _STARTED.label("started"))
@@ -138,48 +171,48 @@ class ReviewSync:
                 .order_by(_STARTED, documents.c.id)
             ).all()
         if not held:
-            return 0, True
-        may_call = self._until()
+            return 0
+        deadline = time.monotonic() + HALF_PASS_SECONDS
         applied = 0
         for rows in self._this_turn(held):
-            if not may_call():
-                return applied, True
+            if not self._may_call(deadline, "decisions"):
+                return applied
+            self._turn += 1  # also when it fails: the next pass starts with the group behind it
             by_trace = {row.langfuse_trace_id: row.id for row in rows}
             scores = self._tracer.review_decisions(list(by_trace))
-            if scores is None:  # not all of them were read, so the newest may be missing
-                return applied, False
+            if scores is None:  # not all of them were read, so one that disagrees may be missing
+                return applied
             applied += self._apply(by_trace, scores)
-        if may_call():
+        if self._keep_going() and time.monotonic() < deadline:
             # Only to tell people about decisions that count for nothing; see _log_others.
             oldest: datetime = held[0].started
             self._log_others(self._tracer.review_decisions_since(oldest - CLOCK_MARGIN))
-        return applied, True
+        return applied
 
     def _this_turn(self, held: Sequence[Any]) -> list[Sequence[Any]]:
         chunks = [held[i : i + TRACES_PER_READ] for i in range(0, len(held), TRACES_PER_READ)]
-        start = self._turn % len(chunks)
-        self._turn = start + min(READS_PER_PASS, len(chunks))
-        return (chunks[start:] + chunks[:start])[:READS_PER_PASS]
+        self._turn %= len(chunks)
+        return (chunks[self._turn :] + chunks[: self._turn])[:READS_PER_PASS]
 
     def _apply(self, by_trace: Mapping[str, UUID], scores: Sequence[ReviewScore]) -> int:
-        """Apply the newest valid decision of each trace."""
-        newest: dict[str, ReviewScore] = {}
-        for score in sorted(
-            scores, key=lambda s: (s.decided_at, s.updated_at, s.score_id), reverse=True
-        ):
-            if not self._is_decision(score):
+        """Apply what the reviewers decided, at most one decision for each trace."""
+        # One entry for each score, its newest version. A Langfuse that is set to skip its
+        # de-duplication (ours is not) can list an edited score twice.
+        newest = {s.score_id: s for s in sorted(scores, key=lambda s: s.updated_at)}
+        groups: dict[str, list[ReviewScore]] = {}
+        for found in newest.values():
+            if not self._is_reviewers(found):
                 continue
-            if score.trace_id not in by_trace:
-                self._ignore(score, "unknown_trace")
-            elif score.trace_id in newest:
-                self._ignore(score, "superseded")
+            if found.trace_id in by_trace:
+                groups.setdefault(found.trace_id, []).append(found)
             else:
-                newest[score.trace_id] = score
+                self._ignore(found, "unknown_trace")
         applied = 0
-        for trace_id, score in newest.items():
-            if _key(score) in self._refused:
+        for trace_id, group in groups.items():
+            score = self._decide(by_trace[trace_id], trace_id, group)
+            if score is None or _key(score) in self._refused:
                 continue
-            decision: Decision = score.value  # type: ignore[assignment]  # _is_decision checked
+            decision: Decision = score.value  # type: ignore[assignment]  # _decide checked
             try:
                 with self._engine.begin() as conn:
                     done = apply_decision(
@@ -189,7 +222,7 @@ class ReviewSync:
                         _reviewer(score),
                         score.comment,
                         score.score_id,
-                        score.decided_at,
+                        score.updated_at,
                         expected_trace_id=trace_id,
                     )
             except Exception as exc:  # tried again on the next pass
@@ -202,15 +235,63 @@ class ReviewSync:
                 _remember(self._refused, _key(score))
         return applied
 
-    def _is_decision(self, score: ReviewScore) -> bool:
-        if score.score_id.startswith(CLI_SCORE_PREFIX):
-            return False  # `pdfsum review` already applied it
+    def _decide(
+        self, document_id: UUID, trace_id: str, group: Sequence[ReviewScore]
+    ) -> ReviewScore | None:
+        """The score to apply, if any.
+
+        An approve publishes, so it counts only when no other score disagrees, an unreadable one
+        included, whichever is newer. Otherwise the summary stays held until people sort it out.
+        Reject and rerun publish nothing: the newest wins, and reject wins a tie.
+        """
+        values = {score.value for score in group}
+        if "approve" in values and len(values) > 1:
+            conflict = frozenset(_key(score) for score in group)
+            if conflict not in self._conflicts:
+                _remember(self._conflicts, conflict)
+                log.warning(
+                    "review_decisions_conflict",
+                    document_id=str(document_id),
+                    trace_id=trace_id,
+                    values=[score.value for score in group],
+                    score_ids=[score.score_id for score in group],
+                    by=[_reviewer(score) for score in group],
+                    hint="Still held. Change or delete a score in Langfuse, or use "
+                    "`pdfsum review`.",
+                )
+            return None
+        valid = [score for score in group if self._is_valid(score)]
+        if not valid:
+            return None
+        newest = max(valid, key=lambda s: (s.updated_at, s.value == "reject", s.score_id))
+        for score in valid:
+            if score is not newest:
+                self._ignore(score, "superseded")
+        return newest
+
+    def _is_reviewers(self, score: ReviewScore) -> bool:
+        """Whether a person gave this score in Langfuse's web page, on the trace as a whole.
+
+        The review queue's page writes exactly that: source ANNOTATION, the type of the score
+        config (categorical), and no step. Scripts, judges, `pdfsum review` and scores on one
+        step do not decide anything.
+        """
         if score.name != REVIEW_SCORE:
             self._ignore(score, "other_name")
-        elif score.value not in get_args(Decision):
-            self._ignore(score, "invalid_value")
+        elif (
+            score.source not in self._sources
+            or score.data_type != "CATEGORICAL"
+            or score.subject != "trace"
+        ):
+            self._ignore(score, "not_a_reviewers_score")
         else:
             return True
+        return False
+
+    def _is_valid(self, score: ReviewScore) -> bool:
+        if score.value in get_args(Decision):
+            return True
+        self._ignore(score, "invalid_value")
         return False
 
     def _log_others(self, scores: Sequence[ReviewScore]) -> None:
@@ -243,9 +324,9 @@ class ReviewSync:
                 continue  # its own read deals with it
             if score.score_id in used:
                 at = used[score.score_id]
-                if at is None or score.decided_at <= at:
+                if at is None or score.updated_at <= at:
                     continue  # this is the decision that was applied
-            if self._is_decision(score):
+            if self._is_reviewers(score) and self._is_valid(score):
                 self._ignore(score, "unknown_trace" if state is None else "already_decided")
 
     def _ignore(self, score: ReviewScore, reason: str) -> None:
@@ -259,6 +340,9 @@ class ReviewSync:
             trace_id=score.trace_id,
             name=score.name,
             value=score.value,
+            source=score.source,
+            data_type=score.data_type,
+            subject=score.subject,
             by=_reviewer(score),
         )
 
@@ -270,8 +354,8 @@ class ReviewSync:
             with self._engine.connect() as conn:
                 rows, no_trace = self._not_queued(conn)
             self._log_no_trace(no_trace)
-            may_call = self._until()
-            if not rows or not may_call():
+            deadline = time.monotonic() + HALF_PASS_SECONDS
+            if not rows or not self._may_call(deadline, "queue"):
                 return
             # An earlier add may have worked although its answer was lost, and Langfuse would
             # accept the same trace twice. So look first; if that fails, wait for the next pass.
@@ -280,17 +364,17 @@ class ReviewSync:
                 return
             for row in rows:
                 if row.langfuse_trace_id not in present:
-                    if not may_call():
+                    if not self._may_call(deadline, "queue"):
                         return
                     if not self._tracer.add_to_review_queue(row.langfuse_trace_id):
+                        self._failed_adds.add(row.langfuse_trace_id)
                         continue
                 self._mark_queued(row)
         except Exception as exc:
             _failed("queue", exc)
 
-    @staticmethod
-    def _not_queued(conn: Connection) -> tuple[Sequence[Any], list[UUID]]:
-        """(rows to add, oldest first; ids of rows that have no trace)."""
+    def _not_queued(self, conn: Connection) -> tuple[Sequence[Any], list[UUID]]:
+        """(rows to add, oldest first but those that failed before last; ids without a trace)."""
         waiting = (documents.c.review_queued_at.is_(None), *_HELD)
         rows = conn.execute(
             select(documents.c.id, documents.c.langfuse_trace_id, _STARTED.label("started"))
@@ -300,12 +384,13 @@ class ReviewSync:
                 *waiting,
             )
             .order_by(_COMPLETED, documents.c.id)
-            .limit(ADDS_PER_PASS)
         ).all()
+        self._failed_adds &= {row.langfuse_trace_id for row in rows}
+        rows = sorted(rows, key=lambda row: row.langfuse_trace_id in self._failed_adds)
         no_trace = conn.execute(
             select(documents.c.id).where(documents.c.langfuse_trace_id.is_(None), *waiting)
         ).scalars()
-        return rows, list(no_trace)
+        return rows[:ADDS_PER_PASS], list(no_trace)
 
     def _mark_queued(self, row: Any) -> None:
         with self._engine.begin() as conn:
@@ -324,7 +409,7 @@ class ReviewSync:
                 )
 
 
-def _remember(keys: set[_Key], key: _Key) -> None:
+def _remember[K: Hashable](keys: set[K], key: K) -> None:
     if len(keys) >= _MAX_REMEMBERED:
         keys.clear()  # the worst that follows is one repeated log line each
     keys.add(key)

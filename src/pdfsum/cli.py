@@ -7,7 +7,7 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from types import FrameType
 from typing import Annotated, Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import structlog
 import typer
@@ -21,11 +21,11 @@ from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
 from pdfsum.review.service import (
-    CLI_SCORE_PREFIX,
     FAKE_MODEL,
     REVIEW_SCORE,
     Decision,
     apply_decision,
+    summary_code,
 )
 from pdfsum.tracing.tracer import Tracer
 
@@ -188,6 +188,12 @@ app.add_typer(review_app, name="review")
 
 _DocId = Annotated[UUID, typer.Argument(help="The document's id.")]
 _Note = Annotated[str | None, typer.Option(help="Why (kept with the decision).")]
+_Code = Annotated[
+    str | None,
+    typer.Option(
+        "--code", help="The code that `review show` printed: decide on that summary only."
+    ),
+]
 _By = Annotated[str | None, typer.Option("--by", help="Who decides. Default: the OS user.")]
 
 
@@ -265,34 +271,65 @@ def review_show(document_id: _DocId) -> None:
         details = {k: v for k, v in (check["details"] or {}).items() if k != "status"}
         status = (check["details"] or {}).get("status", "?")
         typer.echo(f"  {check['check_name']}: {status} {details}")
+    if row.review_state == ReviewState.pending_review:
+        typer.echo(
+            f"\nTo publish this summary: pdfsum review approve {row.id} --code {summary_code(row)}"
+        )
 
 
-def _decide(decision: Decision, document_id: UUID, note: str | None, by: str | None) -> None:
+def _decide(
+    decision: Decision,
+    document_id: UUID,
+    note: str | None,
+    by: str | None,
+    code: str | None,
+) -> None:
     configure_logging()
+    if decision == "approve" and code is None:
+        typer.echo(
+            f"Not applied: approve needs --code. Read the summary with `pdfsum review show "
+            f"{document_id}`; it prints the code.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if code is not None:
+        code = code.strip().lower()
     settings = get_settings()
     reviewer = by or getpass.getuser()
     engine = make_engine(settings.database_url.get_secret_value())
     try:
         with engine.begin() as conn:
             applied = apply_decision(
-                conn, document_id, decision, reviewer, note, None, datetime.now(UTC)
+                conn,
+                document_id,
+                decision,
+                reviewer,
+                note,
+                None,
+                datetime.now(UTC),
+                expected_code=code,
             )
             row = repo.find_by_id(conn, document_id)
     finally:
         engine.dispose()
     if not applied:
-        typer.echo(_why_not_applied(row, decision), err=True)
+        typer.echo(_why_not_applied(row, decision, code), err=True)
         raise typer.Exit(1)
     typer.echo(f"{document_id}: {decision} applied by {reviewer}.")
     if row is not None and row.langfuse_trace_id is not None:
         _post_decision(settings, row.langfuse_trace_id, decision, note)
 
 
-def _why_not_applied(row: Row[Any] | None, decision: Decision) -> str:
+def _why_not_applied(row: Row[Any] | None, decision: Decision, code: str | None) -> str:
     if row is None:
         return "No document has that id."
     if row.review_state != ReviewState.pending_review:
         return f"Not applied: the document is {row.review_state}, not pending_review."
+    if code is not None and code != summary_code(row):
+        return (
+            "Not applied: the code belongs to another summary than the one held now. Read this "
+            f"one with `pdfsum review show {row.id}`, which prints its code."
+        )
     if decision == "approve" and row.model == FAKE_MODEL:
         return (
             "Not applied: this is a placeholder from the fake summariser (LLM_PROVIDER=fake), "
@@ -314,7 +351,6 @@ def _post_decision(settings: Settings, trace_id: str, decision: Decision, note: 
                 name=REVIEW_SCORE,
                 value=decision,
                 comment=note,
-                score_id=f"{CLI_SCORE_PREFIX}{uuid4().hex}",
             )
         finally:
             tracer.shutdown()
@@ -323,21 +359,21 @@ def _post_decision(settings: Settings, trace_id: str, decision: Decision, note: 
 
 
 @review_app.command()
-def approve(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
-    """Publish a held summary."""
-    _decide("approve", document_id, note, by)
+def approve(document_id: _DocId, code: _Code = None, note: _Note = None, by: _By = None) -> None:
+    """Publish a held summary. Needs the --code that `review show` prints."""
+    _decide("approve", document_id, note, by, code)
 
 
 @review_app.command()
-def reject(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
+def reject(document_id: _DocId, code: _Code = None, note: _Note = None, by: _By = None) -> None:
     """Keep a held summary unpublished for good."""
-    _decide("reject", document_id, note, by)
+    _decide("reject", document_id, note, by, code)
 
 
 @review_app.command()
-def rerun(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
+def rerun(document_id: _DocId, code: _Code = None, note: _Note = None, by: _By = None) -> None:
     """Summarise the document again. The worker picks it up on its next scan."""
-    _decide("rerun", document_id, note, by)
+    _decide("rerun", document_id, note, by, code)
 
 
 langfuse_app = typer.Typer(help="Manage the Langfuse project.", no_args_is_help=True)

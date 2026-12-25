@@ -13,6 +13,7 @@ from uuid import UUID
 
 import pytest
 from langfuse import LangfuseGeneration, LangfuseSpan
+from langfuse.api import ScoreSource
 from opentelemetry import trace as otel_trace
 from structlog.testing import capture_logs
 from tests.tracing.helpers import (
@@ -409,6 +410,7 @@ def _score(sid: str, value: Any, minutes: int = 0, **kw: Any) -> Any:
         timestamp=at,
         updated_at=at + timedelta(seconds=9),
         source=kw.get("source", "API"),
+        data_type=kw.get("data_type", "CATEGORICAL"),
         comment=kw.get("comment"),
         author_user_id=kw.get("author"),
         subject=kw.get("subject", SimpleNamespace(kind="trace", id=f"trace-{sid}")),
@@ -442,13 +444,23 @@ def test_review_decisions_reads_every_page_and_judges_nothing() -> None:
         assert call["from_timestamp"] is None  # no clock can hide a decision
 
 
-@pytest.mark.parametrize(("source", "moved"), [("API", 0), ("ANNOTATION", 9)])
-def test_an_edit_in_the_web_page_moves_the_time_of_the_decision(source: str, moved: int) -> None:
+def test_a_score_says_who_made_it_and_what_it_is_on() -> None:
     api = FakeApi()
-    api.score_pages = [_page(_score("a", "approve", source=source))]
-    (score,) = _with_api(api).review_decisions(["t"]) or []
-    assert score.decided_at == NOW + timedelta(seconds=moved)
-    assert score.updated_at == NOW + timedelta(seconds=9)
+    session = SimpleNamespace(kind="session", id="s")
+    api.score_pages = [
+        _page(
+            _score("a", "approve", source=ScoreSource.ANNOTATION),
+            _score("b", "approve", source=ScoreSource.API, data_type="TEXT", subject=session),
+            _score("c", "approve", subject=None),
+        )
+    ]
+    found = _with_api(api).review_decisions(["t"]) or []
+    assert [(s.source, s.data_type, s.subject) for s in found] == [
+        ("ANNOTATION", "CATEGORICAL", "trace"),
+        ("API", "TEXT", "session"),
+        ("API", "CATEGORICAL", ""),
+    ]
+    assert found[0].updated_at == NOW + timedelta(seconds=9)
 
 
 def test_a_read_that_breaks_half_way_gives_nothing() -> None:
@@ -476,9 +488,7 @@ def test_review_decisions_since_is_limited_in_pages() -> None:
 def test_score_types(value: Any, sent: Any, data_type: str) -> None:
     calls: list[dict[str, Any]] = []
     client: Any = SimpleNamespace(create_score=lambda **kw: calls.append(kw))
-    LangfuseTracer(client, review_queue="q").score(
-        trace_id="t", name="n", value=value, comment="c", score_id="s"
-    )
+    LangfuseTracer(client, review_queue="q").score(trace_id="t", name="n", value=value, comment="c")
     assert calls == [
         {
             "trace_id": "t",
@@ -486,6 +496,5 @@ def test_score_types(value: Any, sent: Any, data_type: str) -> None:
             "value": sent,
             "data_type": data_type,
             "comment": "c",
-            "score_id": "s",
         }
     ]

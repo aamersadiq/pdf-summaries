@@ -292,7 +292,8 @@ class Worker:
                 if not stop.wait(min(left, _BEAT_SECONDS)):
                     self._beat()
                     self._sync_reviews()
-        self.tracer.flush()
+        # The caller shuts the tracer down, which also flushes. A flush here would add its own
+        # wait to the time Docker gives us.
         log.info("worker_stopped")
 
     def tick(self) -> int:
@@ -396,7 +397,8 @@ class Worker:
         A held summary joins the review queue afterwards: saved, filed and with its trace ended.
         """
         self._process_traced(claimed)
-        self._reviews.queue(claimed.id)
+        if not self.stop.is_set():  # when stopping, the next start's first sync adds it
+            self._reviews.queue(claimed.id)
 
     def _process_traced(self, claimed: Claimed) -> None:
         with (

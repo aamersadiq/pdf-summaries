@@ -16,6 +16,7 @@ from tests.tracing.helpers import MODEL, ROOT, SOURCE, result
 
 from pdfsum.checks.checks import CheckResult, describe
 from pdfsum.config import Settings
+from pdfsum.db.evals import save_check_results
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline import worker as worker_module
@@ -119,6 +120,24 @@ def test_a_broken_tracer_changes_no_outcome(
     assert row["status"] == "success" and row["is_published"] is (points is None)
     assert Path(row["file_path"]).parent == folders.processed_dir
     assert row["review_queued_at"] is None
+
+
+def test_a_stopping_worker_leaves_the_queue_to_the_next_start(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docker allows 10 s: no new call to Langfuse once the signal has arrived."""
+    tracer = Spy(db)
+    worker = _worker(folders, db, tracer, BAD)
+    worker.tick()
+
+    def stop_then_save(*a: Any) -> None:
+        worker.stop.set()
+        save_check_results(*a)
+
+    monkeypatch.setattr("pdfsum.pipeline.worker.save_check_results", stop_then_save)
+    assert worker.tick() == 1
+    assert all_rows(db)[0]["review_state"] == "pending_review"
+    assert tracer.items == [] and tracer.reads == 0
 
 
 def test_sync_runs_on_its_own_interval_between_documents(db: Engine, folders: Settings) -> None:

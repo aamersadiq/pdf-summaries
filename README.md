@@ -69,7 +69,13 @@ A summary that fails a check (format, numbers or tone) is saved but not publishe
 3. **Write a comment first, if you want one**, then choose `approve`, `reject` or `rerun` under `review_decision`. The choice counts as soon as you click it; it does not wait for you to finish the item.
 4. The worker applies it at its next sync, within about a minute (`REVIEW_SYNC_SECONDS`), or after the document it is working on. `approve` publishes the summary, `reject` keeps it unpublished, `rerun` summarises the PDF again.
 
-You can change your mind until the worker has applied the choice; the last one counts. After that, changes in Langfuse are ignored (and logged).
+You can change your mind until the worker has applied the choice; your last choice counts. After that, changes in Langfuse are ignored (and logged).
+
+**If two reviewers disagree** and one of them chose `approve`, nothing happens: the summary stays held and the worker logs `review_decisions_conflict` once. Change or delete one of the scores, or decide with the CLI.
+
+Only a choice made by a person in Langfuse, on the item as a whole, counts. A score set on a single step of the trace, or sent by a script, is ignored (and logged).
+
+**If an item opens without a trace** ("not found"), Langfuse was down when the summary was made and the trace never arrived. Use `pdfsum review show <id>` instead; `pdfsum review list` gives the ids.
 
 `reviewed_by` in the database is `Langfuse user <id>`: the project's API keys may not read names. Langfuse itself shows the name beside the score.
 
@@ -82,12 +88,14 @@ It works without Langfuse, inside the worker container or with `uv run pdfsum`. 
 ```
 pdfsum review list                          # held summaries and the checks that failed
 pdfsum review show <id>                     # the summary, the reasons and the check results
-pdfsum review approve <id> --note "ok"      # publish it
+pdfsum review approve <id> --code <code>    # publish it; `show` prints the code
 pdfsum review reject <id>                   # keep it unpublished
 pdfsum review rerun <id>                    # summarise it again from processed/
 ```
 
-`--by` names the reviewer (default: your OS user).
+The code stands for the exact summary you read. If the document has been summarised again since, the code no longer fits and nothing is published: read the new summary first. `reject` and `rerun` work without a code, but check it if you give one.
+
+`--note "..."` adds a comment. `--by` names the reviewer (default: your OS user).
 
 A placeholder from the fake summariser (`LLM_PROVIDER=fake`) cannot be approved, here or in Langfuse. Reject it, or rerun it with a real model.
 

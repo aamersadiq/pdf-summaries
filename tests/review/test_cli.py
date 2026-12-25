@@ -1,5 +1,6 @@
 """`pdfsum review ...` and the rerun path through the worker."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from pdfsum.llm.base import LLMResult, Usage
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline.worker import LLMSummariser, Worker, fake_summarise
-from pdfsum.review.service import CLI_SCORE_PREFIX, apply_decision
+from pdfsum.review.service import apply_decision
 from pdfsum.summarise.schema import Summary
 from pdfsum.tracing import langfuse_tracer
 from pdfsum.tracing.tracer import NoopTracer, Tracer
@@ -78,6 +79,14 @@ def _hold_one(settings: Settings, db: Engine, client: FakeLLMClient) -> tuple[Wo
     return worker, row["id"]
 
 
+def _code(doc_id: UUID | str) -> str:
+    """The code as a person reads it: from `review show`."""
+    out = runner.invoke(app, ["review", "show", str(doc_id)])
+    found = re.search(r"--code ([0-9a-f]{8})", out.output)
+    assert found, out.output
+    return found.group(1)
+
+
 def test_cli_review_list_shows_reasons(db: Engine, cli_env: Settings) -> None:
     _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
 
@@ -104,7 +113,11 @@ def test_cli_approve_publishes_then_second_decision_exits_non_zero(
 ) -> None:
     _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
 
-    ok = runner.invoke(app, ["review", "approve", str(doc_id), "--note", "fine", "--by", "ann"])
+    code = _code(doc_id)
+    ok = runner.invoke(
+        app,
+        ["review", "approve", str(doc_id), "--code", code, "--note", "fine", "--by", "ann"],
+    )
     again = runner.invoke(app, ["review", "reject", str(doc_id)])
 
     assert ok.exit_code == 0, ok.output
@@ -118,8 +131,30 @@ def test_cli_reject_and_unknown_id(db: Engine, cli_env: Settings) -> None:
     _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
     assert runner.invoke(app, ["review", "reject", str(doc_id)]).exit_code == 0
     assert all_rows(db)[0]["review_state"] == "rejected"
-    missing = runner.invoke(app, ["review", "approve", "00000000-0000-0000-0000-000000000000"])
-    assert missing.exit_code == 1
+    missing = runner.invoke(app, ["review", "approve", "0" * 32, "--code", "x"])
+    assert missing.exit_code == 1 and "No document" in missing.output
+
+
+def test_approve_needs_the_code_of_the_summary_held_now(db: Engine, cli_env: Settings) -> None:
+    """R68: shown, summarised again, held again. The old code must not publish the new one."""
+    worker, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD), _result(BAD)]))
+    old = _code(doc_id)
+    without = runner.invoke(app, ["review", "approve", str(doc_id)])
+    assert without.exit_code != 0 and "review show" in without.output
+
+    assert runner.invoke(app, ["review", "rerun", str(doc_id), "--code", old]).exit_code == 0
+    assert worker.tick() == 1
+    assert all_rows(db)[0]["langfuse_trace_id"] is None  # works without a trace
+    for decision in ("approve", "reject", "rerun"):
+        out = runner.invoke(app, ["review", decision, str(doc_id), "--code", old])
+        assert out.exit_code == 1 and "another summary" in out.output
+    assert all_rows(db)[0]["review_state"] == "pending_review"
+
+    new = _code(doc_id)
+    assert new != old
+    out = runner.invoke(app, ["review", "approve", str(doc_id), "--code", f" {new.upper()} "])
+    assert out.exit_code == 0, out.output
+    assert all_rows(db)[0]["is_published"] is True
 
 
 def test_rerun_resets_to_pending_and_reprocesses_from_processed_dir(
@@ -161,7 +196,7 @@ def test_approving_fake_output_is_refused_with_a_reason(db: Engine, cli_env: Set
     worker.tick()
     assert worker.tick() == 1
     doc_id = str(all_rows(db)[0]["id"])
-    out = runner.invoke(app, ["review", "approve", doc_id])
+    out = runner.invoke(app, ["review", "approve", doc_id, "--code", _code(doc_id)])
     assert out.exit_code == 1 and "fake" in out.output and "never published" in out.output
     assert all_rows(db)[0]["is_published"] is False
     assert runner.invoke(app, ["review", "rerun", doc_id]).exit_code == 0
@@ -195,7 +230,7 @@ def test_cli_decision_posts_score(
         return tracer
 
     monkeypatch.setattr(langfuse_tracer, "make_tracer", make)
-    command = ["review", decision, str(doc_id), "--note", "why"]
+    command = ["review", decision, str(doc_id), "--note", "why", "--code", _code(doc_id)]
     with db.begin() as c:
         c.execute(text("update documents set langfuse_trace_id = 'trace'"))
 
@@ -203,7 +238,6 @@ def test_cli_decision_posts_score(
 
     assert out.exit_code == 0, out.output
     (sent,) = tracer.seen
-    assert sent.pop("score_id").startswith(CLI_SCORE_PREFIX)
     assert sent == {
         "trace_id": "trace",
         "name": "review_decision",

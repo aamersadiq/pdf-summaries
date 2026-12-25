@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -33,7 +34,7 @@ from pdfsum.llm.base import LLMResult, SchemaError
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline.worker import LLMSummariser, Worker
-from pdfsum.review.service import CLI_SCORE_PREFIX, REVIEW_SCORE
+from pdfsum.review.service import REVIEW_SCORE, summary_code
 from pdfsum.review.sync import ReviewSync
 from pdfsum.summarise.schema import Fact, SectionNotes
 from pdfsum.tracing.langfuse_setup import find_queue
@@ -141,7 +142,8 @@ def test_live_trace_visible(db: Engine, live: Settings) -> None:
         assert [e["op"] for e in events(logs, "langfuse_unavailable")] == ["add_to_review_queue"]
     finally:
         queue = find_queue(tracer._client.api, QUEUE)
-        _remove(tracer, queue.id if queue else None, {r["langfuse_trace_id"] for r in all_rows(db)})
+        mine = {r["langfuse_trace_id"] for r in all_rows(db)} - {None}
+        _remove(tracer, queue.id if queue else None, mine)
         tracer.shutdown()
 
 
@@ -267,11 +269,14 @@ def test_live_review_round_trip(db: Engine, review: Settings) -> None:
         assert by_name["numbers"].value == "fail"
         assert "$99m" in (by_name["numbers"].comment or "")
 
-        sync = ReviewSync(db, tracer)
+        # This test cannot click in the web page, so it sends its decisions through the API.
+        sync = ReviewSync(db, tracer, accept_api_scores=True)
         assert sync.run() == 0  # nobody decided anything yet
 
         # The CLI's decision is shown in Langfuse and never applied again.
-        _cli("review", "approve", str(rows["cli"]["id"]), "--note", "by hand")
+        code = _cli("review", "show", str(rows["cli"]["id"])).split("--code ")[1].strip()
+        assert code == summary_code(SimpleNamespace(**rows["cli"]))
+        _cli("review", "approve", str(rows["cli"]["id"]), "--code", code, "--note", "by hand")
         # Decisions in Langfuse; "edited" is approved, then changed to reject.
         for way, value in (("approve", "approve"), ("rerun", "rerun"), ("edited", "approve")):
             tracer.score(
@@ -279,7 +284,6 @@ def test_live_review_round_trip(db: Engine, review: Settings) -> None:
                 name=REVIEW_SCORE,
                 value=value,
                 comment=f"live {way}",
-                score_id=f"live-{traces[way]}",
             )
         tracer.flush()
         many = [uuid4().hex for _ in range(46)] + list(traces.values())  # a full read of 50
@@ -288,9 +292,14 @@ def test_live_review_round_trip(db: Engine, review: Settings) -> None:
             lambda found: len(found) == 4,
         )
         assert set(seen) == set(traces.values())
-        assert seen[traces["cli"]].score_id.startswith(CLI_SCORE_PREFIX)
+        assert {(s.source, s.data_type, s.subject) for s in seen.values()} == {
+            ("API", "CATEGORICAL", "trace")
+        }
         assert (seen[traces["cli"]].value, seen[traces["cli"]].comment) == ("approve", "by hand")
         first = seen[traces["edited"]]
+        # The web page's edit keeps the score's timestamp. It has to: when two versions differ in
+        # it, Langfuse can go on listing the one with the later timestamp, whichever is newer.
+        (stored,) = api.scores.get_many(trace_id=first.trace_id, name=REVIEW_SCORE).data
         api.scores.create(
             request=[
                 CreateScoreRequest(
@@ -299,7 +308,7 @@ def test_live_review_round_trip(db: Engine, review: Settings) -> None:
                     name=REVIEW_SCORE,
                     value="reject",
                     data_type=ScoreDataType.CATEGORICAL,
-                    timestamp=first.decided_at,
+                    timestamp=stored.timestamp,
                 )
             ]
         )
@@ -307,8 +316,15 @@ def test_live_review_round_trip(db: Engine, review: Settings) -> None:
             lambda: tracer.review_decisions([traces["edited"]]) or [first],
             lambda found: found[0].value == "reject",
         )
-        assert (edited.score_id, edited.decided_at) == (first.score_id, first.decided_at)
+        assert edited.score_id == first.score_id
         assert edited.updated_at > first.updated_at
+
+        # The worker's own, strict sync takes none of them: a program sent them.
+        with capture_logs() as logs:
+            assert ReviewSync(db, tracer).run() == 0
+        ignored = events(logs, "review_score_ignored")
+        assert len(ignored) >= 3 and {e["reason"] for e in ignored} == {"not_a_reviewers_score"}
+        assert sum(r["review_state"] == "pending_review" for r in all_rows(db)) == 3
 
         with capture_logs() as logs:
             assert sync.run() == 3
@@ -345,6 +361,7 @@ def _cli(*args: str) -> str:
 
 
 def _remove(tracer: LangfuseTracer, queue_id: str | None, traces: set[str]) -> None:
+    """Delete what this test made: only things on ``traces``, the ids its own worker got."""
     if not traces:
         return
     tracer.flush()
@@ -353,6 +370,8 @@ def _remove(tracer: LangfuseTracer, queue_id: str | None, traces: set[str]) -> N
         for item in api.annotation_queues.list_queue_items(queue_id, limit=100).data:
             if item.object_id in traces:
                 api.annotation_queues.delete_queue_item(queue_id, item.id)
-    for score in api.scores.get_many(trace_id=",".join(traces), limit=100).data:
-        api.scores.delete(score.id)
+    for score in api.scores.get_many(trace_id=",".join(traces), fields="subject", limit=100).data:
+        # Checked again here: a filter that did nothing would list the whole project.
+        if score.subject is not None and score.subject.id in traces:
+            api.scores.delete(score.id)
     api.trace.delete_multiple(trace_ids=sorted(traces))

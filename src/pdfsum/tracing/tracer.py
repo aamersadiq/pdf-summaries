@@ -33,11 +33,14 @@ class ReviewScore(NamedTuple):
     author: str
     """The Langfuse user id of the reviewer; empty for a score sent through the API."""
     comment: str | None
-    decided_at: datetime
-    """When the reviewer chose this value: the last edit of a score made in the web page, or the
-    time the sender gave to a score sent through the API."""
     updated_at: datetime
-    """When Langfuse last stored the score. With the id, it names one version of a score."""
+    """When Langfuse last stored the score, by its own clock. An edit keeps the id and moves
+    this, so the two together name one version of a score."""
+    source: str
+    """ANNOTATION: a person, in the web page. API or EVAL: a program."""
+    data_type: str
+    subject: str
+    """What it is on: ``trace``, ``observation`` (one step), ``session`` ... or empty."""
 
 
 class GenerationHandle(Protocol):
@@ -127,9 +130,8 @@ class Tracer(Protocol):
         name: str,
         value: float | str | bool,
         comment: str | None = None,
-        score_id: str | None = None,
     ) -> None:
-        """Send a score in the background. Langfuse makes up the id if there is none."""
+        """Send a score in the background."""
         ...
 
     def add_to_review_queue(self, trace_id: str) -> bool:
@@ -144,7 +146,7 @@ class Tracer(Protocol):
 
     def review_decisions(self, trace_ids: Sequence[str]) -> list[ReviewScore] | None:
         """Every ``review_decision`` score on these traces, in no particular order.
-        None when they could not all be read, because the newest might be missing."""
+        None when they could not all be read, because one that matters might be missing."""
         ...
 
     def review_decisions_since(self, since: datetime) -> list[ReviewScore]:
@@ -230,7 +232,6 @@ class NoopTracer:
         name: str,
         value: float | str | bool,
         comment: str | None = None,
-        score_id: str | None = None,
     ) -> None:
         return None
 

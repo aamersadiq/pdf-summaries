@@ -4,7 +4,8 @@ Shared by the CLI and the Langfuse decision sync (``sync.py``). Each function wo
 caller's transaction, so a decision is one atomic change.
 """
 
-from datetime import datetime
+import hashlib
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -19,8 +20,6 @@ Decision = Literal["approve", "reject", "rerun"]
 
 REVIEW_SCORE = "review_decision"
 """The name of the Langfuse score that holds a ``Decision``."""
-CLI_SCORE_PREFIX = "pdfsum-cli-"
-"""Starts the id of a score that `pdfsum review` posted. The sync never applies those."""
 FAKE_MODEL = "fake"
 """``documents.model`` of the fake summariser's output, which is never published."""
 
@@ -36,6 +35,17 @@ def hold_for_review(conn: Connection, doc_id: UUID, reasons: list[dict[str, Any]
             review_reasons=reasons,
         )
     )
+
+
+def summary_code(row: Any) -> str:
+    """Eight characters that name one summary of one document (a ``documents`` row).
+
+    ``completed_at`` is set anew by every save, so the code changes with every re-summarise,
+    even if the text comes out the same.
+    """
+    completed = row.completed_at.astimezone(UTC).isoformat() if row.completed_at else ""
+    text = "\n".join((str(row.id), completed, row.summary_markdown or ""))
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
 def _already_counted(row: Any, score_id: str, at: datetime) -> bool:
@@ -54,6 +64,7 @@ def apply_decision(
     at: datetime,
     *,
     expected_trace_id: str | None = None,
+    expected_code: str | None = None,
 ) -> bool:
     """Apply a decision to a held summary. Returns False (and logs) if it was not applied.
 
@@ -61,6 +72,8 @@ def apply_decision(
 
     - ``expected_trace_id`` (the Langfuse trace the decision was made on) is not the row's
       current trace: the reviewer saw another summary than the one held now;
+    - ``expected_code`` (``summary_code`` of the summary the reviewer read) is not the code of
+      the summary held now;
     - the score was already applied, or is older than the decision taken last (``at`` is when
       the score was made or last edited, and an edit keeps the score's id);
     - it would publish the fake summariser's output (user decision, 2026-12-24).
@@ -78,6 +91,9 @@ def apply_decision(
             documents.c.reviewed_at,
             documents.c.langfuse_trace_id,
             documents.c.model,
+            documents.c.id,
+            documents.c.completed_at,
+            documents.c.summary_markdown,
         )
         .where(documents.c.id == doc_id)
         .with_for_update()
@@ -100,6 +116,11 @@ def apply_decision(
             reason="trace_not_current",
             trace_id=expected_trace_id,
             score_id=score_id,
+        )
+        return False
+    if expected_code is not None and expected_code != summary_code(row):
+        log.warning(
+            "review_decision_ignored", document_id=str(doc_id), reason="code_does_not_match"
         )
         return False
     if score_id is not None and _already_counted(row, score_id, at):

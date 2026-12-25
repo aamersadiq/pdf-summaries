@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from decimal import Decimal
+from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
@@ -31,7 +32,7 @@ from uuid import UUID
 import structlog
 from langfuse import Langfuse, LangfuseGeneration, LangfuseSpan, propagate_attributes
 from langfuse import __version__ as langfuse_version
-from langfuse.api import AnnotationQueueObjectType, ScoreSource
+from langfuse.api import AnnotationQueueObjectType
 from langfuse.span_filter import is_langfuse_span
 from opentelemetry import context as otel_context
 from opentelemetry.context import Context
@@ -63,8 +64,9 @@ DOCUMENT_TRACE = "summarise-document"
 EXPORT_TIMEOUT_SECONDS = 5
 """One background send, its retries included; also each read of the Langfuse API."""
 WAIT_SECONDS = 4.0
-"""The longest the caller waits on Langfuse. Flush plus shutdown stay inside the 10 s that
-Docker allows between SIGTERM and SIGKILL."""
+"""The longest the caller waits on Langfuse. Docker allows 10 s between SIGTERM and SIGKILL. A
+worker with no document in hand needs at most two waits: the call that was under way when the
+signal came, and ``shutdown``, which also flushes. It starts no other call after the signal."""
 
 TRACE_ID_LENGTH = 32
 OBSERVATION_ID_LENGTH = 16
@@ -367,7 +369,6 @@ class LangfuseTracer:
         name: str,
         value: float | str | bool,
         comment: str | None = None,
-        score_id: str | None = None,
     ) -> None:
         with _guard("score"):  # only queued here; the SDK sends it in the background
             if isinstance(value, str):
@@ -377,7 +378,6 @@ class LangfuseTracer:
                     value=value,
                     data_type="CATEGORICAL",
                     comment=comment,
-                    score_id=score_id,
                 )
             else:
                 self._client.create_score(
@@ -386,7 +386,6 @@ class LangfuseTracer:
                     value=value,
                     data_type="BOOLEAN" if isinstance(value, bool) else "NUMERIC",
                     comment=comment,
-                    score_id=score_id,
                 )
 
     def add_to_review_queue(self, trace_id: str) -> bool:
@@ -505,6 +504,10 @@ class LangfuseTracer:
         return done[0] if done else None
 
 
+def _text(value: Any) -> str:
+    return str(value.value if isinstance(value, Enum) else value)
+
+
 def _review_score(score: Any) -> ReviewScore:
     subject = score.subject
     kind = getattr(subject, "kind", None)
@@ -516,13 +519,10 @@ def _review_score(score: Any) -> ReviewScore:
         value=str(score.value),
         author=score.author_user_id or "",
         comment=score.comment,
-        # Editing a score in the web page keeps its id and ``timestamp`` and moves
-        # ``updated_at``. Scores from the API are stored in batches some 15 s later, in any
-        # order, so for them only the sender's time says which one is newer.
-        decided_at=(
-            score.updated_at if score.source == ScoreSource.ANNOTATION else score.timestamp
-        ),
         updated_at=score.updated_at,
+        source=_text(score.source),
+        data_type=_text(score.data_type),
+        subject=kind or "",
     )
 
 
