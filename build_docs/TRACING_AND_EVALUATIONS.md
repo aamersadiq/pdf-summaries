@@ -233,8 +233,8 @@ These run inside the worker after every summary. They're plain code: fast, free 
    - **unverifiable:** the PDF has no text layer (scanned). This doesn't count as a fail, but it's flagged so the judge always grades scanned documents.
 7. Known limits:
    - A figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
-   - False passes: a wrong `14.0 cps` passes if the PDF has any 14 (`$14`, `14%`). A wrong `14 cents` passes if a page that names a cents unit has a 14 with no mark, even in another row or table (a note number, or millions with `$m` only in the heading). A bracketed loss in cents passes against a profit of the same size. A plain `2000 cps` is taken for a year and not checked.
-   - False fails (a correct summary is held for a person): `14.0 cents` against a table headed `(c)` or `cent per share`; against a number followed by a spaced dash and a percentage (`14.0 - 100%`), or by a line break and `%`; and `AUD 14.0 cps` against `14.0 cps`.
+   - False passes: a wrong `14.0 cps` passes if the PDF has any 14 (`$14`, `14%`). A wrong `14 cents` passes if a page that names a cents unit has a 14 with no mark, even in another row or table (a note number, or millions with `$m` only in the heading). A bracketed loss in cents passes against a profit of the same size, and a profit of `3.4 cps` passes against a source loss of `(3.4 cps)`. A plain `2000 cps` is taken for a year and not checked.
+   - False fails (a correct summary is held for a person): `14.0 cents` against a table headed `(c)` or `cent per share`; against a number followed by a spaced dash and a percentage (`14.0 - 100%`), by "and" and a percentage (`14.0 and 100% franked`), or by a line break and `%`; and `AUD 14.0 cps` against `14.0 cps`.
 
 **Tone**
 - A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (path set by `TONE_DENYLIST_FILE`): buy, sell, hold, attractive, compelling, undervalued, strong buy, must-own, and so on, plus "strong" and "significant", which the summary prompt also bans. One entry per line; blank lines and lines starting with `#` are ignored.
