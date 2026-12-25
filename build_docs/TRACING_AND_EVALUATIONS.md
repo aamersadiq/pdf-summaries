@@ -299,11 +299,12 @@ must_not_include:          # known traps
    - Ollama unless `--provider anthropic` is typed, whatever `LLM_PROVIDER` says. Provider, model and call count are printed first.
    - The prompt is `prompts/draft_facts_<DRAFT_PROMPT_VERSION>.md`. The whole PDF goes in one request; too large a PDF is reported.
    - Code, not the model, sets `case_id` and `reviewed: false`, enforces the limits (1–8 facts, 1–20 over `LONG_DOC_PAGES`) and repairs fact ids. An unusable answer is asked for once more.
-   - Figures the PDF text does not have are listed in the output and at the top of the file.
+   - Figures the PDF text does not have are listed in the output and at the top of the file. A figure with no number to compare (a date, or a period such as `Q3 FY29`) is looked for as words. Units, currencies, signs and which fact a number belongs to are not checked; the file and the output say so.
    - An existing `facts.yaml` is never overwritten. One case's failure does not stop the others; the command then exits 1.
-   - These calls are not in `llm_calls` or Langfuse.
+   - **Cost record.** Every call, failed and retried ones included, is an `llm_calls` row: kind `draft_facts`, no `document_id`, `test_case_id` = the case, `prompt_version` = `DRAFT_PROMPT_VERSION`. Rows are written as soon as the case ends. Without a reachable, migrated database no call is made. If a row cannot be written, the command says so with the tokens and cost, makes no more calls and exits 1; the draft already made is kept. Tokens and cost are printed at the end.
+   - Draft calls are not traced in Langfuse.
 3. A person skims each draft, fixes it and sets `reviewed: true`. The limits are checked again when the file is read.
-4. `pdfsum eval sync-dataset`: mirrors the cases to a Langfuse dataset `asx-summaries-eval`, one item per case (id `asx-summaries-eval-<case_id>`; input `case_id`, `filename`, `sha256`, `pages`; expected output the facts; metadata says whether they are reviewed). Only what changed is sent. Cases without facts are skipped and listed. Our items whose case has left the manifest are archived. PDFs are not sent.
+4. `pdfsum eval sync-dataset`: mirrors the cases to a Langfuse dataset `asx-summaries-eval`, one item per case (id `asx-summaries-eval-<case_id>`; input `case_id`, `filename`, `sha256`, `pages`; expected output the facts; metadata says whether they are reviewed). Only what changed is sent. Cases without facts are skipped and listed. Our items whose case has left the manifest, or has lost its `facts.yaml`, are archived; they become active again when both are back. An invalid `facts.yaml` leaves its item as it was. PDFs are not sent.
 5. `pdfsum eval run [--provider anthropic|ollama]`. For every case it:
    1. summarises with the current prompt and model (a normal `summarise-document` path, traced as `eval-case`);
    2. runs the Layer 1 checks;

@@ -8,7 +8,7 @@ Items are upserted on their id, which Langfuse keeps unique per project (SDK
 """
 
 import itertools
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from langfuse.api import DatasetItem, DatasetStatus, LangfuseAPI, NotFoundError
@@ -39,12 +39,17 @@ def item_id(case_id: str) -> str:
 
 
 def sync_dataset(
-    api: LangfuseAPI, cases: Sequence[EvalCase], facts: Mapping[str, Facts]
+    api: LangfuseAPI,
+    cases: Sequence[EvalCase],
+    facts: Mapping[str, Facts],
+    *,
+    keep: Collection[str] = (),
 ) -> SyncReport:
     """Make the dataset match ``cases`` (the whole manifest) and their ``facts``.
 
-    An item of ours whose case has left the manifest is archived. Items that someone else
-    made are never touched.
+    An item of ours is archived when its case has left the manifest or has no answer key; it is
+    active again once both are back. The items of ``keep`` (case_ids whose answer key is there
+    but invalid) are left as they are. Items that someone else made are never touched.
     """
     _ensure_dataset(api)
     existing = {item.id: item for item in _items(api)}
@@ -77,10 +82,11 @@ def sync_dataset(
         _write(api, item_id(case.case_id), wanted)
         (report.created if item is None else report.updated).append(case.case_id)
 
-    listed = {item_id(case.case_id) for case in cases}
+    listed = {case.case_id for case in cases}
+    current = {item_id(case_id) for case_id in listed & {*facts, *keep}}
     for key, item in existing.items():
         case_id = _our_case_id(item)
-        if case_id is None or key in listed or item.status == DatasetStatus.ARCHIVED:
+        if case_id is None or key in current or item.status == DatasetStatus.ARCHIVED:
             continue
         _write(
             api,

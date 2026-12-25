@@ -2,6 +2,8 @@
 
 The model writes only the facts and the traps. Code sets ``case_id`` and ``reviewed: false``,
 repairs the fact ids, checks the limits and points out figures the PDF's text does not have.
+
+Every model call, failed ones included, is handed to ``record`` as soon as its case ends.
 """
 
 import itertools
@@ -9,12 +11,13 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import structlog
 from pydantic import BaseModel
 
 from pdfsum.checks.checks import figures_not_in_source
+from pdfsum.db.llm_calls import Spend, call_row, spend
 from pdfsum.evals.cases import (
     EvalCase,
     FactItem,
@@ -24,12 +27,25 @@ from pdfsum.evals.cases import (
     save_facts,
     verify_dataset,
 )
-from pdfsum.llm.base import LLMClient, PdfInput, PermanentLLMError, SchemaError
+from pdfsum.llm.base import (
+    CallMeta,
+    LLMClient,
+    LLMResult,
+    PdfInput,
+    PermanentLLMError,
+    SchemaError,
+)
+from pdfsum.llm.costs import Prices
 from pdfsum.pdf.tools import has_text_layer, page_texts
 from pdfsum.summarise.prompts import load_prompt
+from pdfsum.summarise.summariser import CallRecord
 
 _FACT_ID = re.compile(r"[a-z0-9]+([-_][a-z0-9]+)*")
 _MAX_REASON_CHARS = 300
+NOT_CHECKED = (
+    "Only each number (or a date's or period's words) was looked for in the PDF's text: not its "
+    "unit, currency or sign, nor which fact it belongs to."
+)
 
 log = structlog.get_logger(__name__)
 
@@ -69,11 +85,13 @@ def draft_facts(
     prompt_version: str,
     prompts_dir: Path,
     long_doc_pages: int,
+    calls: list[CallRecord],
 ) -> Drafted:
     """Draft one case's answer key from the whole PDF. An unusable answer is asked for again.
 
-    Raises ``PermanentLLMError("too_large")`` without a call for a PDF that does not fit one
-    request, and ``SchemaError`` after a second unusable answer.
+    Each model call is appended to ``calls``, whether it worked or not. Raises
+    ``PermanentLLMError("too_large")`` without a call for a PDF that does not fit one request,
+    and ``SchemaError`` after a second unusable answer.
     """
     template = load_prompt("draft_facts", prompt_version, prompts_dir)
     if not client.fits_single_request(pdf_path, case.pages):
@@ -83,16 +101,49 @@ def draft_facts(
     prompt = f"{template}\n----- BEGIN LIMITS -----\n{limits}\n----- END LIMITS -----"
     pdf = PdfInput(pdf_path, 1, case.pages)
 
+    # Read before any call: a text layer that cannot be read must not waste a paid answer.
+    texts = page_texts(pdf_path)
+
+    def record(
+        result: LLMResult[FactsDraft] | None = None,
+        error: Exception | None = None,
+        failed_call: CallMeta | None = None,
+    ) -> None:
+        calls.append(
+            CallRecord(
+                "draft_facts",
+                None,
+                (1, case.pages),
+                result,
+                None if error is None else str(error),
+                None if error is None else type(error).__name__,
+                model,
+                failed_call=failed_call,
+            )
+        )
+
     def ask(text: str) -> tuple[FactsDraft, str]:
-        result = client.generate(kind="judge", prompt=text, schema=FactsDraft, model=model, pdf=pdf)
+        try:
+            result = client.generate(
+                kind="draft_facts", prompt=text, schema=FactsDraft, model=model, pdf=pdf
+            )
+        except SchemaError as exc:
+            record(error=exc, failed_call=exc.call)
+            raise
+        except Exception as exc:
+            record(error=exc)
+            raise
         count = len(result.parsed.must_include)
         if not 1 <= count <= limit or not all(f.fact.strip() for f in result.parsed.must_include):
-            raise SchemaError(
+            unusable = SchemaError(
                 result.raw,
                 f"must_include has {count} facts; it needs at least 1 and at most {limit}, "
                 "none of them empty",
                 call=result.call,
             )
+            record(error=unusable, failed_call=result.call)
+            raise unusable
+        record(result)
         return result.parsed, result.model
 
     try:
@@ -104,11 +155,13 @@ def draft_facts(
         )
 
     facts = _to_facts(case.case_id, draft)
-    texts = page_texts(pdf_path)
     not_found = None
     if has_text_layer(texts):
-        written = [text for item in facts.must_include for text in (*item.figures, item.fact)]
-        not_found = figures_not_in_source(written, texts)
+        not_found = figures_not_in_source(
+            [figure for item in facts.must_include for figure in item.figures],
+            texts,
+            [item.fact for item in facts.must_include],
+        )
     return Drafted(facts, not_found, answered_by)
 
 
@@ -147,6 +200,15 @@ def cases_without_facts(cases: Sequence[EvalCase], evals_dir: Path) -> list[Eval
     return [case for case in cases if not facts_path(case.case_id, evals_dir).exists()]
 
 
+class DraftRun(NamedTuple):
+    failed: list[str]
+    """The case_ids with no new draft."""
+    stopped: bool
+    """True when a call could not be recorded, so no more were made."""
+    calls: int
+    spend: Spend
+
+
 def draft_cases(
     cases: Sequence[EvalCase],
     client: LLMClient,
@@ -157,14 +219,20 @@ def draft_cases(
     prompt_version: str,
     prompts_dir: Path,
     long_doc_pages: int,
+    prices: Prices,
+    record: Callable[[str, list[CallRecord]], None],
     echo: Callable[[str], None],
-) -> list[str]:
-    """Draft every case that has no answer key. Returns the case_ids that failed.
+) -> DraftRun:
+    """Draft every case that has no answer key.
 
-    One case's failure is reported and the others go on.
+    One case's failure is reported and the others go on. ``record(case_id, calls)`` writes a
+    case's calls; if it fails, the run stops, because no more money may be spent unrecorded.
     """
-    failed = []
+    failed: list[str] = []
+    rows: list[dict[str, Any]] = []
+    checked = stopped = False
     for case in cases_without_facts(cases, evals_dir):
+        calls: list[CallRecord] = []
         try:
             problems = verify_dataset([case], dataset_dir)
             if problems:
@@ -179,6 +247,7 @@ def draft_cases(
                 prompt_version=prompt_version,
                 prompts_dir=prompts_dir,
                 long_doc_pages=long_doc_pages,
+                calls=calls,
             )
             path = save_facts(
                 drafted.facts,
@@ -189,13 +258,44 @@ def draft_cases(
             log.warning("draft_facts_failed", case_id=case.case_id, error=type(exc).__name__)
             echo(f"{case.case_id}: failed: {_reason(exc)}")
             failed.append(case.case_id)
+        else:
+            echo(f"{case.case_id}: drafted {path}")
+            if drafted.not_found is None:
+                echo("  The PDF has no text, so the figures could not be checked. Check each one.")
+            else:
+                checked = True
+                if drafted.not_found:
+                    missing = ", ".join(drafted.not_found)
+                    echo(f"  Not found in the PDF text, check these: {missing}")
+
+        if not calls:
             continue
-        echo(f"{case.case_id}: drafted {path}")
-        if drafted.not_found is None:
-            echo("  The PDF has no text, so the figures could not be checked. Check each one.")
-        elif drafted.not_found:
-            echo(f"  Not found in the PDF text, check these: {', '.join(drafted.not_found)}")
-    return failed
+        case_rows = [call_row(call, prompt_version, prices) for call in calls]
+        rows += case_rows
+        try:
+            record(case.case_id, calls)
+        except Exception as exc:
+            lost = spend(case_rows)
+            log.error(
+                "llm_calls_not_recorded",
+                case_id=case.case_id,
+                calls=len(calls),
+                input_tokens=lost.input_tokens,
+                output_tokens=lost.output_tokens,
+                cost_usd=str(lost.cost_usd),
+                error=type(exc).__name__,
+            )
+            echo(
+                f"COST NOT RECORDED: {len(calls)} call(s) for {case.case_id} could not be "
+                f"written to llm_calls ({type(exc).__name__}): {lost.input_tokens} input "
+                f"tokens, {lost.output_tokens} output tokens, US${lost.cost_usd}. "
+                "No more calls are made; a draft already made is kept."
+            )
+            stopped = True
+            break
+    if checked:
+        echo(NOT_CHECKED)
+    return DraftRun(failed, stopped, len(rows), spend(rows))
 
 
 def _header(case: EvalCase, drafted: Drafted, version: str, long_doc_pages: int) -> list[str]:
@@ -210,8 +310,10 @@ def _header(case: EvalCase, drafted: Drafted, version: str, long_doc_pages: int)
     ]
     if drafted.not_found is None:
         lines.append("The PDF has no text: the figures were not checked.")
-    elif drafted.not_found:
-        lines.append(f"Not found in the PDF text: {', '.join(drafted.not_found)}")
+    else:
+        lines.append(NOT_CHECKED)
+        if drafted.not_found:
+            lines.append(f"Not found in the PDF text: {', '.join(drafted.not_found)}")
     return lines
 
 

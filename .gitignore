@@ -30,6 +30,9 @@ evals/dataset/*
 !evals/dataset/incoming/
 evals/dataset/incoming/*
 !evals/dataset/incoming/.gitkeep
+# A PDF put anywhere else under evals/, and what a stopped save leaves behind.
+evals/**/*.[pP][dD][fF]
+evals/**/.writing-*
 
 # Editors / OS (the shared VS Code launch and test settings are committed)
 .vscode/*

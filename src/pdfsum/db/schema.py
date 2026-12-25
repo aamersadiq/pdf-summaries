@@ -137,7 +137,7 @@ llm_calls = Table(
     metadata,
     _id(),
     Column("document_id", UUID(as_uuid=True), ForeignKey("documents.id")),
-    Column("kind", Text, nullable=False),  # single, section, combine, judge
+    Column("kind", Text, nullable=False),  # single, section, combine, judge, draft_facts
     Column("section_index", Integer),
     Column("page_range", Text),
     Column("model", Text, nullable=False),
@@ -153,6 +153,8 @@ llm_calls = Table(
     # The generation in Langfuse for this call. Null when nothing was traced.
     Column("langfuse_trace_id", Text),
     Column("langfuse_observation_id", Text),
+    # The case of the offline test set a call was made for; such a call has no document.
+    Column("test_case_id", Text),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
     Index("ix_llm_calls_document_id", "document_id"),
 )

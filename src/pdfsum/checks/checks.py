@@ -1,6 +1,7 @@
 """Automatic checks on a summary. Each returns a `CheckResult`."""
 
 import re
+from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -116,18 +117,27 @@ def _page_values(text: str) -> set[Decimal]:
     return values
 
 
-def figures_not_in_source(written: list[str], texts: list[str]) -> list[str]:
-    """The figures in ``written`` that no page has, each once, as written there.
+def figures_not_in_source(
+    figures: list[str], texts: list[str], sentences: Sequence[str] = ()
+) -> list[str]:
+    """The ``figures``, and the numbers in ``sentences``, that no page has: each once.
 
-    A looser match than ``check_numbers``, for a person to look into: the sign is ignored.
+    A looser match than ``check_numbers``, for a person to look into: units, currencies and
+    signs are ignored. A figure that holds no number to compare (a date, a period such as
+    ``Q3 FY29``) is looked for as words.
     """
     source: set[Decimal] = set().union(*(_page_values(text) for text in texts))
-    missing = [
-        figure.text
-        for text in written
-        for figure in extract_figures(text)
-        if figure.value not in source and -figure.value not in source
-    ]
+    everything = "\n".join(texts)
+    missing: list[str] = []
+    for written, is_figure in [(f, True) for f in figures] + [(s, False) for s in sentences]:
+        found = extract_figures(written)
+        missing += [
+            figure.text
+            for figure in found
+            if figure.value not in source and -figure.value not in source
+        ]
+        if is_figure and not found and not _whole_phrase(written).search(everything):
+            missing.append(written)
     return list(dict.fromkeys(missing))
 
 

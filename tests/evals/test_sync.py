@@ -150,3 +150,27 @@ def test_a_failure_is_raised() -> None:
     fake.dataset_items = SimpleNamespace(list=down, create=down)
     with pytest.raises(ConnectionError):
         sync_dataset(fake.api, CASES, FACTS)
+
+
+def test_a_case_that_lost_its_facts_is_archived_until_they_are_back() -> None:
+    fake = FakeLangfuse()
+    sync_dataset(fake.api, CASES, FACTS)
+    fake.writes.clear()
+    rest = {case_id: f for case_id, f in FACTS.items() if case_id != "results-001"}
+
+    report = sync_dataset(fake.api, CASES, rest)
+
+    assert report.archived == ["results-001"] and report.skipped == ["results-001"]
+    assert fake.writes == [ID_1] and fake.items[ID_1].status == "ARCHIVED"
+    assert sync_dataset(fake.api, CASES, rest).archived == []
+    assert sync_dataset(fake.api, CASES, FACTS).updated == ["results-001"]
+    assert fake.items[ID_1].status == "ACTIVE"
+
+
+def test_a_case_whose_facts_are_invalid_is_left_as_it_was() -> None:
+    fake = FakeLangfuse()
+    sync_dataset(fake.api, CASES, FACTS)
+    fake.writes.clear()
+    rest = {case_id: f for case_id, f in FACTS.items() if case_id != "results-001"}
+    report = sync_dataset(fake.api, CASES, rest, keep={"results-001"})
+    assert report.archived == [] and fake.writes == []

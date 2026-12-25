@@ -120,7 +120,7 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker compose run --rm eval draft-facts --provider anthropic   # paid, Claude (JUDGE_MODEL)
    ```
 
-   The default is always Ollama, whatever `LLM_PROVIDER` says. It prints the provider, model and number of calls before calling. With Ollama, a PDF over `OLLAMA_MAX_PAGES_PER_REQUEST` (5) pages is too large and is reported.
+   The default is always Ollama, whatever `LLM_PROVIDER` says. It prints the provider, model and number of calls before calling, and the tokens and cost at the end. Every call is recorded in the database (`llm_calls`), so it needs the database (`run` starts it). With Ollama, a PDF over `OLLAMA_MAX_PAGES_PER_REQUEST` (5) pages is too large and is reported.
 
 3. **Check each draft.** Open `evals/cases/<case_id>/facts.yaml` beside the PDF, correct it and set `reviewed: true`. Figures the PDF's text does not have are listed at the top. A short document (up to `LONG_DOC_PAGES`, 20) may have 1–8 facts, a longer one 1–20. A file that exists is never overwritten: delete it to draft it again.
 
@@ -130,7 +130,7 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker compose run --rm eval sync-dataset
    ```
 
-`run` also starts the services the command may need (Langfuse, and Ollama's model pull when the `ollama` profile is on). For `add`, `--no-deps` skips that: `docker compose run --rm --no-deps eval add ...`. With `COMPOSE_PROFILES` empty, Ollama is not running: use `--provider anthropic`.
+`run` also starts the services the command may need (Langfuse, and Ollama's model pull when the `ollama` profile is on). `add` needs none of them, and `--no-deps` skips that: `docker compose run --rm --no-deps eval add ...`. With `COMPOSE_PROFILES` empty, Ollama is not running: use `--provider anthropic`.
 
 On Linux, a folder of your own in `EVAL_DATA_DIR` must exist, with an `incoming/` folder, and be writable by `APP_UID`/`APP_GID`. The default folders come with the clone.
 

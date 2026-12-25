@@ -9,5 +9,7 @@ def to_psycopg_url(url: str) -> str:
     return url
 
 
-def make_engine(url: str) -> Engine:
-    return create_engine(to_psycopg_url(url), pool_pre_ping=True)
+def make_engine(url: str, *, connect_timeout: int | None = None) -> Engine:
+    """``connect_timeout`` (seconds) is for commands a person waits on."""
+    options = {} if connect_timeout is None else {"connect_timeout": connect_timeout}
+    return create_engine(to_psycopg_url(url), pool_pre_ping=True, connect_args=options)

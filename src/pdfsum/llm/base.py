@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
 
-CallKind = Literal["single", "section", "combine", "judge"]
+CallKind = Literal["single", "section", "combine", "judge", "draft_facts"]
 
 
 class LLMError(Exception):

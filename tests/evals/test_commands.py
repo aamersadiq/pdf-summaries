@@ -1,21 +1,25 @@
 """The `pdfsum eval` commands. No model and no Langfuse is reached."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sqlalchemy import Engine, Row, delete, select, text
 from tests.evals.test_sync import FakeLangfuse
 from tests.fixtures.pdfs import make_text_pdf
 from typer.testing import CliRunner, Result
 
 from pdfsum.cli import app
 from pdfsum.config import Settings, get_settings
+from pdfsum.db.schema import llm_calls
 from pdfsum.evals import commands
 from pdfsum.evals.cases import load_manifest, save_manifest
 from pdfsum.evals.draft import DraftFact, FactsDraft
-from pdfsum.llm.base import LLMTimeoutError
+from pdfsum.llm.base import CallMeta, LLMTimeoutError, SchemaError, Usage
 from pdfsum.llm.fake import FakeLLMClient
 
 ROOT = Path(__file__).resolve().parents[2]
+NO_DATABASE = "postgresql://pdfsum:secret-word@127.0.0.1:1/pdfsum"  # nothing listens there
 
 
 @pytest.fixture
@@ -27,6 +31,8 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     (tmp_path / "dataset" / "incoming").mkdir(parents=True)
+    monkeypatch.setenv("PRICES_FILE", str(ROOT / "config" / "prices.yaml"))
+    monkeypatch.setenv("DATABASE_URL", NO_DATABASE)
     (tmp_path / "evals").mkdir()
     save_manifest(tmp_path / "evals" / "manifest.yaml", [])
     make_text_pdf(tmp_path / "dataset" / "incoming" / "a.pdf", ["Raised $25 million."])
@@ -77,8 +83,23 @@ def test_add_says_why_not(project: Path, args: tuple[str, ...], message: str) ->
     assert message in result.output
 
 
+@pytest.fixture
+def database(project: Path, db: Engine, pg_url: str, monkeypatch: pytest.MonkeyPatch) -> Engine:
+    """The migrated test database, as DATABASE_URL."""
+    monkeypatch.setenv("DATABASE_URL", pg_url.replace("+psycopg2", ""))
+    with db.begin() as conn:
+        conn.execute(delete(llm_calls))
+    return db
+
+
+def _rows(engine: Engine) -> list[Row[Any]]:
+    with engine.connect() as conn:
+        return list(conn.execute(select(llm_calls).order_by(llm_calls.c.created_at)))
+
+
+@pytest.mark.integration
 def test_drafting_uses_ollama_unless_anthropic_is_typed(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _eval("add", "incoming/a.pdf", "--kind", "results")
     models = Models(FakeLLMClient([_answer()]))
@@ -90,9 +111,91 @@ def test_drafting_uses_ollama_unless_anthropic_is_typed(
     assert models.providers == ["ollama"]  # LLM_PROVIDER=anthropic is ignored
     before = result.output.split("results-001:")[0]
     assert "ollama" in before and "ollama-model" in before and "1 call" in before
+    assert "1 call(s), 0 input tokens, 0 output tokens, cost US$0" in result.output
+    (row,) = _rows(database)
+    assert (row.kind, row.test_case_id, row.document_id) == ("draft_facts", "results-001", None)
+    assert (row.outcome, row.error, row.prompt_version) == ("ok", None, "v1")
+    assert (row.model, row.page_range) == ("ollama-model", "1-1")
 
 
-def test_anthropic_needs_a_key(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.integration
+def test_a_retry_and_its_cost_are_rows(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _eval("add", "incoming/a.pdf", "--kind", "results")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    get_settings.cache_clear()
+    usage = Usage(1_000_000, 0, 0)
+    bad = CallMeta(usage, "claude-opus-5-5", "anthropic", 3, "req_1")
+    client = FakeLLMClient([SchemaError("no", "not JSON", call=bad), LLMTimeoutError("late")])
+    monkeypatch.setattr(commands, "make_llm_client", Models(client))
+
+    result = _eval("draft-facts", "--provider", "anthropic")
+
+    assert result.exit_code == 1
+    first, second = _rows(database)
+    assert (first.outcome, first.error, first.input_tokens) == ("SchemaError", "not JSON", 10**6)
+    assert first.cost_usd > 0 and first.provider_request_id == "req_1"
+    assert (second.outcome, second.error, second.cost_usd) == ("LLMTimeoutError", "late", 0)
+    assert f"cost US${first.cost_usd}" in result.output
+
+
+@pytest.mark.parametrize("provider", ["ollama", "anthropic"])
+def test_no_call_is_made_without_a_database(
+    project: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    _eval("add", "incoming/a.pdf", "--kind", "results")  # works without a database
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    get_settings.cache_clear()
+    models = Models(FakeLLMClient([]))
+    monkeypatch.setattr(commands, "make_llm_client", models)
+
+    result = _eval("draft-facts", "--provider", provider)
+
+    assert result.exit_code == 1 and "database cannot be reached" in result.output
+    assert "secret-word" not in result.output
+    assert models.providers == []
+
+
+@pytest.mark.integration
+def test_no_call_is_made_on_a_database_that_is_not_migrated(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _eval("add", "incoming/a.pdf", "--kind", "results")
+    models = Models(FakeLLMClient([]))
+    monkeypatch.setattr(commands, "make_llm_client", models)
+    rename = "ALTER TABLE llm_calls RENAME COLUMN {} TO {}"
+    with database.begin() as conn:
+        conn.execute(text(rename.format("test_case_id", "not_yet")))
+    try:
+        result = _eval("draft-facts")
+    finally:
+        with database.begin() as conn:
+            conn.execute(text(rename.format("not_yet", "test_case_id")))
+    assert result.exit_code == 1 and "not migrated" in result.output
+    assert models.providers == []
+
+
+@pytest.mark.integration
+def test_a_row_that_cannot_be_written_exits_1(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _eval("add", "incoming/a.pdf", "--kind", "results")
+    monkeypatch.setattr(commands, "make_llm_client", Models(FakeLLMClient([_answer()])))
+
+    def gone(*args: Any) -> None:
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(commands, "record_case_calls", gone)
+    result = _eval("draft-facts")
+    assert result.exit_code == 1 and "COST NOT RECORDED" in result.output
+    assert (project / "evals" / "cases" / "results-001" / "facts.yaml").is_file()
+
+
+@pytest.mark.integration
+def test_anthropic_needs_a_key(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _eval("add", "incoming/a.pdf", "--kind", "results")
     models = Models(FakeLLMClient([]))
     monkeypatch.setattr(commands, "make_llm_client", models)
@@ -108,8 +211,9 @@ def test_anthropic_needs_a_key(project: Path, monkeypatch: pytest.MonkeyPatch) -
     assert models.providers == ["anthropic"]
 
 
+@pytest.mark.integration
 def test_drafting_exits_1_when_a_case_failed(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _eval("add", "incoming/a.pdf", "--kind", "results")
     monkeypatch.setattr(
@@ -129,7 +233,10 @@ def test_sync_without_langfuse_says_so(project: Path, monkeypatch: pytest.Monkey
     assert result.exit_code == 1 and "LANGFUSE_ENABLED" in result.output
 
 
-def test_sync_reports_what_it_did(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.integration
+def test_sync_reports_what_it_did(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _eval("add", "incoming/a.pdf", "--kind", "results")
     fake = FakeLangfuse()
     monkeypatch.setattr(commands, "_langfuse_api", lambda settings: fake.api)
@@ -149,6 +256,11 @@ def test_sync_reports_what_it_did(project: Path, monkeypatch: pytest.MonkeyPatch
     facts.write_text("case_id: results-001\n", encoding="utf-8")
     result = _eval("sync-dataset")
     assert result.exit_code == 1 and "facts.yaml" in result.output
+    assert "Archived" not in result.output  # an invalid file leaves the item as it was
+
+    facts.unlink()
+    result = _eval("sync-dataset")
+    assert result.exit_code == 0 and "Archived: results-001" in result.output
 
 
 def test_sync_reports_an_unreachable_langfuse(

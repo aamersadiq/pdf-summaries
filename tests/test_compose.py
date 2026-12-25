@@ -357,6 +357,8 @@ def test_eval_service_is_one_shot_and_opt_in() -> None:
     assert "ports" not in service
     assert _environment(service) == _environment(_services()["worker"])
     assert service["depends_on"] == {
+        "postgres": {"condition": "service_healthy"},
+        "migrate": {"condition": "service_completed_successfully"},
         "ollama-init": {"condition": "service_completed_successfully", "required": False},
         "langfuse-web": {"condition": "service_healthy"},
     }

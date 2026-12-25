@@ -61,7 +61,7 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY tests ./tests
 # Config files and docs the tests check (compose, dev container, VS Code, documented commands).
-COPY .env.example .gitignore compose.yaml compose.langfuse.yaml Dockerfile ./
+COPY .env.example .gitignore compose.yaml compose.langfuse.yaml Dockerfile .dockerignore ./
 COPY .devcontainer ./.devcontainer
 COPY .vscode/launch.json .vscode/settings.json ./.vscode/
 COPY README.md ./

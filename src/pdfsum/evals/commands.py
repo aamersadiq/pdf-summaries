@@ -5,8 +5,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
+from sqlalchemy.exc import SQLAlchemyError
 
 from pdfsum.config import Settings, get_settings
+from pdfsum.db.engine import make_engine
+from pdfsum.db.llm_calls import database_problem, record_case_calls
 from pdfsum.evals.add import add_case
 from pdfsum.evals.cases import (
     EVALS_DIR,
@@ -18,13 +21,17 @@ from pdfsum.evals.cases import (
     load_manifest,
 )
 from pdfsum.evals.draft import cases_without_facts, draft_cases
+from pdfsum.llm.costs import load_prices
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.logging import configure_logging
+from pdfsum.summarise.summariser import CallRecord
 
 if TYPE_CHECKING:
     from langfuse.api import LangfuseAPI
 
 eval_app = typer.Typer(help="Build the offline test set.", no_args_is_help=True)
+
+_DB_CONNECT_SECONDS = 10
 
 
 class Provider(StrEnum):
@@ -86,25 +93,51 @@ def draft_facts(
         return
     if provider is Provider.anthropic and not settings.anthropic_api_key.get_secret_value():
         raise _stop("--provider anthropic needs ANTHROPIC_API_KEY. Set it in .env.")
-    client, model = make_llm_client(settings, "judge")
-    calls = f"{len(todo)} call" + ("" if len(todo) == 1 else "s")
+    try:
+        prices = load_prices(settings.prices_file)
+        engine = make_engine(
+            settings.database_url.get_secret_value(), connect_timeout=_DB_CONNECT_SECONDS
+        )
+    except (OSError, ValueError, SQLAlchemyError) as exc:
+        # Not the error's text: it may hold the database URL.
+        raise _stop(f"Cannot use PRICES_FILE or DATABASE_URL ({type(exc).__name__}).") from exc
+
+    def record(case_id: str, calls: list[CallRecord]) -> None:
+        with engine.begin() as conn:
+            record_case_calls(conn, case_id, calls, settings.draft_prompt_version, prices)
+
+    try:
+        # Every call is written to llm_calls, so none is made without somewhere to write it.
+        problem = database_problem(engine)
+        if problem is not None:
+            raise _stop(problem)
+        client, model = make_llm_client(settings, "judge")
+        planned = f"{len(todo)} call" + ("" if len(todo) == 1 else "s")
+        typer.echo(
+            f"Provider {provider.value}, model {model}: {planned}, one per case "
+            "(and one more for a case whose answer is unusable)."
+        )
+        run = draft_cases(
+            todo,
+            client,
+            model,
+            evals_dir=EVALS_DIR,
+            dataset_dir=settings.eval_dataset_dir,
+            prompt_version=settings.draft_prompt_version,
+            prompts_dir=settings.prompts_dir,
+            long_doc_pages=settings.long_doc_pages,
+            prices=prices,
+            record=record,
+            echo=typer.echo,
+        )
+    finally:
+        engine.dispose()
+    typer.echo(f"{len(todo) - len(run.failed)} drafted, {len(run.failed)} failed.")
     typer.echo(
-        f"Provider {provider.value}, model {model}: {calls}, one per case "
-        "(and one more for a case whose answer is unusable)."
+        f"Provider {provider.value}: {run.calls} call(s), {run.spend.input_tokens} input tokens, "
+        f"{run.spend.output_tokens} output tokens, cost US${run.spend.cost_usd}."
     )
-    failed = draft_cases(
-        todo,
-        client,
-        model,
-        evals_dir=EVALS_DIR,
-        dataset_dir=settings.eval_dataset_dir,
-        prompt_version=settings.draft_prompt_version,
-        prompts_dir=settings.prompts_dir,
-        long_doc_pages=settings.long_doc_pages,
-        echo=typer.echo,
-    )
-    typer.echo(f"{len(todo) - len(failed)} drafted, {len(failed)} failed.")
-    if failed:
+    if run.failed or run.stopped:
         raise typer.Exit(1)
 
 
@@ -141,7 +174,9 @@ def sync_dataset() -> None:
         if answer is not None:
             facts[case.case_id] = answer
     try:
-        report = sync.sync_dataset(_langfuse_api(settings), cases, facts)
+        report = sync.sync_dataset(
+            _langfuse_api(settings), cases, facts, keep={case.case_id for case in broken}
+        )
     except Exception as exc:
         # An API error's text holds the whole response: its type and status say enough.
         status = getattr(exc, "status_code", None)

@@ -46,7 +46,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 ![Self-contained local stack](../diagrams/local-stack.drawio.svg)
 
 **How to read the diagram.** The large grey box is the one Docker Compose project, `pdfsum`. Everything inside it shares one private network.
-- **Top row (dashed grey):** jobs that run once and exit. `init` writes `.env`, `migrate` builds the database tables, `ollama-init` downloads the local models, and `langfuse-setup` creates the review queue.
+- **Top row (dashed grey):** jobs that run once and exit. `init` writes `.env`, `migrate` builds the database tables, `ollama-init` downloads the local models, and `langfuse-setup` creates the review queue. `eval` runs only when asked: the test-set tools (`add`, `draft-facts`, `sync-dataset`), which use `postgres`, a model and Langfuse; its arrows are left out.
 - **Middle row:** the parts that keep running. The `worker` (blue) polls `data/input`, writes to `postgres` (green) and calls a model. It calls `ollama` (orange) when `LLM_PROVIDER=ollama`, or the Claude API (red, outside) when `LLM_PROVIDER=anthropic`. The dashed `test, dev` box runs only when a developer asks: `test` runs the quality checks, and `dev` is the dev container used for debugging.
 - **Bottom box (purple):** Langfuse's own services, from its official compose file. Only `langfuse-web` is reachable from outside, through one published port, which the reviewer's browser uses.
 - **Bottom right (grey):** your database tool (DBeaver, pgAdmin) reaches `postgres` on `127.0.0.1:5433`, the only other published port. Both ports are loopback only and can be changed (`LANGFUSE_WEB_PORT`, `POSTGRES_HOST_PORT`).

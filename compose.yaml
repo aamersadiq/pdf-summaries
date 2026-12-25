@@ -202,6 +202,11 @@ services:
       - ./evals:/app/evals
       - ${EVAL_DATA_DIR:-./evals/dataset}:/data/eval
     depends_on:
+      # draft-facts writes every model call to llm_calls.
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       # Drafting with Ollama needs the model; not required, so a Claude-only setup still runs.
       ollama-init:
         condition: service_completed_successfully
