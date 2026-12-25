@@ -1,0 +1,86 @@
+# Answer key for results-002 (results-002.pdf, 4 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v1. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+# Not found in the PDF text: 14.0
+case_id: results-002
+reviewed: false
+must_include:
+- id: revenue
+  fact: HY27 revenue from continuing operations rose 5.3% (7.3% constant currency) to a record $764.9
+    million, versus $726.7 million in HY26.
+  figures:
+  - 5.3%
+  - 7.3%
+  - $764.9 million
+  - $726.7 million
+- id: underlying-ebitda
+  fact: Underlying EBITDA rose 2.8% (4.4% constant currency) to $117.6 million, with the EBITDA margin
+    down to 15.4% from 15.7%.
+  figures:
+  - 2.8%
+  - 4.4%
+  - $117.6 million
+  - 15.4%
+  - 15.7%
+- id: npat
+  fact: Underlying NPAT rose 0.2% to $31.6 million and statutory NPAT from continuing operations rose
+    4.7% to $29.0 million.
+  figures:
+  - 0.2%
+  - $31.6 million
+  - 4.7%
+  - $29.0 million
+- id: taco-bell-exit
+  fact: Including discontinued operations, net profit attributable to shareholders rose 54.5% to $42.0
+    million, including a net after-tax gain of $13.0 million on the Taco Bell exit completed on 17 August
+    2026.
+  figures:
+  - 54.5%
+  - $42.0 million
+  - $13.0 million
+  - 17 August 2026
+- id: dividend
+  fact: 'The Board declared a fully franked interim dividend of 14.0 cps (HY26: 13.0 cps), with a record
+    date of 14 December 2026 and payment on 11 January 2027.'
+  figures:
+  - 14.0 cps
+  - 13.0 cps
+  - 14 December 2026
+  - 11 January 2027
+- id: kfc-australia
+  fact: KFC Australia revenue rose 6.4% to $599.6 million, with same store sales growth of +3.6% and underlying
+    EBITDA up 2.5% to $114.5 million.
+  figures:
+  - 6.4%
+  - $599.6 million
+  - +3.6%
+  - 2.5%
+  - $114.5 million
+- id: europe-germany
+  fact: KFC Europe underlying EBIT fell 14.6% to $5.9 million, and Germany same store sales were (4.4)%,
+    below expectation.
+  figures:
+  - 14.6%
+  - $5.9 million
+  - (4.4)%
+- id: balance-sheet-outlook
+  fact: Net debt rose to $161.4 million with a net leverage ratio of 1.01 after the $50.7 million Bavarian
+    acquisition, and H2 Group EBITDA margin is expected to be below the prior corresponding period.
+  figures:
+  - $161.4 million
+  - '1.01'
+  - $50.7 million
+must_not_include:
+- Statutory or underlying NPAT rose 54.5%; that figure is net profit including discontinued operations
+  and the Taco Bell gain.
+- Germany same store sales grew in the half.
+- KFC Europe EBITDA rose in reported terms; it fell 1.4% reported and rose only in constant currency.
+- H2 EBITDA margin is expected to improve.
+- FY27 capital expenditure guidance of $80 million to $100 million is an actual result.
+- The class action settlement has received final Federal Court orders.
+- Halal is already in about half of the Dutch network; that is a target for the end of FY27.
+- The Kwench by KFC and late night rollouts in Australia are complete.

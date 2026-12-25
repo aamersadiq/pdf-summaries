@@ -1,0 +1,44 @@
+# Answer key for quarterly-002 (quarterly-002.pdf, 1 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v1. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: quarterly-002
+reviewed: false
+must_include:
+- id: sisp-failed
+  fact: The sales and investment solicitation process for subsidiary Arctic Canadian Diamond Company Ltd
+    (ACDC Canada) concluded without any letter of intent or proposed transaction able to fund continued
+    operations.
+  figures: []
+- id: acdc-receivership
+  fact: ACDC Canada, the wholly owned subsidiary operating the Ekati Diamond Mine, was placed into receivership
+    on 14 July, 2026.
+  figures:
+  - 14 July, 2026
+- id: pwc-control
+  fact: PricewaterhouseCoopers, as appointed receivers, assumed full operational control and management
+    of the Ekati Diamond Mine on behalf of the Government of the Northwest Territories.
+  figures: []
+- id: mining-ceased
+  fact: The receiver has reported that all mining operations at Ekati have ceased and planning and preparatory
+    work for reclamation is underway.
+  figures: []
+- id: naujaat-receivership
+  fact: Burgundy Diamonds (Canada) Ltd, the joint venture partner in the 40% Burgundy-owned Naujaat Project,
+    was also placed into receivership on 14 July, 2026.
+  figures:
+  - 40%
+  - 14 July, 2026
+- id: board-assessing
+  fact: The Board continues to assess all possibilities for the Company.
+  figures: []
+must_not_include:
+- A buyer or funding transaction for ACDC Canada or Ekati was secured through the SISP.
+- Burgundy Diamond Mines Limited itself was placed into receivership.
+- Burgundy still controls or operates the Ekati Diamond Mine.
+- Reclamation activities at Ekati have already been completed or are fully underway.
+- The Board has decided on a specific course of action for the Company.
+- Burgundy owns 100% of the Naujaat Project.

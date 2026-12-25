@@ -1,0 +1,55 @@
+# Answer key for exploration-005 (exploration-005.pdf, 10 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v1. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+# Not found in the PDF text: five
+case_id: exploration-005
+reviewed: false
+must_include:
+- id: hole-result
+  fact: Diamond drill hole KDD0001 at the Khya prospect (West Arunta Project) was completed to 701.5m
+    downhole with no significant metal or pathfinder anomalies reported.
+  figures:
+  - 701.5m
+- id: no-alteration
+  fact: No strong alteration or mineralisation was encountered, and no visible copper sulphides were observed.
+  figures: []
+- id: basement-depth
+  fact: Basement was intersected at 262.4m downhole, consistent with the passive seismic and gravity forward
+    model.
+  figures:
+  - 262.4m
+- id: geology
+  fact: Basement comprises granite gneiss and gneissic mafic intrusive rocks, interpreted as a dismembered
+    layered intrusion, cut by two younger fine-grained mafic dykes.
+  figures: []
+- id: geophysics-source
+  fact: The dense, magnetic mafic intrusives and dykes plausibly explain the targeted magnetic and gravity
+    bodies; the measured weighted average basement SG is 2.83 versus a modelled SG of around 2.95.
+  figures:
+  - '2.83'
+  - '2.95'
+- id: assays
+  fact: Assay results were received for 272 samples, with no significant results.
+  figures:
+  - '272'
+- id: eis-grant
+  fact: Drilling costs were supported by a GSWA Exploration Incentive Scheme co-funding grant.
+  figures: []
+- id: next-steps
+  fact: Aircore assay results from seven Don Juan-Alakol trend targets and five Central Australian Suture
+    targets are expected in January 2027, after which 2027 exploration plans will be finalised.
+  figures:
+  - seven
+  - five
+  - January 2027
+must_not_include:
+- KDD0001 intersected significant mineralisation or a discovery.
+- The aircore drilling assay results have already been received.
+- Basement was intersected at 701.5m.
+- True widths of the intervals are known.
+- Further work at Khya has been confirmed or committed.
+- The 2027 exploration program has been finalised.
