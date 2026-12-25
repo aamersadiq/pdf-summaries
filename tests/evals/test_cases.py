@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from pdfsum.evals.cases import (
@@ -176,7 +177,7 @@ def test_case_id_in_a_path_is_checked(tmp_path: Path) -> None:
 
 def test_manifest_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "manifest.yaml"
-    for cases in ([], [_case(), _case("scanned-001", kind="scanned")]):
+    for cases in ([], [_case(), _case("scanned-001", sha256="1" * 64, kind="scanned")]):
         save_manifest(path, cases)
         assert load_manifest(path) == cases
 
@@ -218,3 +219,17 @@ def test_verify_dataset_detects_missing_files_and_sha_mismatch(tmp_path: Path) -
 def test_the_committed_cases_load() -> None:
     for case in load_manifest(ROOT / "evals" / "manifest.yaml"):
         load_facts(case, ROOT / "evals", long_doc_pages=20)
+
+
+def test_the_same_pdf_cannot_be_two_cases(tmp_path: Path) -> None:
+    """Else one easy PDF, listed 30 times, would be all the evidence the gate asks for."""
+    path = tmp_path / "manifest.yaml"
+    cases = [_case(f"results-{n:03}", sha256=c * 64) for n, c in enumerate("abca", start=1)]
+    text = yaml.safe_dump([case.model_dump() for case in cases])
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(CasesError, match="same PDF.*results-001, results-004"):
+        load_manifest(path)
+    # The same hash in capitals is the same PDF.
+    path.write_text(text.replace("a" * 64, "A" * 64, 1), encoding="utf-8")
+    with pytest.raises(CasesError, match="same PDF.*results-001, results-004"):
+        load_manifest(path)

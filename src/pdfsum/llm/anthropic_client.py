@@ -107,8 +107,6 @@ class AnthropicClient:
         )
         latency_ms = int((time.monotonic() - started) * 1000)
         raw = "".join(b.text for b in response.content if b.type == "text")
-        if response.stop_reason == "refusal":
-            raise PermanentLLMError("refusal")
         usage = Usage(
             response.usage.input_tokens,
             response.usage.output_tokens,
@@ -117,6 +115,8 @@ class AnthropicClient:
         call = CallMeta(
             usage, model, self.provider, latency_ms, getattr(response, "_request_id", None)
         )
+        if response.stop_reason == "refusal":  # answered, so paid for
+            raise PermanentLLMError("refusal", call=call)
         if response.stop_reason == "max_tokens":
             raise SchemaError(raw, "the answer was cut off at the output token limit", call=call)
         try:

@@ -24,6 +24,7 @@ from pdfsum.evals.commands import (
     stop,
 )
 from pdfsum.evals.gate import GATE_PROVIDER
+from pdfsum.evals.interrupt import sigterm_like_ctrl_c
 from pdfsum.evals.report import REPORTS_DIR, verdict
 from pdfsum.evals.run import EvalRun, problems_before, run_eval, usual_calls
 from pdfsum.evals.thresholds import Thresholds, ThresholdsError, load_thresholds
@@ -71,7 +72,10 @@ def _announce(
     if not paid:
         typer.echo("This is a trial run: only Claude runs count, so it cannot pass.")
         return
-    typer.echo(f"No more calls are made once US${limit} is spent (--max-cost-usd).")
+    typer.echo(
+        f"No more calls are made once US${limit} is spent (--max-cost-usd). Calls "
+        "already under way still finish."
+    )
     if reviewed < thresholds.min_reviewed_cases:
         typer.echo(
             f"This run cannot pass: it needs {thresholds.min_reviewed_cases} cases with a "
@@ -128,17 +132,18 @@ def run(
 
         tracer = make_tracer(settings)
         try:
-            ended = run_eval(
-                settings,
-                engine,
-                tracer,
-                models,
-                cases,
-                thresholds,
-                max_cost_usd=limit,
-                reports_dir=REPORTS_DIR,
-                echo=typer.echo,
-            )
+            with sigterm_like_ctrl_c():
+                ended = run_eval(
+                    settings,
+                    engine,
+                    tracer,
+                    models,
+                    cases,
+                    thresholds,
+                    max_cost_usd=limit,
+                    reports_dir=REPORTS_DIR,
+                    echo=typer.echo,
+                )
         finally:
             tracer.shutdown()
     except SQLAlchemyError as exc:
@@ -156,6 +161,10 @@ def _show_end(ended: EvalRun, provider: str) -> None:
         typer.echo(f"- {reason}")
     if ended.not_run:
         typer.echo(f"Not finished: {', '.join(ended.not_run)}")
+    if ended.left_out:
+        typer.echo("Cases of the last accepted run that were not compared:")
+        for item in ended.left_out:
+            typer.echo(f"- {item.case_id}: {item.reason}")
     if ended.report_path is not None:
         typer.echo(f"Report: {ended.report_path}")
     budget = ended.budget

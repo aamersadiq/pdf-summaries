@@ -1,3 +1,4 @@
+import _thread
 import re
 import threading
 import time
@@ -405,3 +406,37 @@ def test_long_doc_keeps_its_sections() -> None:
         out = summarise_document(PDF, 21, fake, "m", make_settings(long_doc_pages=20))
     assert len(out.summary.sections) == 1
     assert not [e for e in logs if e["event"] == "sections_dropped"]
+
+
+def test_a_refusal_keeps_what_the_call_used() -> None:
+    used = CallMeta(Usage(100, 5, 0), "m", "anthropic", 7, "req_1")
+    fake = FakeLLMClient([PermanentLLMError("refusal", call=used)])
+    with pytest.raises(PermanentLLMError) as info:
+        summarise_document(PDF, 5, fake, "m", make_settings())
+    (record,) = info.value.calls
+    assert (record.error, record.failed_call) == ("refusal", used)
+
+
+def test_an_interrupted_split_keeps_the_finished_sections() -> None:
+    """Ctrl+C reaches the main thread, which is waiting for the sections."""
+    release = threading.Event()
+
+    class Interrupting(FakeLLMClient):
+        def generate(self, *, pdf: PdfInput | None = None, **kw: Any) -> Any:
+            assert pdf is not None
+            if pdf.first_page == 2:
+                _thread.interrupt_main()
+                release.wait(3)  # this call is still under way when the summary is given up
+            return super().generate(pdf=pdf, **kw)
+
+    fake = Interrupting([notes(n, n) for n in (1, 2, 3, 4)], max_pages=1)
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt) as info:
+        summarise_document(PDF, 4, fake, "m", make_settings(section_pages=1, max_concurrency=1))
+    waited = time.monotonic() - started
+    release.set()
+    calls = info.value.calls  # type: ignore[attr-defined]
+    assert [(c.section_index, c.error) for c in calls] == [(0, None)]
+    assert waited < 2.5
+    time.sleep(0.2)
+    assert len(fake.calls) == 2  # sections 3 and 4 were never sent

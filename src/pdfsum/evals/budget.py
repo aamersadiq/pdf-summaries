@@ -4,7 +4,16 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 
-from pdfsum.llm.base import CallKind, CallMeta, LLMClient, LLMResult, PdfInput, SchemaError, T
+from pdfsum.llm.base import (
+    CallKind,
+    CallMeta,
+    LLMClient,
+    LLMResult,
+    PdfInput,
+    PermanentLLMError,
+    SchemaError,
+    T,
+)
 from pdfsum.llm.costs import Prices, cost_usd
 
 
@@ -20,6 +29,9 @@ class Budget:
             raise ValueError("the spending limit must be a number above 0")
         self.limit_usd = limit_usd
         self.spent_usd = Decimal("0")
+        self.refused = False
+        """True once a call was refused. The run is then stopped, whatever error came out of the
+        case: a split summary raises its first section's error, which may hide the refusal."""
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
@@ -29,10 +41,12 @@ class Budget:
     def check(self) -> None:
         """Raise ``BudgetReached`` once the spend has reached the limit.
 
-        Calls that are already under way are not cut off, so the last of them may go over it.
+        Calls that are already under way are not cut off, so the spend can end above the limit: by
+        up to ``MAX_CONCURRENCY`` calls, as the sections of a split PDF are sent side by side.
         """
         with self._lock:
             if self.spent_usd >= self.limit_usd:
+                self.refused = True
                 raise BudgetReached
 
     def add(self, used: CallMeta | None) -> None:
@@ -74,7 +88,7 @@ class BudgetedClient:
             )
             used = result.call
             return result
-        except SchemaError as exc:
+        except (SchemaError, PermanentLLMError) as exc:
             used = exc.call
             raise
         finally:

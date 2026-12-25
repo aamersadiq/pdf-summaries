@@ -216,3 +216,21 @@ def test_anthropic_timeout_is_transient_and_not_retried(pdf: Path) -> None:
     with pytest.raises(LLMTimeoutError):
         _generate(client, pdf)
     assert len(calls) == 1
+
+
+def test_anthropic_refusal_says_what_the_call_used(pdf: Path) -> None:
+    with pytest.raises(PermanentLLMError) as info:
+        _generate(_client(Server(_ok("", "refusal"))), pdf)
+    call = info.value.call
+    assert call is not None and call.usage == Usage(120, 30, 0)
+    assert (call.model, call.provider, call.request_id) == (
+        "claude-sonnet-5-5",
+        "anthropic",
+        "req_abc",
+    )
+
+
+def test_anthropic_error_without_an_answer_used_nothing(pdf: Path) -> None:
+    with pytest.raises(PermanentLLMError) as info:
+        _generate(_client(Server(_err(401))), pdf)
+    assert info.value.call is None

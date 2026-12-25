@@ -1,6 +1,7 @@
 """`pdfsum eval run`, `runs` and `accept` as typed. No model and no Langfuse is reached."""
 
 import re
+import signal
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from typer.testing import CliRunner, Result
 
 from pdfsum.cli import app
 from pdfsum.config import Settings, get_settings
-from pdfsum.db.schema import eval_runs
+from pdfsum.db.schema import eval_runs, llm_calls
 from pdfsum.evals import gate_commands
 from pdfsum.evals.cases import save_facts, save_manifest
 
@@ -253,3 +254,80 @@ def test_a_wrong_thresholds_file_stops_the_run(project: Path) -> None:
     (project / "thresholds.yaml").write_text("min_reviewed_cases: 1\n", encoding="utf-8")
     result = _eval("run")
     assert result.exit_code == 1 and "thresholds.yaml" in result.output
+
+
+@pytest.fixture
+def harmless_sigterm() -> Iterator[None]:
+    """Without the command's own handler, SIGTERM would end the test run itself."""
+    before = signal.signal(signal.SIGTERM, lambda *_: None)
+    yield
+    signal.signal(signal.SIGTERM, before)
+
+
+@pytest.mark.integration
+def test_docker_stop_keeps_the_calls_that_ended(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch, harmless_sigterm: None
+) -> None:
+    models = h.good_models(1, provider="ollama")
+    answer = models.judge.generate
+
+    def stopped(**kw: Any) -> Any:
+        signal.raise_signal(signal.SIGTERM)
+        return answer(**kw)
+
+    models.judge.generate = stopped  # type: ignore[method-assign]
+    _use(monkeypatch, models)
+    handler = signal.getsignal(signal.SIGTERM)
+    result = _eval("run")
+    assert result.exit_code != 0 and models.judge.calls == []
+    assert signal.getsignal(signal.SIGTERM) is handler  # put back
+    with database.connect() as conn:
+        (call,) = conn.execute(select(llm_calls)).all()
+        (row,) = conn.execute(select(eval_runs)).all()
+    assert (call.kind, call.eval_run_id) == ("single", row.id)
+    assert row.finished_at is None and row.passed is None
+    assert "unfinished" in _eval("runs").output
+
+
+@pytest.mark.integration
+def test_docker_stop_keeps_the_draft_calls_that_ended(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch, harmless_sigterm: None
+) -> None:
+    (project / "evals" / "cases" / "results-001" / "facts.yaml").unlink()
+    client = h.ScriptedModels([], [h.bad_answer()], provider="ollama").judge
+    answer = client.generate
+
+    def stopped(**kw: Any) -> Any:
+        if client.calls:
+            signal.raise_signal(signal.SIGTERM)
+        return answer(**kw)
+
+    client.generate = stopped  # type: ignore[method-assign]
+    monkeypatch.setattr("pdfsum.evals.commands.make_llm_client", lambda *_: (client, h.OPUS))
+    result = _eval("draft-facts")
+    assert result.exit_code != 0 and len(client.calls) == 1
+    with database.connect() as conn:
+        rows = conn.execute(select(llm_calls).where(llm_calls.c.kind == "draft_facts")).all()
+    assert [row.outcome for row in rows] == ["SchemaError"]
+
+
+@pytest.mark.integration
+def test_a_reviewed_case_that_dropped_out_is_named_on_screen(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _key(monkeypatch)
+    settings = h.make_settings(project)
+    first, second = (h.make_case(settings, n) for n in (1, 2))
+    save_manifest(project / "evals" / "manifest.yaml", [first.case, second.case])
+    assert second.facts is not None
+    path = save_facts(second.facts, project / "evals")
+    _use(monkeypatch, h.good_models(2))
+    found = re.search(r"eval accept (\S+)", _eval("run", "--provider", "anthropic").output)
+    assert found is not None
+    _eval("accept", found.group(1), "--by", "Ann")
+
+    path.unlink()
+    _use(monkeypatch, h.ScriptedModels([h.summary()] * 2, [h.grade(), h.cover(), h.grade()]))
+    result = _eval("run", "--provider", "anthropic")
+    assert result.exit_code == 0, result.output  # nothing fails, so it has to be said
+    assert "- results-002: it no longer has an answer key" in result.output

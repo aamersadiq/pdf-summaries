@@ -27,6 +27,7 @@ from pdfsum.evals.cases import (
     save_facts,
     verify_dataset,
 )
+from pdfsum.evals.interrupt import finish_first
 from pdfsum.evals.recording import cost_not_recorded
 from pdfsum.llm.base import (
     CallMeta,
@@ -133,7 +134,7 @@ def draft_facts(
             record(error=exc, failed_call=exc.call)
             raise
         except Exception as exc:
-            record(error=exc)
+            record(error=exc, failed_call=exc.call if isinstance(exc, PermanentLLMError) else None)
             raise
         count = len(result.parsed.must_include)
         if not 1 <= count <= limit or not all(f.fact.strip() for f in result.parsed.must_include):
@@ -239,6 +240,21 @@ def draft_cases(
     rows: list[dict[str, Any]] = []
     checked = stopped = False
     todo = cases_without_facts(cases, evals_dir)
+
+    def keep(case_id: str, calls: list[CallRecord]) -> bool:
+        """Write a case's calls, now that it has ended. False if that failed."""
+        if not calls:
+            return True
+        case_rows = [call_row(call, prompt_version, prices) for call in calls]
+        rows.extend(case_rows)
+        with finish_first():
+            try:
+                record(case_id, calls)
+            except Exception as exc:
+                echo(f"{cost_not_recorded(case_id, case_rows, exc)}; a draft already made is kept.")
+                return False
+        return True
+
     for case in todo:
         calls: list[CallRecord] = []
         try:
@@ -266,6 +282,9 @@ def draft_cases(
             log.warning("draft_facts_failed", case_id=case.case_id, error=type(exc).__name__)
             echo(f"{case.case_id}: failed: {_reason(exc)}")
             failed.append(case.case_id)
+        except BaseException:  # told to stop: keep the record of what was paid for
+            keep(case.case_id, calls)
+            raise
         else:
             drafted_ids.append(case.case_id)
             echo(f"{case.case_id}: drafted {path}")
@@ -277,16 +296,7 @@ def draft_cases(
                     missing = ", ".join(drafted.not_found)
                     echo(f"  Not found in the PDF text, check these: {missing}")
 
-        if not calls:
-            continue
-        case_rows = [call_row(call, prompt_version, prices) for call in calls]
-        rows += case_rows
-        try:
-            record(case.case_id, calls)
-        except Exception as exc:
-            echo(
-                f"{cost_not_recorded(case.case_id, case_rows, exc)}; a draft already made is kept."
-            )
+        if not keep(case.case_id, calls):
             stopped = True
             break
     if checked:

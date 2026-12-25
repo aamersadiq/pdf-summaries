@@ -1,5 +1,6 @@
 """`pdfsum eval run` end to end: scripted models, a throwaway database, a tracer that remembers."""
 
+import signal
 import time
 from collections.abc import Iterator
 from decimal import Decimal
@@ -14,12 +15,19 @@ from tests.tracing.helpers import Broken, Recorder
 
 from pdfsum.config import Settings
 from pdfsum.db import eval_runs as db_runs
+from pdfsum.db.llm_calls import record_case_calls
 from pdfsum.db.schema import documents, eval_results, eval_runs, llm_calls
 from pdfsum.evals import run as run_module
 from pdfsum.evals.baseline import load_baseline
 from pdfsum.evals.case_run import CaseToRun
 from pdfsum.evals.run import EvalRun, problems_before, run_eval, usual_calls
-from pdfsum.llm.base import LLMTimeoutError, PermanentLLMError, TransientLLMError
+from pdfsum.llm.base import (
+    CallMeta,
+    LLMTimeoutError,
+    PermanentLLMError,
+    TransientLLMError,
+    Usage,
+)
 from pdfsum.llm.costs import load_prices
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer
 from pdfsum.tracing.tracer import NoopTracer, Tracer
@@ -599,3 +607,148 @@ def test_a_refused_call_is_an_error(runner: Runner) -> None:
         True,
         True,
     ]
+
+
+# --- review round 1 ---
+
+
+def _split_that_spends_the_limit() -> list[h.Step]:
+    """Section 1 gives two unusable answers (US$0.004); section 2 is then refused."""
+    return [h.bad_answer(h.SONNET), h.bad_answer(h.SONNET)]
+
+
+def _split_settings(runner: Runner) -> None:
+    runner.settings.section_pages = 1
+    runner.settings.max_concurrency = 1
+
+
+def test_a_stop_hidden_behind_another_error_is_still_a_stop(runner: Runner) -> None:
+    """The last case, and unreviewed: nothing else would fail the run."""
+    _split_settings(runner)
+    good = h.make_case(runner.settings, 1)
+    split = h.make_case(runner.settings, 2, reviewed=False, pages=3)
+    models = h.ScriptedModels(
+        [h.summary(), *_split_that_spends_the_limit()], [h.grade(), h.cover()]
+    )
+    models.summary.max_pages = 1
+    tracer = h.SpyTracer()
+    ended = runner([good, split], models, limit="0.014", tracer=tracer)
+    assert len(models.summary.calls) == 3
+    assert not ended.gate.passed and "spending limit" in ended.gate.reasons[0]
+    assert ended.not_run == ["results-002"]
+    assert tracer.outcomes == ["evaluated", "stopped"]
+    assert runner.row(ended.run_id).passed is False
+    assert len(runner.rows(llm_calls)) == 5
+
+
+def test_a_hidden_stop_in_an_earlier_case_ends_the_run_there(runner: Runner) -> None:
+    _split_settings(runner)
+    split = h.make_case(runner.settings, 1, reviewed=False, pages=3)
+    models = h.ScriptedModels(_split_that_spends_the_limit(), [])
+    models.summary.max_pages = 1
+    ended = runner([split, h.make_case(runner.settings, 2)], models, limit="0.004")
+    assert ended.not_run == ["results-001", "results-002"] and models.calls == 2
+    assert not ended.gate.passed and "spending limit" in ended.gate.reasons[0]
+
+
+def test_a_refused_answer_counts_towards_the_limit(runner: Runner) -> None:
+    used = CallMeta(Usage(1000, 0, 0), h.SONNET, "anthropic", 5, "req_no")
+    models = h.ScriptedModels([PermanentLLMError("refusal", call=used)], [])
+    ended = runner([h.make_case(runner.settings, 1)], models)
+    assert ended.budget.spent_usd == Decimal("0.002")
+    (call,) = runner.rows(llm_calls)
+    assert (call.input_tokens, call.cost_usd) == (1000, Decimal("0.002"))
+    assert call.outcome == "PermanentLLMError"
+
+
+def _interrupt_the_judge(models: h.ScriptedModels) -> None:
+    def ctrl_c(**kw: Any) -> None:
+        raise KeyboardInterrupt
+
+    models.judge.generate = ctrl_c  # type: ignore[method-assign, assignment]
+
+
+def test_a_cost_lost_during_an_interrupt_is_shown(
+    runner: Runner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(*args: Any, **kw: Any) -> None:
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(run_module, "record_case_calls", gone)
+    models = h.ScriptedModels([h.summary()], [])
+    _interrupt_the_judge(models)
+    with pytest.raises(KeyboardInterrupt):
+        runner([h.make_case(runner.settings, 1)], models)
+    assert "COST NOT RECORDED: 1 call(s) for results-001" in "\n".join(runner.said)
+
+
+def test_an_interrupt_during_the_save_waits_for_it(
+    runner: Runner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = record_case_calls
+
+    def interrupted(*args: Any, **kw: Any) -> None:
+        signal.raise_signal(signal.SIGINT)
+        real(*args, **kw)
+
+    monkeypatch.setattr(run_module, "record_case_calls", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        runner([h.make_case(runner.settings, 1)], h.good_models(1))
+    assert len(runner.rows(llm_calls)) == 3
+    (row,) = runner.rows_of_runs()
+    assert row.finished_at is None and row.passed is None
+
+
+def test_cases_the_accepted_run_had_and_this_one_did_not_compare_are_named(
+    runner: Runner,
+) -> None:
+    cases = [h.make_case(runner.settings, n) for n in range(1, 8)]
+    accepted = _accepted(runner, cases, h.good_models(7))
+    same, removed, pdf, key, unreviewed, lost, broken = cases
+    assert key.facts is not None and unreviewed.facts is not None
+    new_pdf = h.make_case(runner.settings, 3, pages=2)
+    assert new_pdf.case.sha256 != pdf.case.sha256
+    now = [
+        same,
+        new_pdf,
+        key._replace(facts=key.facts.model_copy(update={"must_not_include": ["Other"]})),
+        unreviewed._replace(facts=unreviewed.facts.model_copy(update={"reviewed": False})),
+        lost._replace(facts=None),
+        broken,
+    ]
+    models = h.ScriptedModels(
+        [h.summary()] * 5 + [PermanentLLMError("refusal")],
+        [h.grade(), h.cover()] * 4 + [h.grade()],
+    )
+    ended = runner(now, models)
+    left_out = dict(ended.left_out)
+    assert set(left_out) == {f"results-00{n}" for n in range(2, 8)}
+    for number, words in {
+        2: "removed from the test set",
+        3: "its PDF has changed",
+        4: "its answer key has changed",
+        5: "no longer marked as reviewed",
+        6: "no longer has an answer key",
+        7: "not fully measured in this run",
+    }.items():
+        assert words in left_out[f"results-00{number}"]
+    assert ended.report_path is not None
+    report = ended.report_path.read_text(encoding="utf-8")
+    for case_id, why in left_out.items():
+        assert f"- {case_id}: {why}" in report
+    stored = runner.row(ended.run_id).aggregate_scores["baseline"]
+    assert stored["run_id"] == str(accepted.run_id)
+    assert {item["case_id"] for item in stored["left_out"]} == set(left_out)
+
+
+def test_a_dropped_case_is_named_even_with_another_judge(runner: Runner) -> None:
+    from pdfsum.evals.baseline import Judged, share_cases
+
+    cases = [h.make_case(runner.settings, n) for n in (1, 2)]
+    ended = _accepted(runner, cases, h.good_models(2))
+    with runner.engine.connect() as conn:
+        stored = load_baseline(conn)
+    judged = Judged("anthropic", "other", "v1", [cases[0].key], [ended.cases[0].result])
+    shared = share_cases(judged, stored)
+    assert shared.now is None
+    assert [item.case_id for item in shared.left_out] == ["results-002"]

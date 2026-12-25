@@ -22,7 +22,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
@@ -118,6 +118,15 @@ def _guard(op: str) -> Iterator[None]:
         yield
     except Exception as exc:
         _unavailable(op, exc)
+
+
+@contextmanager
+def _optional(op: str, extra: AbstractContextManager[None]) -> Iterator[None]:
+    """Run the block inside ``extra``, or without it if it cannot be entered."""
+    with ExitStack() as entered:
+        with _guard(op):
+            entered.enter_context(extra)
+        yield
 
 
 @contextmanager
@@ -320,16 +329,12 @@ def _in_experiment(
     An experiment is nothing but these span attributes: Langfuse 4 has no call to create a run or
     to add a trace to one. ``Langfuse.run_experiment`` sets the same ones, but it would have to run
     our cases itself. The helper it uses is private, so it is imported only here: if an SDK
-    upgrade moves it, only eval traces are lost, not the worker's.
+    upgrade moves it, the case is still traced, only outside the experiment (``_optional``).
     """
     from langfuse._client.constants import LANGFUSE_SDK_EXPERIMENT_ENVIRONMENT
     from langfuse._client.propagation import PropagatedExperimentAttributes, _propagate_attributes
 
-    root = otel_trace.get_current_span()
-    root.set_attribute(LangfuseOtelSpanAttributes.ENVIRONMENT, LANGFUSE_SDK_EXPERIMENT_ENVIRONMENT)
-    root.set_attribute(
-        LangfuseOtelSpanAttributes.EXPERIMENT_ITEM_EXPECTED_OUTPUT, json.dumps(expected_output)
-    )
+    expected = json.dumps(expected_output)
     linked = PropagatedExperimentAttributes(
         experiment_id=experiment.id,
         experiment_name=experiment.name,
@@ -340,6 +345,11 @@ def _in_experiment(
         experiment_item_root_observation_id=root_id,
     )
     with _propagate_attributes(experiment=linked):
+        root = otel_trace.get_current_span()
+        root.set_attribute(
+            LangfuseOtelSpanAttributes.ENVIRONMENT, LANGFUSE_SDK_EXPERIMENT_ENVIRONMENT
+        )
+        root.set_attribute(LangfuseOtelSpanAttributes.EXPERIMENT_ITEM_EXPECTED_OUTPUT, expected)
         yield
 
 
@@ -386,7 +396,7 @@ class LangfuseTracer:
                 input=trace_input,
                 metadata=metadata,
             ) as root,
-            link(root.id),
+            _optional("experiment_link", link(root.id)),
         ):
             trace = _Trace(
                 root,

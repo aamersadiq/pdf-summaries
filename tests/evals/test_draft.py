@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.fixtures.pdfs import make_scanned_pdf, make_text_pdf
@@ -9,7 +10,14 @@ from tests.fixtures.pdfs import make_scanned_pdf, make_text_pdf
 from pdfsum.evals import draft as draft_module
 from pdfsum.evals.cases import EvalCase, load_facts
 from pdfsum.evals.draft import DraftFact, DraftRun, FactsDraft, draft_cases
-from pdfsum.llm.base import CallMeta, LLMResult, LLMTimeoutError, SchemaError, Usage
+from pdfsum.llm.base import (
+    CallMeta,
+    LLMResult,
+    LLMTimeoutError,
+    PermanentLLMError,
+    SchemaError,
+    Usage,
+)
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pdf.tools import PdfUnreadable
@@ -320,3 +328,43 @@ def test_dates_and_periods_are_checked_as_words(evals: Path) -> None:
     for place in (text, "\n".join(out)):
         assert "unit" in place and "sign" in place  # says what is not checked
         assert "only where it is listed in figures" in place
+
+
+def test_an_interrupted_case_keeps_the_calls_that_ended(evals: Path) -> None:
+    class Interrupted(FakeLLMClient):
+        def generate(self, **kw: Any) -> Any:
+            if self.calls:
+                raise KeyboardInterrupt
+            return super().generate(**kw)
+
+    used = CallMeta(Usage(100, 5, 0), MODEL, "anthropic", 7, "req_1")
+    client = Interrupted([SchemaError("{oops", "not JSON", call=used)])
+    recorder = Recorder()
+    with pytest.raises(KeyboardInterrupt):
+        _draft_run([_case(evals, "capital-raising-001")], client, evals, record=recorder)
+    ((case_id, calls),) = recorder.cases
+    assert case_id == "capital-raising-001" and [c.failed_call for c in calls] == [used]
+
+
+def test_an_interrupted_case_says_which_cost_is_lost(evals: Path) -> None:
+    class Interrupted(FakeLLMClient):
+        def generate(self, **kw: Any) -> Any:
+            if self.calls:
+                raise KeyboardInterrupt
+            return super().generate(**kw)
+
+    used = CallMeta(Usage(100, 5, 0), MODEL, "anthropic", 7, "req_1")
+    client = Interrupted([SchemaError("{oops", "not JSON", call=used)])
+    out: list[str] = []
+    with pytest.raises(KeyboardInterrupt):
+        _draft_run(
+            [_case(evals, "capital-raising-001")], client, evals, out, Recorder(OSError("gone"))
+        )
+    assert "COST NOT RECORDED: 1 call(s) for capital-raising-001" in "\n".join(out)
+
+
+def test_a_refused_draft_keeps_what_it_used(evals: Path) -> None:
+    used = CallMeta(Usage(100, 5, 0), MODEL, "anthropic", 7, "req_1")
+    client = FakeLLMClient([PermanentLLMError("refusal", call=used)])
+    run = _draft_run([_case(evals, "capital-raising-001")], client, evals)
+    assert run.calls == 1 and run.spend.input_tokens == 100

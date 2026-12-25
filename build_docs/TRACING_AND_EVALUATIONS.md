@@ -321,9 +321,11 @@ must_not_include:          # known traps
 6. `pdfsum eval runs`: the latest runs with their ids and results.
 7. `pdfsum eval accept <run_id> [--by <name>]`: makes a passed Claude run the baseline.
 
-**Spending limit.** `--max-cost-usd`, by default `max_cost_usd` (20) in `config/eval_thresholds.yaml`. A case costs very roughly US$0.10 to US$0.35, so 50 cases stay under it. Before each model call the run adds up what it has spent; once that has reached the limit it makes no more calls, and is recorded as failed and incomplete. A call already under way is not cut off, so the total can end slightly above the limit. A call that failed without an answer has no known cost. A Claude run is refused if `config/prices.yaml` has no price for one of its models.
+**Spending limit.** `--max-cost-usd`, by default `max_cost_usd` (20) in `config/eval_thresholds.yaml`. A case costs very roughly US$0.10 to US$0.35, so 50 cases stay under it. Before each model call the run adds up what it has spent; once that has reached the limit it makes no more calls, and is recorded as failed and incomplete. Calls already under way are not cut off, so the total can end above the limit: by one call, or by up to `MAX_CONCURRENCY` calls when a long PDF is split, because its sections are sent side by side. A refusal by Claude counts with its tokens, as does an unusable answer. Only a call without any answer (a timeout, a connection or HTTP error) has no known cost. Once a call has been refused by the limit the run is stopped, whatever else went wrong in that case. A Claude run is refused if `config/prices.yaml` has no price for one of its models.
 
 **Cost record.** Every call is an `llm_calls` row with the `test_case_id` and `eval_run_id`, written as soon as its case ends. If that fails, the run says so with the tokens and cost, stops, and fails.
+
+**Stopping it by hand.** Ctrl+C and `docker compose stop` or `down` (SIGTERM) do the same, for `eval run` and `eval draft-facts`: the calls of the current case that have ended are saved, and the run shows as unfinished. A call that is under way at that moment gets no row in `llm_calls`, although it may be paid for.
 
 **How coverage is graded.** The judge sees only the summary and the facts, not the PDF. A fact is present only if the summary gives its meaning and all its listed figures. The judge's answer is checked, not trusted: an unknown id, or a fact marked both present and missing, is a schema error; a fact it doesn't mention counts as missing. Code works out `coverage` as present ÷ number of `must_include` facts.
 
@@ -340,9 +342,9 @@ must_not_include:          # known traps
 | Cases run | every case of the manifest |
 | Provider | anthropic, for summaries and judge: **only Claude runs can pass** |
 
-A measure with nothing to measure counts as a fail, never as a pass. A local run ends as "TRIAL RUN (cannot pass: only Claude runs count)", with all measures shown.
+A measure with nothing to measure counts as a fail, never as a pass. The limits file is read strictly: a missing, misspelt, repeated, wrongly typed or out-of-range limit stops the command. The manifest may list each PDF (by SHA-256) only once. A local run ends as "TRIAL RUN (cannot pass: only Claude runs count)", with all measures shown.
 
-**Comparing with the last accepted run.** Only on cases that both runs measured, with a checked answer key and the same PDF and facts (by hash), and only if the judge model and judge prompt version are the same. Otherwise the comparison is left out and the report says why. "Every measure" includes the lowest faithfulness: as it is a whole number, one mark lower on the worst shared case fails.
+**Comparing with the last accepted run.** Only on cases that both runs measured, with a checked answer key and the same PDF and facts (by hash), and only if the judge model and judge prompt version are the same. Otherwise the comparison is left out and the report says why. Cases that counted in the accepted run and were not compared this time are named in the report and on screen, each with the reason: removed from the test set, PDF changed, answer key changed or gone, no longer reviewed, or not fully measured. This does not fail the run; look at the list before accepting it, because a run can also get better by losing its hard cases. "Every measure" includes the lowest faithfulness: as it is a whole number, one mark lower on the worst shared case fails.
 
 All thresholds are in `config/eval_thresholds.yaml`. Changing a threshold is a code change and needs review like any other.
 
@@ -350,7 +352,7 @@ All thresholds are in `config/eval_thresholds.yaml`. Changing a threshold is a c
 - **Postgres:** an `eval_runs` row, written at the start and completed at the end (so an interrupted run shows as unfinished), and `eval_results` rows per case and check. ARCHITECTURE.md §4 has the columns.
 - **Langfuse:**
   - the run is an experiment on the dataset, named `<prompt_version>-<model>-<YYYYMMDD-HHMM>` (UTC; `-2` and so on if two start in the same minute), with per-case scores. Its id is the run's id. Characters a file name cannot have become `-`;
-  - our code runs the cases and Langfuse only shows them. Langfuse 4 has no call to create a run: the `eval-case` traces carry the experiment's attributes (`langfuse.experiment.*`), the ones the SDK's own `run_experiment` sets. Run `eval sync-dataset` first, or the experiment is shown without its dataset (`eval_dataset_missing` is logged);
+  - our code runs the cases and Langfuse only shows them. Langfuse 4 has no call to create a run: the `eval-case` traces carry the experiment's attributes (`langfuse.experiment.*`), the ones the SDK's own `run_experiment` sets. Run `eval sync-dataset` first, or the experiment is shown without its dataset (`eval_dataset_missing` is logged). If the link itself fails, the case is still traced, outside the experiment (`langfuse_unavailable`, op `experiment_link`);
   - a `gate_passed` score (true or false) on the run *(user)*, whose comment says which thresholds failed.
 - **Report:** `evals/reports/<run>.md`, not in git: the result and why, a table of each measure with its limit, each case with what was wrong, the cases with unchecked answer keys apart, the change against the last accepted run, cost and time. If it cannot be written, the result in Postgres stands.
 - **Accepting a run:** a passing Claude run becomes the new baseline with `pdfsum eval accept <run_id>`, which records who accepted it and when. The run accepted last is the baseline. Accepting twice changes nothing.
@@ -482,7 +484,8 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | Review queue missing | Logged at each sync; held summaries are queued once it exists |
 | Langfuse down, failing or hanging during `eval run` | The run finishes with the same result, at most about 12 s later; results go to Postgres and the report; `langfuse_unavailable` is logged |
 | Spending limit reached, or a cost that cannot be recorded, during `eval run` | No more calls are made; the run is recorded as failed and incomplete |
-| `eval run` interrupted, or its result cannot be saved | The run shows as unfinished and can never be accepted |
+| `eval run` interrupted (Ctrl+C, `docker compose stop`) | The calls that ended are saved; the run shows as unfinished and can never be accepted |
+| The result of `eval run` cannot be saved | The same, and the run says so |
 | Judge call fails (online) | Retried later; the document is unaffected |
 | Judge call fails (eval run) | That case is marked `error`; the run fails the gate (it can't pass with missing cases) |
 | Scanned PDF | Numbers check `unverifiable`; always judged |

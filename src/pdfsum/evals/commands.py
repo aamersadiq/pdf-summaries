@@ -23,6 +23,7 @@ from pdfsum.evals.cases import (
     load_manifest,
 )
 from pdfsum.evals.draft import cases_without_facts, draft_cases
+from pdfsum.evals.interrupt import sigterm_like_ctrl_c
 from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.logging import configure_logging
@@ -131,19 +132,20 @@ def draft_facts(
             f"Provider {provider.value}, model {model}: {planned}, one per case "
             "(and one more for a case whose answer is unusable)."
         )
-        run = draft_cases(
-            todo,
-            client,
-            model,
-            evals_dir=EVALS_DIR,
-            dataset_dir=settings.eval_dataset_dir,
-            prompt_version=settings.draft_prompt_version,
-            prompts_dir=settings.prompts_dir,
-            long_doc_pages=settings.long_doc_pages,
-            prices=prices,
-            record=record,
-            echo=typer.echo,
-        )
+        with sigterm_like_ctrl_c():
+            run = draft_cases(
+                todo,
+                client,
+                model,
+                evals_dir=EVALS_DIR,
+                dataset_dir=settings.eval_dataset_dir,
+                prompt_version=settings.draft_prompt_version,
+                prompts_dir=settings.prompts_dir,
+                long_doc_pages=settings.long_doc_pages,
+                prices=prices,
+                record=record,
+                echo=typer.echo,
+            )
     finally:
         engine.dispose()
     counts = f"{len(run.drafted)} drafted, {len(run.failed)} failed"

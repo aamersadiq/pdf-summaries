@@ -33,15 +33,16 @@ from pdfsum.db.judging import (
 from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
 from pdfsum.evals.judge import Faithfulness, judge_faithfulness
+from pdfsum.evals.judge_call import call_judge, shorten
 from pdfsum.limits import CONNECT_TIMEOUT_SECONDS, LOCK_RENEW_SECONDS
 from pdfsum.llm.base import LLMClient, PermanentLLMError, SchemaError, TransientLLMError
-from pdfsum.llm.costs import Prices, cost_usd, load_prices
+from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count
 from pdfsum.review.service import hold_for_review
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord
-from pdfsum.tracing.tracer import GenerationHandle, TraceHandle, Tracer
+from pdfsum.tracing.tracer import TraceHandle, Tracer
 
 log = structlog.get_logger()
 
@@ -54,6 +55,7 @@ RETRY_DELAYS = (timedelta(minutes=5), timedelta(minutes=30))
 """The wait after the first and the second failed attempt (and any later one), so that a few
 minutes of provider trouble do not end the grading."""
 _MAX_REASON = 200
+"""A reason is one short line. A failed model call has its full error in ``llm_calls``."""
 
 
 @dataclass(frozen=True)
@@ -182,12 +184,6 @@ class _Stopping(Exception):
     """Internal: told to stop, right before a request."""
 
 
-def _short(text: str) -> str:
-    """One line of a readable length. A failed model call has its full error in ``llm_calls``."""
-    line = " ".join(text.split())
-    return line if len(line) <= _MAX_REASON else line[: _MAX_REASON - 3] + "..."
-
-
 def _ask(
     judge: Judge,
     settings: Settings,
@@ -204,55 +200,17 @@ def _ask(
     except PdfUnreadable as exc:
         return _Answer(reason=exc.reason, permanent=True)
     except OSError as exc:  # a lock or a share hiccup
-        return _Answer(reason=_short(f"file_unreadable: {exc}"))
+        return _Answer(reason=shorten(f"file_unreadable: {exc}", _MAX_REASON))
     trace.update(page_count=n_pages)
 
-    pages = (1, n_pages)
-    started: list[GenerationHandle] = []
-
-    def before_call(prompt: str) -> None:
+    def allow() -> None:
         if not keep_going():
             raise _Stopping
-        started.append(
-            trace.generation("judge", model=judge.model, prompt=prompt, pages=pages, kind="judge")
-        )
-
-    def failed(exc: Exception, reason: str, *, permanent: bool = False) -> _Answer:
-        if not started:  # no model call was made
-            return _Answer(reason=_short(reason), permanent=permanent)
-        schema = exc if isinstance(exc, SchemaError) else None
-        used = schema.call if schema else None
-        error_type = type(exc).__name__
-        started[0].fail(
-            str(exc),
-            error_type,
-            output=schema.raw if schema else None,
-            call=used,
-            cost_usd=cost_usd(used.model, used.usage, judge.prices, provider=used.provider)
-            if used
-            else None,
-        )
-        failed_call = record(started[0])._replace(
-            error=str(exc), error_type=error_type, failed_call=used
-        )
-        return _Answer(reason=_short(reason), permanent=permanent, call=failed_call)
-
-    def record(generation: GenerationHandle) -> CallRecord:
-        return CallRecord(
-            "judge",
-            None,
-            pages,
-            None,
-            None,
-            model=judge.model,
-            trace_id=generation.trace_id,
-            observation_id=generation.observation_id,
-        )
 
     if not keep_going():  # the size check is a request too
         return _Answer(stopped=True)
-    try:
-        result = judge_faithfulness(
+    done = call_judge(
+        lambda before_call: judge_faithfulness(
             judge.client,
             judge.model,
             claim.file_path,
@@ -261,20 +219,26 @@ def _ask(
             prompt_version=settings.judge_prompt_version,
             prompts_dir=settings.prompts_dir,
             before_call=before_call,
-        )
-    except _Stopping:
-        return _Answer(stopped=True)
-    except PermanentLLMError as exc:
-        return failed(exc, exc.reason, permanent=True)
-    except (TransientLLMError, SchemaError) as exc:
-        return failed(exc, f"{type(exc).__name__}: {exc}")
-    except Exception as exc:
-        log.exception("judge_crashed", stage="judge")
-        return failed(exc, f"{type(exc).__name__}: {exc}")
-    started[0].succeed(
-        result, cost_usd(result.model, result.usage, judge.prices, provider=result.provider)
+        ),
+        trace,
+        "judge",
+        model=judge.model,
+        pages=(1, n_pages),
+        prices=judge.prices,
+        allow=allow,
     )
-    return _Answer(grade=result.parsed, call=record(started[0])._replace(result=result))
+    if done.result is not None:
+        return _Answer(grade=done.result.parsed, call=done.record)
+    error = done.error
+    if isinstance(error, _Stopping):
+        return _Answer(stopped=True)
+    if isinstance(error, PermanentLLMError):
+        return _Answer(reason=shorten(error.reason, _MAX_REASON), permanent=True, call=done.record)
+    if not isinstance(error, TransientLLMError | SchemaError):
+        log.error("judge_crashed", stage="judge", exc_info=error)
+    return _Answer(
+        reason=shorten(f"{type(error).__name__}: {error}", _MAX_REASON), call=done.record
+    )
 
 
 # --- the database ---

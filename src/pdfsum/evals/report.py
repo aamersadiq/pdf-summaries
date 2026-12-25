@@ -22,6 +22,7 @@ from pdfsum.evals.gate import (
     measures,
     show,
 )
+from pdfsum.evals.judge_call import shorten
 from pdfsum.evals.thresholds import Thresholds
 
 REPORTS_DIR = EVALS_DIR / "reports"
@@ -67,9 +68,7 @@ def verdict(provider: str, gate: GateResult) -> str:
 
 
 def one_line(text: str) -> str:
-    line = " ".join(text.split())
-    if len(line) > _MAX_TEXT:
-        line = line[: _MAX_TEXT - 3] + "..."
+    line = shorten(text, _MAX_TEXT)
     for mark in ("\\", "`", "*", "_", "[", "]", "|"):
         line = line.replace(mark, f"\\{mark}")
     return line.replace("&", "&amp;").replace("<", "&lt;")
@@ -83,7 +82,14 @@ def _table(head: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
 def _why(report: RunReport) -> list[str]:
     provider, gate = report.models.provider, report.gate
     if gate.passed:
-        return ["Every limit in the table below holds."]
+        lines = ["Every limit in the table below holds."]
+        if missed := len(report.shared.left_out):
+            lines += [
+                "",
+                f"Look at this before you accept it: {missed} case(s) of the last accepted run "
+                "were not compared. They are listed below.",
+            ]
+        return lines
     if provider == GATE_PROVIDER:
         return ["Why:", "", *(f"- {one_line(reason)}" for reason in gate.reasons)]
     lines = [
@@ -203,6 +209,15 @@ def render_report(report: RunReport) -> str:
                     for c in compare(report.shared.now, report.shared.before, thresholds)
                 ],
             ),
+            "",
+        ]
+    if report.shared.left_out:
+        lines += [
+            "These cases counted in the last accepted run and were not compared this time. Check "
+            "that each one is meant to be missing: a run can also get better by losing its hard "
+            "cases.",
+            "",
+            *(f"- {item.case_id}: {item.reason}" for item in report.shared.left_out),
             "",
         ]
     lines += ["## Cases with a checked answer key", ""]

@@ -13,6 +13,7 @@ from uuid import UUID
 
 import pytest
 from langfuse import LangfuseGeneration, LangfuseSpan
+from langfuse._client import propagation
 from langfuse.api import NotFoundError, ScoreSource
 from opentelemetry import trace as otel_trace
 from structlog.testing import capture_logs
@@ -648,3 +649,27 @@ def test_score_types(value: Any, sent: Any, data_type: str) -> None:
             "comment": "c",
         }
     ]
+
+
+def test_a_failed_experiment_link_keeps_the_trace(
+    rec: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = propagation._propagate_attributes
+
+    def changed(**kw: Any) -> Any:
+        if "experiment" in kw:  # the SDK's public propagate_attributes uses it too
+            raise TypeError("the private helper has changed")
+        return real(**kw)
+
+    monkeypatch.setattr(propagation, "_propagate_attributes", changed)
+    with capture_logs() as logs, _eval_trace(rec.tracer, Experiment("e", "n", None, {})) as trace:
+        assert trace.trace_id is not None
+        trace.generation("judge", model="m", prompt="p").fail("e", "E")
+        trace.finish("evaluated")
+    assert [(e["event"], e["op"]) for e in logs] == [("langfuse_unavailable", "experiment_link")]
+    root = rec.one("eval-case")
+    assert meta(root, "outcome") == "evaluated"
+    judge = rec.one("judge")
+    assert judge.parent is not None and judge.parent.span_id == root.context.span_id
+    assert attr(root, "langfuse.experiment.id") is None
+    assert attr(root, "langfuse.environment") != "sdk-experiment"

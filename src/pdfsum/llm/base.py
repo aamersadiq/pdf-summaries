@@ -42,12 +42,14 @@ class PermanentLLMError(LLMError):
 
     The worker fails the document at once. The message is a short reason code that
     callers compare, for example ``"too_large"``. It is also available as ``.reason``;
-    ``str(exc) == exc.reason``.
+    ``str(exc) == exc.reason``. ``call`` is what the call used, when the model did answer
+    (a refusal); None when there was no answer.
     """
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, call: "CallMeta | None" = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.call = call
 
 
 class Usage(NamedTuple):

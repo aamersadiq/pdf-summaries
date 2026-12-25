@@ -1,6 +1,6 @@
 # The limits of the evaluation gate (`pdfsum eval run`). Every one of them must hold.
 # Changing a limit is a code change: it is reviewed like any other
-# (build_docs/TRACING_AND_EVALUATIONS.md, section 3.4).
+# (build_docs/TRACING_AND_EVALUATIONS.md, section 3.4). Write plain numbers, each limit once.
 
 # The fewest cases with a checked answer key (reviewed: true) that are enough evidence.
 min_reviewed_cases: 30
@@ -29,6 +29,7 @@ max_drop:
   numbers_pass_rate: 0.1
 
 # The spending limit of one run in US dollars, unless --max-cost-usd says otherwise. No model
-# call is made once this much is spent. A case costs very roughly US$0.10 to US$0.35 (one Claude
-# Sonnet call and two Claude Opus calls on a PDF of up to 10 pages), so 50 cases stay under it.
+# call is made once this much is spent; calls already under way (up to MAX_CONCURRENCY for a split
+# PDF) still finish. A case costs very roughly US$0.10 to US$0.35 (one Claude Sonnet call and two
+# Claude Opus calls on a PDF of up to 10 pages), so 50 cases stay under it.
 max_cost_usd: 20

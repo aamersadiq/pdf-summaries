@@ -7,8 +7,9 @@ braces that ``format`` would misread.
 
 import json
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import copy_context
+from decimal import Decimal
 from pathlib import Path
 from threading import Event
 from typing import Any, NamedTuple
@@ -34,13 +35,16 @@ from pdfsum.summarise.render import render_markdown
 from pdfsum.summarise.schema import SectionNotes, Summary
 from pdfsum.tracing.tracer import NOOP_HANDLE, SpanHandle
 
+_WAIT_SECONDS = 0.5
+
 log = structlog.get_logger(__name__)
 
 
 class CallRecord(NamedTuple):
     """One model call, kept so it can be written to ``llm_calls``. A failed call has ``error``.
 
-    ``failed_call`` is what a failed call used, when the model did answer (``SchemaError``).
+    ``failed_call`` is what a failed call used, when the model did answer (``SchemaError``, or a
+    refusal).
     """
 
     kind: CallKind
@@ -66,6 +70,10 @@ class SummaryOutcome(NamedTuple):
 
 class _TooLarge(Exception):
     """Internal: a section call was too large (or the run was aborted because one was)."""
+
+
+class _Interrupted(Exception):
+    """Internal: the summary was given up while this section was waiting or under way."""
 
 
 def _call_name(
@@ -97,8 +105,9 @@ def summarise_document(
     Every model call is a generation under ``trace`` (the ``summarise`` step), with its cost
     from ``prices``.
 
-    Whatever is raised carries the calls made so far as ``exc.calls``, so failed work still
-    gets its ``llm_calls`` rows.
+    Whatever is raised carries the calls that ended so far as ``exc.calls``, so failed work still
+    gets its ``llm_calls`` rows. A call that ``KeyboardInterrupt`` finds under way has no record;
+    sections under way are not waited for.
     """
     records: list[CallRecord] = []
     try:
@@ -157,10 +166,16 @@ class _Ctx:
         self.on_progress = on_progress
         self.trace = trace
         self.prices = prices
+        self.interrupted = Event()  # set when the summary is given up: no section may call again
         self.long_doc = "true" if n_pages > settings.long_doc_pages else "false"
 
     def _template(self, name: str) -> str:
         return load_prompt(name, self.settings.prompt_version, self.settings.prompts_dir)
+
+    def _cost(self, used: CallMeta | None) -> Decimal | None:
+        if used is None:
+            return None
+        return cost_usd(used.model, used.usage, self.prices, provider=used.provider)
 
     def _call(
         self,
@@ -175,6 +190,8 @@ class _Ctx:
         """One model call; on a ``SchemaError`` ask once more with the error appended."""
         page_range = (pdf.first_page, pdf.last_page) if pdf else None
         for attempt in (1, 2):
+            if self.interrupted.is_set():
+                raise _Interrupted
             if self.on_progress:
                 self.on_progress()
             generation = self.trace.generation(
@@ -204,13 +221,7 @@ class _Ctx:
             except SchemaError as exc:
                 used = exc.call
                 generation.fail(
-                    exc.error,
-                    "SchemaError",
-                    output=exc.raw,
-                    call=used,
-                    cost_usd=None
-                    if used is None
-                    else cost_usd(used.model, used.usage, self.prices, provider=used.provider),
+                    exc.error, "SchemaError", output=exc.raw, call=used, cost_usd=self._cost(used)
                 )
                 records.append(
                     record._replace(error=exc.error, error_type="SchemaError", failed_call=used)
@@ -224,8 +235,12 @@ class _Ctx:
                     "Return only JSON that matches the schema."
                 )
             except (TransientLLMError, PermanentLLMError) as exc:
-                generation.fail(str(exc), type(exc).__name__)
-                records.append(record._replace(error=str(exc), error_type=type(exc).__name__))
+                used = exc.call if isinstance(exc, PermanentLLMError) else None
+                error_type = type(exc).__name__
+                generation.fail(str(exc), error_type, call=used, cost_usd=self._cost(used))
+                records.append(
+                    record._replace(error=str(exc), error_type=error_type, failed_call=used)
+                )
                 raise
             except BaseException as exc:
                 generation.fail(str(exc), type(exc).__name__)
@@ -281,16 +296,16 @@ class _Ctx:
         template = self._template("section")
         ranges = split_ranges(self.n_pages, size)
         abort = Event()  # set when one section is too large: the rest need not run
+        made: list[list[CallRecord]] = [[] for _ in ranges]  # each section's own calls
 
-        def run(index: int) -> tuple[list[CallRecord], SectionNotes | None, BaseException | None]:
+        def run(index: int) -> tuple[SectionNotes | None, BaseException | None]:
             first, last = ranges[index]
-            local: list[CallRecord] = []
             if abort.is_set():
-                return local, None, None
+                return None, None
             prompt = template.format(first_page=first, last_page=last, page_count=self.n_pages)
             try:
                 notes = self._call(
-                    local,
+                    made[index],
                     kind="section",
                     prompt=prompt,
                     schema=SectionNotes,
@@ -300,26 +315,37 @@ class _Ctx:
             except PermanentLLMError as exc:
                 if exc.reason == "too_large":
                     abort.set()
-                return local, None, exc
+                return None, exc
             except Exception as exc:  # noqa: BLE001 - re-raised below, after all records are kept
-                return local, None, exc
-            return local, notes, None
+                return None, exc
+            return notes, None
 
         workers = max(
             1, min(self.settings.max_concurrency, self.client.max_concurrency, len(ranges))
         )
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
             # Each call gets a copy of the log context, so its lines carry the document's ids.
-            contexts = [copy_context() for _ in ranges]
-            outcomes = list(
-                pool.map(lambda i: contexts[i].run(run, i), range(len(ranges)))  # noqa: B023
-            )
+            futures = [pool.submit(copy_context().run, run, i) for i in range(len(ranges))]
+            # In short waits: on Windows, Ctrl+C is not seen during a long one.
+            while wait(futures, timeout=_WAIT_SECONDS).not_done:
+                pass
+            outcomes = [future.result() for future in futures]
+        except BaseException:
+            # A process told to stop may have only seconds left: what ended is kept, now.
+            self.interrupted.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown()
+        finally:
+            for calls in made:
+                records.extend(calls)
 
         too_large = False
         first_error: BaseException | None = None
         notes: list[SectionNotes] = []
-        for local, parsed, error in outcomes:
-            records.extend(local)
+        for parsed, error in outcomes:
             if isinstance(error, PermanentLLMError) and error.reason == "too_large":
                 too_large = True
             elif error is not None and first_error is None:

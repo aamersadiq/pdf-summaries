@@ -224,9 +224,33 @@ BASE = (ROOT / "config" / "eval_thresholds.yaml").read_text(encoding="utf-8")
         BASE.replace("max_cost_usd: 20", "max_cost_usd: 0"),
         BASE.replace("max_cost_usd: 20", "max_cost_usd: .inf"),
         BASE + "\nmin_coverge: 1\n",
+        BASE.replace("min_reviewed_cases: 30", "min_reviewed_cases: yes"),
+        BASE.replace("min_reviewed_cases: 30", 'min_reviewed_cases: "30"'),
+        BASE.replace("min_reviewed_cases: 30", "min_reviewed_cases: 30.0"),
+        BASE.replace("min_reviewed_cases: 30", "min_reviewed_cases: 030"),
+        BASE.replace("min_reviewed_cases: 30", "min_reviewed_cases: 0x1E"),
+        BASE.replace("min_reviewed_cases: 30", "min_reviewed_cases: 1:30"),
+        BASE.replace("min_reviewed_cases: 30", "min_reviewed_cases: -1"),
+        BASE.replace("avg_coverage: 0.85", "avg_coverage: no"),
+        BASE.replace("avg_coverage: 0.85", "avg_coverage: 00.85"),
+        BASE.replace("avg_coverage: 0.85", "avg_coverage: -0.1"),
+        BASE.replace("format_pass_rate: 1.0", "format_pass_rate: 1.1"),
+        BASE.replace("avg_faithfulness: 4.5", "avg_faithfulness: 0.9"),
+        BASE.replace("avg_faithfulness: 4.5", "avg_faithfulness: 5.1"),
+        BASE.replace("min_faithfulness: 3 ", "min_faithfulness: 6 "),
+        BASE.replace("max_must_not_include_hits: 0", "max_must_not_include_hits: yes"),
+        BASE.replace("max_must_not_include_hits: 0", "max_must_not_include_hits: -1"),
+        BASE.replace("  avg_coverage: 0.02", "  avg_coverage: -0.02"),
+        BASE.replace("  avg_coverage: 0.02", "  avg_coverage: yes"),
+        BASE.replace("  avg_coverage: 0.02", "  avg_coverage: .inf"),
+        BASE.replace("  avg_coverage: 0.02", "  avg_coverage: 2"),
+        BASE.replace("  avg_coverage: 0.02", "  avg_coverage: 0.02\n  avg_coverage: 1"),
+        BASE + "\navg_faithfulness: 1\n",
+        BASE + "\n'avg_faithfulness': 1\n",
     ],
 )
 def test_a_wrong_thresholds_file_is_refused(tmp_path: Path, text: str) -> None:
+    assert text != BASE  # the change was made
     path = tmp_path / "t.yaml"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ThresholdsError, match=r"t\.yaml"):
@@ -240,3 +264,9 @@ def test_a_missing_thresholds_file_is_refused(tmp_path: Path) -> None:
 
 def test_thresholds_survive_json() -> None:
     assert Thresholds.model_validate_json(THRESHOLDS.model_dump_json()) == THRESHOLDS
+
+
+def test_a_whole_number_is_fine_for_an_average(tmp_path: Path) -> None:
+    path = tmp_path / "t.yaml"
+    path.write_text(BASE.replace("avg_faithfulness: 4.5", "avg_faithfulness: 4"), encoding="utf-8")
+    assert load_thresholds(path).avg_faithfulness == 4

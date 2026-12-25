@@ -16,10 +16,11 @@ from pdfsum.checks.checks import CheckResult, describe, run_checks
 from pdfsum.config import Settings
 from pdfsum.db.eval_runs import ERROR, ResultRow
 from pdfsum.evals.baseline import CaseKey
-from pdfsum.evals.budget import Budget, BudgetReached
+from pdfsum.evals.budget import Budget
 from pdfsum.evals.cases import EvalCase, Facts, facts_sha256, item_id, verify_dataset
 from pdfsum.evals.gate import NOT_RUN, CaseResult, CheckStatus
 from pdfsum.evals.judge import Coverage, Faithfulness, judge_coverage, judge_faithfulness
+from pdfsum.evals.judge_call import call_judge, shorten
 from pdfsum.evals.online import FAITHFULNESS, describe_unsupported
 from pdfsum.llm.base import (
     LLMClient,
@@ -28,11 +29,11 @@ from pdfsum.llm.base import (
     PermanentLLMError,
     SchemaError,
 )
-from pdfsum.llm.costs import Prices, cost_usd
+from pdfsum.llm.costs import Prices
 from pdfsum.pdf.tools import PdfUnreadable, page_texts
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord, summarise_document
-from pdfsum.tracing.tracer import Experiment, GenerationHandle, TraceHandle, Tracer
+from pdfsum.tracing.tracer import Experiment, TraceHandle, Tracer
 
 _MAX_REASON = 300
 
@@ -167,8 +168,7 @@ def explain(exc: Exception) -> str:
         text = str(exc)
     else:
         text = f"unexpected error ({type(exc).__name__}); the log has the details"
-    line = " ".join(text.split())
-    return line if len(line) <= _MAX_REASON else line[: _MAX_REASON - 3] + "..."
+    return shorten(text, _MAX_REASON)
 
 
 class CaseRunner:
@@ -213,16 +213,17 @@ class CaseRunner:
         ):
             try:
                 summary = self._measure(run, trace)
-            except BudgetReached:
-                run.stopped = True
-                trace.finish("stopped", error="the spending limit of the run was reached")
             except Exception as exc:
-                run.error = explain(exc)
-                if isinstance(exc, LLMError | SchemaError | CaseProblem | PdfUnreadable):
-                    log.warning("eval_case_failed", error=run.error)
+                if self._budget.refused:  # whatever error came out of it
+                    run.stopped = True
+                    trace.finish("stopped", error="the spending limit of the run was reached")
                 else:
-                    log.exception("eval_case_crashed")
-                trace.finish("failed", error=run.error)
+                    run.error = explain(exc)
+                    if isinstance(exc, LLMError | SchemaError | CaseProblem | PdfUnreadable):
+                        log.warning("eval_case_failed", error=run.error)
+                    else:
+                        log.exception("eval_case_crashed")
+                    trace.finish("failed", error=run.error)
             else:
                 trace.finish("evaluated", output=summary.model_dump())
             if trace.trace_id is not None:
@@ -309,75 +310,26 @@ class CaseRunner:
         """One question to the judge; an unusable answer is asked for once more."""
         for attempt in (1, 2):
             self._budget.check()
-            started: list[GenerationHandle] = []
-
-            def before_call(
-                prompt: str, started: list[GenerationHandle] = started, attempt: int = attempt
-            ) -> None:
-                started.append(
-                    trace.generation(
-                        name,
-                        model=self._models.judge_model,
-                        prompt=prompt,
-                        pages=pages,
-                        kind="judge",
-                        prompt_version=self._settings.judge_prompt_version,
-                        **{"try": attempt},
-                    )
-                )
-
-            try:
-                result = ask(before_call)
-            except Exception as exc:
-                if started:  # otherwise no call was made
-                    self._judge_failed(run, started[0], pages, exc)
-                if isinstance(exc, SchemaError) and attempt == 1:
-                    continue
-                raise
-            started[0].succeed(
-                result,
-                cost_usd(result.model, result.usage, self._prices, provider=result.provider),
+            done = call_judge(
+                ask,
+                trace,
+                name,
+                model=self._models.judge_model,
+                pages=pages,
+                prices=self._prices,
+                metadata={
+                    "prompt_version": self._settings.judge_prompt_version,
+                    "try": attempt,
+                },
             )
-            run.judge_calls.append(self._record(started[0], pages)._replace(result=result))
-            return result.parsed
+            if done.record is not None:
+                run.judge_calls.append(done.record)
+            if done.result is not None:
+                return done.result.parsed
+            assert done.error is not None
+            if attempt == 2 or not isinstance(done.error, SchemaError):
+                raise done.error
         raise AssertionError("unreachable")  # pragma: no cover
-
-    def _judge_failed(
-        self,
-        run: CaseRun,
-        generation: GenerationHandle,
-        pages: tuple[int, int] | None,
-        exc: Exception,
-    ) -> None:
-        schema = exc if isinstance(exc, SchemaError) else None
-        used = schema.call if schema else None
-        error_type = type(exc).__name__
-        generation.fail(
-            str(exc),
-            error_type,
-            output=schema.raw if schema else None,
-            call=used,
-            cost_usd=cost_usd(used.model, used.usage, self._prices, provider=used.provider)
-            if used
-            else None,
-        )
-        run.judge_calls.append(
-            self._record(generation, pages)._replace(
-                error=str(exc), error_type=error_type, failed_call=used
-            )
-        )
-
-    def _record(self, generation: GenerationHandle, pages: tuple[int, int] | None) -> CallRecord:
-        return CallRecord(
-            "judge",
-            None,
-            pages,
-            None,
-            None,
-            model=self._models.judge_model,
-            trace_id=generation.trace_id,
-            observation_id=generation.observation_id,
-        )
 
     def _post_scores(self, run: CaseRun, trace_id: str) -> None:
         """Show what was measured on the case's trace. The database gets it separately."""

@@ -22,11 +22,12 @@ from pdfsum.checks.checks import load_denylist
 from pdfsum.config import Settings
 from pdfsum.db.eval_runs import finish_run, save_case, save_report_path, start_run
 from pdfsum.db.llm_calls import call_row, record_case_calls
-from pdfsum.evals.baseline import Judged, load_baseline, share_cases
+from pdfsum.evals.baseline import Judged, LeftOut, load_baseline, share_cases
 from pdfsum.evals.budget import Budget, BudgetedClient
 from pdfsum.evals.case_run import CaseRun, CaseRunner, CaseToRun, Models
 from pdfsum.evals.cases import DATASET, verify_dataset
 from pdfsum.evals.gate import GATE_PROVIDER, GateResult, aggregate, evaluate_gate
+from pdfsum.evals.interrupt import finish_first
 from pdfsum.evals.recording import cost_not_recorded
 from pdfsum.evals.report import RunReport, render_report, write_report
 from pdfsum.evals.thresholds import Thresholds
@@ -51,6 +52,8 @@ class EvalRun(NamedTuple):
     budget: Budget
     cases: list[CaseRun]
     not_run: list[str]
+    left_out: list[LeftOut]
+    """The cases that counted in the last accepted run and were not compared, and why."""
 
 
 def usual_calls(cases: Sequence[CaseToRun]) -> int:
@@ -148,24 +151,31 @@ def run_eval(
         experiment,
     )
 
+    def save(run: CaseRun) -> bool:
+        """Write what the case cost and gave, or say on screen what could not be written."""
+        with finish_first():
+            problem = _save(engine, run_id, run, settings, thresholds, prices)
+            if problem is not None:
+                echo(problem)
+        return problem is None
+
     done: list[CaseRun] = []
     stopped: str | None = None
     for number, to_run in enumerate(cases, start=1):
         run = CaseRun(to_run)
         try:
             runner.run(run)
-        except BaseException:  # told to stop (Ctrl+C): keep the record of what was paid for
-            _save(engine, run_id, run, settings, thresholds, prices)
+        except BaseException:  # told to stop: keep the record of what was paid for
+            run.stopped = True
+            save(run)
             raise
-        problem = _save(engine, run_id, run, settings, thresholds, prices)
-        if problem is not None:
-            echo(problem)
+        if not save(run):
             stopped = (
                 f"The run was stopped: the results or costs of {run.case_id} could not be written "
                 "to the database."
             )
             break
-        if run.stopped:
+        if run.stopped or budget.refused:
             stopped = (
                 f"The run was stopped at its spending limit of US${max_cost_usd} "
                 f"(spent: US${budget.spent_usd:.4f})."
@@ -189,6 +199,7 @@ def run_eval(
         "baseline": {
             "run_id": None if baseline is None else str(baseline.run_id),
             "note": shared.note,
+            "left_out": [item._asdict() for item in shared.left_out],
             "now": None if shared.now is None else shared.now.model_dump(),
             "before": None if shared.before is None else shared.before.model_dump(),
         },
@@ -226,7 +237,7 @@ def run_eval(
         echo,
     )
     _post_gate(tracer, experiment, gate)
-    return EvalRun(run_id, run_name, gate, report_path, budget, done, not_run)
+    return EvalRun(run_id, run_name, gate, report_path, budget, done, not_run, shared.left_out)
 
 
 def _file_name(text: str) -> str:

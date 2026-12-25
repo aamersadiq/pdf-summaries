@@ -41,12 +41,21 @@ class Baseline(NamedTuple):
     run: Judged
 
 
+class LeftOut(NamedTuple):
+    """A case that counted in the last accepted run and is not compared."""
+
+    case_id: str
+    reason: str
+
+
 class SharedCases(NamedTuple):
     """Both runs on their shared cases, or the reason there is nothing to compare."""
 
     note: str
     now: RunAggregate | None = None
     before: RunAggregate | None = None
+    left_out: list[LeftOut] = []
+    """What the comparison misses, so that a hard case cannot drop out unseen."""
 
 
 def load_baseline(conn: Connection) -> Baseline | None:
@@ -77,6 +86,32 @@ def _comparable(run: Judged) -> dict[str, CaseKey]:
     }
 
 
+def _left_out(run: Judged, before: dict[str, CaseKey]) -> list[LeftOut]:
+    """The cases of the accepted run that are not the same, reviewed and measured in this one."""
+    keys, comparable = {case.case_id: case for case in run.cases}, _comparable(run)
+    missed = []
+    for case_id, then in before.items():
+        now = keys.get(case_id)
+        reasons = []
+        if now is None:
+            reasons.append("removed from the test set")
+        else:
+            if now.pdf_sha256 != then.pdf_sha256:
+                reasons.append("its PDF has changed")
+            if now.facts_sha256 is None:
+                reasons.append("it no longer has an answer key")
+            else:
+                if now.facts_sha256 != then.facts_sha256:
+                    reasons.append("its answer key has changed")
+                if not now.reviewed:
+                    reasons.append("it is no longer marked as reviewed")
+            if not reasons and case_id not in comparable:
+                reasons.append("it was not fully measured in this run")
+        if reasons:
+            missed.append(LeftOut(case_id, ", and ".join(reasons)))
+    return missed
+
+
 def share_cases(run: Judged, baseline: Baseline | None) -> SharedCases:
     """Compare on the cases that are reviewed, measured and unchanged in both runs.
 
@@ -85,6 +120,8 @@ def share_cases(run: Judged, baseline: Baseline | None) -> SharedCases:
     if baseline is None:
         return SharedCases("No run has been accepted yet, so there is nothing to compare with.")
     before = baseline.run
+    then = _comparable(before)
+    left_out = _left_out(run, then)
     if (run.judge_model, run.judge_prompt_version) != (
         before.judge_model,
         before.judge_prompt_version,
@@ -93,14 +130,15 @@ def share_cases(run: Judged, baseline: Baseline | None) -> SharedCases:
             f"Not compared with {baseline.run_name}: the judge was another one then "
             f"({before.judge_model}, prompts {before.judge_prompt_version}; now "
             f"{run.judge_model}, prompts {run.judge_prompt_version}), so the marks do not mean "
-            "the same."
+            "the same.",
+            left_out=left_out,
         )
-    then = _comparable(before)
     shared = {case_id for case_id, case in _comparable(run).items() if then.get(case_id) == case}
     if not shared:
         return SharedCases(
             f"Not compared with {baseline.run_name}: no case with a checked answer key is the "
-            "same in both runs."
+            "same in both runs.",
+            left_out=left_out,
         )
 
     def measured(one: Judged) -> RunAggregate:
@@ -115,4 +153,5 @@ def share_cases(run: Judged, baseline: Baseline | None) -> SharedCases:
         "have not changed since.",
         measured(run),
         measured(before),
+        left_out,
     )

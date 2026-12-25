@@ -16,10 +16,10 @@ from collections import Counter
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
 
 from pdfsum.pipeline.files import sha256_file
 
@@ -87,6 +87,11 @@ class Facts(BaseModel):
         return value
 
 
+def _lower(value: Any) -> Any:
+    """A hash is the same in capitals. Kept in one form, so equal hashes are found."""
+    return value.lower() if isinstance(value, str) else value
+
+
 class EvalCase(BaseModel):
     """One line of the manifest."""
 
@@ -95,7 +100,7 @@ class EvalCase(BaseModel):
     case_id: str
     filename: str
     """The PDF's name in the dataset folder (a name, never a path)."""
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sha256: Annotated[str, BeforeValidator(_lower), Field(pattern=r"^[0-9a-f]{64}$")]
     kind: Kind
     pages: int = Field(ge=1)
 
@@ -180,6 +185,13 @@ def load_manifest(path: Path) -> list[EvalCase]:
         repeated = [value for value, n in Counter(values).items() if n > 1]
         if repeated:
             raise CasesError(f"{path}: {label} used more than once: {', '.join(repeated)}")
+    same_pdf: dict[str, list[str]] = {}
+    for case in cases:
+        same_pdf.setdefault(case.sha256, []).append(case.case_id)
+    copies = "; ".join(", ".join(ids) for ids in same_pdf.values() if len(ids) > 1)
+    if copies:
+        # Counted more than once, one PDF would pass for the many the gate asks for.
+        raise CasesError(f"{path}: the same PDF (sha256) is listed for these cases: {copies}")
     return cases
 
 
