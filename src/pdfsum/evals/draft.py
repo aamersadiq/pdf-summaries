@@ -27,6 +27,7 @@ from pdfsum.evals.cases import (
     save_facts,
     verify_dataset,
 )
+from pdfsum.evals.recording import cost_not_recorded
 from pdfsum.llm.base import (
     CallMeta,
     LLMClient,
@@ -283,21 +284,8 @@ def draft_cases(
         try:
             record(case.case_id, calls)
         except Exception as exc:
-            lost = spend(case_rows)
-            log.error(
-                "llm_calls_not_recorded",
-                case_id=case.case_id,
-                calls=len(calls),
-                input_tokens=lost.input_tokens,
-                output_tokens=lost.output_tokens,
-                cost_usd=str(lost.cost_usd),
-                error=type(exc).__name__,
-            )
             echo(
-                f"COST NOT RECORDED: {len(calls)} call(s) for {case.case_id} could not be "
-                f"written to llm_calls ({type(exc).__name__}): {lost.input_tokens} input "
-                f"tokens, {lost.output_tokens} output tokens, US${lost.cost_usd}. "
-                "No more calls are made; a draft already made is kept."
+                f"{cost_not_recorded(case.case_id, case_rows, exc)}; a draft already made is kept."
             )
             stopped = True
             break

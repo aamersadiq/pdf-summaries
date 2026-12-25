@@ -16,12 +16,13 @@ global one, and other libraries' spans would be sent to Langfuse.
 
 import base64
 import itertools
+import json
 import logging
 import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
@@ -30,11 +31,18 @@ from typing import Any, Literal
 from uuid import UUID
 
 import structlog
-from langfuse import Langfuse, LangfuseGeneration, LangfuseSpan, propagate_attributes
+from langfuse import (
+    Langfuse,
+    LangfuseGeneration,
+    LangfuseOtelSpanAttributes,
+    LangfuseSpan,
+    propagate_attributes,
+)
 from langfuse import __version__ as langfuse_version
-from langfuse.api import AnnotationQueueObjectType
+from langfuse.api import AnnotationQueueObjectType, NotFoundError
 from langfuse.span_filter import is_langfuse_span
 from opentelemetry import context as otel_context
+from opentelemetry import trace as otel_trace
 from opentelemetry.context import Context
 from opentelemetry.exporter.otlp.proto.http import Compression
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -48,6 +56,7 @@ from pdfsum.review.service import REVIEW_SCORE
 from pdfsum.tracing.langfuse_setup import NO_RETRY, PAGE, find_queue
 from pdfsum.tracing.tracer import (
     NOOP_HANDLE,
+    Experiment,
     GenerationHandle,
     NoopTracer,
     Outcome,
@@ -61,6 +70,7 @@ log = structlog.get_logger()
 
 DOCUMENT_TRACE = "summarise-document"
 JUDGE_TRACE = "judge-summary"
+EVAL_CASE_TRACE = "eval-case"
 
 EXPORT_TIMEOUT_SECONDS = 5
 """One background send, its retries included; also each read of the Langfuse API."""
@@ -230,11 +240,11 @@ class _Span:
                     model=model,
                     input=prompt,
                     metadata={
-                        **metadata,
                         "pages": None if pages is None else f"{pages[0]}-{pages[1]}",
                         "content_sha256": self._attempt.sha256,
                         "provider": self._attempt.provider,
                         "prompt_version": self._attempt.prompt_version,
+                        **metadata,  # a judge's call in an eval case has its own version
                     },
                 )
             )
@@ -298,6 +308,41 @@ class _Trace(_Span):
         self.update(exception=message)
 
 
+# --- eval runs ---
+
+
+@contextmanager
+def _in_experiment(
+    experiment: Experiment, item_id: str, expected_output: Any, root_id: str
+) -> Iterator[None]:
+    """Make the current span, and every span under it, an item of the experiment.
+
+    An experiment is nothing but these span attributes: Langfuse 4 has no call to create a run or
+    to add a trace to one. ``Langfuse.run_experiment`` sets the same ones, but it would have to run
+    our cases itself. The helper it uses is private, so it is imported only here: if an SDK
+    upgrade moves it, only eval traces are lost, not the worker's.
+    """
+    from langfuse._client.constants import LANGFUSE_SDK_EXPERIMENT_ENVIRONMENT
+    from langfuse._client.propagation import PropagatedExperimentAttributes, _propagate_attributes
+
+    root = otel_trace.get_current_span()
+    root.set_attribute(LangfuseOtelSpanAttributes.ENVIRONMENT, LANGFUSE_SDK_EXPERIMENT_ENVIRONMENT)
+    root.set_attribute(
+        LangfuseOtelSpanAttributes.EXPERIMENT_ITEM_EXPECTED_OUTPUT, json.dumps(expected_output)
+    )
+    linked = PropagatedExperimentAttributes(
+        experiment_id=experiment.id,
+        experiment_name=experiment.name,
+        experiment_metadata=json.dumps(experiment.metadata),
+        experiment_dataset_id=experiment.dataset_id,
+        experiment_item_id=item_id,
+        experiment_item_metadata=None,
+        experiment_item_root_observation_id=root_id,
+    )
+    with _propagate_attributes(experiment=linked):
+        yield
+
+
 # --- the tracer ---
 
 
@@ -313,14 +358,24 @@ class LangfuseTracer:
         self._queue_id: str | None = None
 
     @contextmanager
-    def _trace(self, op: str, name: str, metadata: dict[str, Any]) -> Iterator[TraceHandle]:
+    def _trace(
+        self,
+        op: str,
+        name: str,
+        metadata: dict[str, Any],
+        *,
+        trace_input: dict[str, Any],
+        session_id: str | None = None,
+        link: Callable[[str], AbstractContextManager[None]] = lambda _root_id: nullcontext(),
+    ) -> Iterator[TraceHandle]:
+        """``link`` gets the root span's id; what it adds to the context reaches every span."""
         trace: _Trace | None = None
         provider = str(metadata["provider"])
         with (
             _guard(op),
             _attached(Context()),  # a clean one: no other library's span becomes our parent
             propagate_attributes(
-                session_id=metadata["document_id"],
+                session_id=session_id,
                 trace_name=name,
                 tags=[f"provider:{provider}"],
             ),
@@ -328,9 +383,10 @@ class LangfuseTracer:
                 name=name,
                 as_type="span",
                 end_on_exit=False,
-                input={"file": metadata["original_name"], "attempt": metadata["attempt"]},
+                input=trace_input,
                 metadata=metadata,
             ) as root,
+            link(root.id),
         ):
             trace = _Trace(
                 root,
@@ -379,6 +435,8 @@ class LangfuseTracer:
                 "content_sha256": sha256,
                 "page_count": page_count,
             },
+            trace_input={"file": original_name, "attempt": attempt},
+            session_id=str(document_id),
         )
 
     def judge_trace(
@@ -408,7 +466,67 @@ class LangfuseTracer:
                 "prompt_version": prompt_version,
                 "content_sha256": sha256,
             },
+            trace_input={"file": original_name, "attempt": attempt},
+            session_id=str(document_id),
         )
+
+    def experiment(
+        self, *, dataset: str, experiment_id: str, name: str, metadata: dict[str, str]
+    ) -> Experiment:
+        def find() -> str | None:
+            try:
+                return str(self._client.api.datasets.get(dataset, request_options=NO_RETRY).id)
+            except NotFoundError:
+                log.warning(
+                    "eval_dataset_missing",
+                    dataset=dataset,
+                    hint="Run `pdfsum eval sync-dataset` so that runs are shown with the dataset.",
+                )
+                return None
+
+        return Experiment(experiment_id, name, self._bounded("experiment", find), metadata)
+
+    def eval_case_trace(
+        self,
+        *,
+        experiment: Experiment,
+        case_id: str,
+        item_id: str,
+        item_input: dict[str, Any],
+        expected_output: Any,
+        reviewed: bool,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+    ) -> AbstractContextManager[TraceHandle]:
+        return self._trace(
+            "eval_case_trace",
+            EVAL_CASE_TRACE,
+            {
+                "case_id": case_id,
+                "reviewed": reviewed,
+                "experiment": experiment.name,
+                "provider": provider,
+                "model": model,
+                "prompt_version": prompt_version,
+                "content_sha256": sha256,
+            },
+            trace_input=item_input,
+            link=lambda root_id: _in_experiment(experiment, item_id, expected_output, root_id),
+        )
+
+    def score_experiment(
+        self, experiment: Experiment, *, name: str, value: bool, comment: str | None = None
+    ) -> None:
+        with _guard("score"):  # only queued here; the SDK sends it in the background
+            self._client.create_score(
+                dataset_run_id=experiment.id,  # the API's older name for an experiment
+                name=name,
+                value=value,
+                data_type="BOOLEAN",
+                comment=comment,
+            )
 
     def score(
         self,

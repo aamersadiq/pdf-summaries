@@ -57,6 +57,7 @@ x-app-environment: &app-environment
   SECTION_PAGES:
   LONG_DOC_PAGES:
   JUDGE_SAMPLE_RATE:
+  EVAL_THRESHOLDS_FILE:
   LANGFUSE_ENABLED:
   LANGFUSE_HOST:
   LANGFUSE_PUBLIC_KEY:
@@ -188,7 +189,8 @@ services:
         condition: service_healthy
 
   # `docker compose run --rm eval <command>`: the offline test set (`pdfsum eval ...`: add,
-  # draft-facts, sync-dataset). One-shot and behind a profile, so a plain `up` never starts it.
+  # draft-facts, sync-dataset, run, runs, accept). One-shot and behind a profile, so a plain
+  # `up` never starts it.
   # ./evals is the manifest and answer keys (in git); the dataset folder holds the PDFs.
   eval:
     <<: *app-image
@@ -202,12 +204,12 @@ services:
       - ./evals:/app/evals
       - ${EVAL_DATA_DIR:-./evals/dataset}:/data/eval
     depends_on:
-      # draft-facts writes every model call to llm_calls.
+      # draft-facts and run write every model call to llm_calls.
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-      # Drafting with Ollama needs the model; not required, so a Claude-only setup still runs.
+      # Ollama needs the model to draft or run; not required, so a Claude-only setup still runs.
       ollama-init:
         condition: service_completed_successfully
         required: false
@@ -321,6 +323,7 @@ services:
       SECTION_PAGES:
       LONG_DOC_PAGES:
       JUDGE_SAMPLE_RATE:
+      EVAL_THRESHOLDS_FILE:
       LANGFUSE_ENABLED:
       LANGFUSE_HOST:
       LANGFUSE_PUBLIC_KEY:

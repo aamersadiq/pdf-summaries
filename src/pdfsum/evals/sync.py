@@ -14,9 +14,8 @@ from typing import Any, NamedTuple
 from langfuse.api import DatasetItem, DatasetStatus, LangfuseAPI, NotFoundError
 from langfuse.api.core.request_options import RequestOptions
 
-from pdfsum.evals.cases import EvalCase, Facts
+from pdfsum.evals.cases import DATASET, EvalCase, Facts, item_id
 
-DATASET = "asx-summaries-eval"
 _MANAGED_BY = "pdfsum"
 _PAGE = 100
 _OPTIONS: RequestOptions = {"max_retries": 0, "timeout_in_seconds": 15}
@@ -32,10 +31,6 @@ class SyncReport(NamedTuple):
     archived: list[str]
     skipped: list[str]
     """Cases without an answer key: nothing was sent for them."""
-
-
-def item_id(case_id: str) -> str:
-    return f"{DATASET}-{case_id}"
 
 
 def sync_dataset(

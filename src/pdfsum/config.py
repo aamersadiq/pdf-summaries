@@ -70,6 +70,7 @@ class Settings(BaseSettings):
 
     # Evaluation
     judge_sample_rate: float = Field(default=0.05, ge=0, le=1)
+    eval_thresholds_file: Path = Path("config/eval_thresholds.yaml")
 
     # Tracing: self-hosted Langfuse
     langfuse_enabled: bool = True

@@ -122,11 +122,13 @@ def judge_coverage(
     *,
     prompt_version: str,
     prompts_dir: Path = Path("prompts"),
+    before_call: Callable[[str], None] | None = None,
 ) -> LLMResult[Coverage]:
     """Find which of the case's facts and traps are in ``summary`` (a text-only call).
 
     The model's ids are checked: an unknown id, or a fact both present and missing, raises
     ``SchemaError``. A fact it named in neither list counts as missing.
+    ``before_call`` gets the finished prompt just before the model is called.
     """
     template = load_prompt("judge_coverage", prompt_version, prompts_dir)
     traps = {f"trap-{n}": text for n, text in enumerate(facts.must_not_include, start=1)}
@@ -135,9 +137,12 @@ def judge_coverage(
         _block("MUST_NOT_INCLUDE", [{"id": i, "text": text} for i, text in traps.items()]),
         _block("SUMMARY", summary.model_dump()),
     )
+    prompt = "\n\n".join((template, *blocks))
+    if before_call is not None:
+        before_call(prompt)
     result = client.generate(
         kind="judge",
-        prompt="\n\n".join((template, *blocks)),
+        prompt=prompt,
         schema=CoverageAnswer,
         model=model,
     )

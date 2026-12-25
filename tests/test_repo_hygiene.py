@@ -40,6 +40,7 @@ STRAYS = (
     "evals/cases/results-001/source.PDF",
     "evals/.writing-ab12.tmp",
     "evals/cases/results-001/.writing-cd34.tmp",
+    "evals/reports/v1-claude-sonnet-5-5-20261225-1200.md",
 )
 
 
@@ -52,13 +53,20 @@ def test_stray_files_under_evals_cannot_be_committed() -> None:
     for name in STRAYS:
         done = subprocess.run(["git", "check-ignore", "-q", name], cwd=ROOT, check=False)
         assert done.returncode == 0, name
-    kept = subprocess.run(
-        ["git", "check-ignore", "-q", "evals/cases/results-001/facts.yaml"], cwd=ROOT, check=False
-    )
-    assert kept.returncode == 1
+    for name in ("evals/cases/results-001/facts.yaml", "evals/reports/.gitkeep"):
+        kept = subprocess.run(["git", "check-ignore", "-q", name], cwd=ROOT, check=False)
+        assert kept.returncode == 1, name
+
+
+def test_the_reports_folder_comes_with_the_clone() -> None:
+    """Docker would make a missing one as root, and the eval service could not write to it."""
+    if not (ROOT / ".git").exists():
+        pytest.skip("needs a git checkout")
+    assert (ROOT / "evals/reports/.gitkeep").is_file()
 
 
 def test_stray_files_under_evals_are_not_copied_into_an_image() -> None:
     lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "evals/**/*.[pP][dD][fF]" in lines
     assert "evals/**/.writing-*" in lines
+    assert "evals/reports" in lines

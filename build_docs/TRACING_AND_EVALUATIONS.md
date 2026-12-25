@@ -3,7 +3,7 @@
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
 Last updated: 2026-12-25
-Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, the online judge (§3.3), and human review (§4). **Still to come:** the test set (§3.4). Decisions made with the user are marked *(user)*.
+Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, the online judge (§3.3), human review (§4), and the test set with its gate (§3.4). **Still to come:** the first Claude run on the real test set, which confirms the limits. Decisions made with the user are marked *(user)*.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
@@ -90,7 +90,7 @@ Every score is also saved in Postgres, which is the official record; Langfuse is
 |---|---|---|
 | `summarise-document` | Each processing attempt of a document | Langfuse **session** = `document_id`, so retries and re-runs of one document sit together |
 | `judge-summary` | Each online judge grading (5% sample) | Same session as the document |
-| `eval-case` | Each test case within an eval run | The Langfuse experiment run |
+| `eval-case` | Each test case within an eval run | The Langfuse experiment (no session) |
 
 ### 2.2 Inside a `summarise-document` trace
 
@@ -141,6 +141,8 @@ If the worker process is killed outright, the steps already sent are in Langfuse
 **The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but with today's configuration it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), that neither the worker container nor a reviewer's browser can reach. Publishing MinIO's port would fix it; a reverse proxy on the existing web port might too (untested). *Open:* not decided.
 
 **Inside a `judge-summary` trace.** One trace per attempt to grade a summary, with one generation, `judge` (prompt, answer, tokens, cost, time). It has the same metadata as above, but `model` and `prompt_version` are the judge's, plus `document_trace_id`, the trace of the summary it graded. Its `outcome` is `graded`, `stopped` (the worker was told to stop before the call), `failed` (tag `failed`; `will_retry` says if another attempt follows) or `summary_changed` (level WARNING: the document was summarised again during the call). If the PDF was refused before the call, there is no generation. The `faithfulness` score is not here but on the document's trace, where the reviewer looks. That trace has ended by then, so a summary the judge takes down keeps its `outcome` of `published` and gets no `held-for-review` tag.
+
+**Inside an `eval-case` trace.** One trace per test case: `summarise` (as above), `checks` with the three results, then the generations `judge faithfulness` and `judge coverage` (a second one if the first answer was unusable). Its input is the dataset item's (`case_id`, `filename`, `sha256`, `pages`), its output the summary. Metadata: `case_id`, `reviewed`, `experiment` (the run's name), `provider`, `model`, `prompt_version`, `content_sha256`, `page_count` and `outcome`: `evaluated`, `failed` (with the reason) or `stopped` (the spending limit). The judge's generations carry the judge's own prompt version.
 
 ### 2.3 Postgres mirror
 
@@ -305,11 +307,23 @@ must_not_include:          # known traps
    - Draft calls are not traced in Langfuse.
 3. A person skims each draft, fixes it and sets `reviewed: true`. The limits are checked again when the file is read.
 4. `pdfsum eval sync-dataset`: mirrors the cases to a Langfuse dataset `asx-summaries-eval`, one item per case (id `asx-summaries-eval-<case_id>`; input `case_id`, `filename`, `sha256`, `pages`; expected output the facts; metadata says whether they are reviewed). Only what changed is sent. Cases without facts are skipped and listed. Our items whose case has left the manifest, or has lost its `facts.yaml`, are archived; they become active again when both are back. An invalid `facts.yaml` leaves its item as it was. PDFs are not sent.
-5. `pdfsum eval run [--provider anthropic|ollama]`. For every case it:
+5. `pdfsum eval run [--provider ollama|anthropic] [--max-cost-usd N]`.
+   - Ollama unless `--provider anthropic` is typed, whatever `LLM_PROVIDER` says. The provider, both models, the prompt versions, the number of cases and the usual number of calls are printed first.
+   - Nothing is run if an answer key is invalid, a PDF is missing or changed, a prompt or price is missing, or the database is not ready.
+
+   For every case, one at a time, it:
    1. summarises with the current prompt and model (a normal `summarise-document` path, traced as `eval-case`);
    2. runs the Layer 1 checks;
    3. runs the judge for **faithfulness**;
-   4. runs the judge for **coverage**: what share of `must_include` facts are present, and any `must_not_include` hits.
+   4. runs the judge for **coverage**: what share of `must_include` facts are present, and any `must_not_include` hits. A case without an answer key skips this.
+
+   A judge answer that is not usable is asked for once more. A case that still fails is recorded as an error with its reason, and the others go on. A PDF too large for one request of the provider is such an error, found before any call for it. Test summaries never touch `documents`, so none can be published or queued for review.
+6. `pdfsum eval runs`: the latest runs with their ids and results.
+7. `pdfsum eval accept <run_id> [--by <name>]`: makes a passed Claude run the baseline.
+
+**Spending limit.** `--max-cost-usd`, by default `max_cost_usd` (20) in `config/eval_thresholds.yaml`. A case costs very roughly US$0.10 to US$0.35, so 50 cases stay under it. Before each model call the run adds up what it has spent; once that has reached the limit it makes no more calls, and is recorded as failed and incomplete. A call already under way is not cut off, so the total can end slightly above the limit. A call that failed without an answer has no known cost. A Claude run is refused if `config/prices.yaml` has no price for one of its models.
+
+**Cost record.** Every call is an `llm_calls` row with the `test_case_id` and `eval_run_id`, written as soon as its case ends. If that fails, the run says so with the tokens and cost, stops, and fails.
 
 **How coverage is graded.** The judge sees only the summary and the facts, not the PDF. A fact is present only if the summary gives its meaning and all its listed figures. The judge's answer is checked, not trusted: an unknown id, or a fact marked both present and missing, is a schema error; a fact it doesn't mention counts as missing. Code works out `coverage` as present ÷ number of `must_include` facts.
 
@@ -319,20 +333,27 @@ must_not_include:          # known traps
 | Average faithfulness | ≥ 4.5 |
 | Lowest faithfulness on any case | ≥ 3 |
 | Average coverage | ≥ 0.85 |
-| Format and numbers checks | 100% pass (`unverifiable` excluded) |
+| Format and numbers checks | 100% pass (`unverifiable` excluded). Tone is reported, not gated |
 | `must_not_include` hits | 0 |
-| Against the last accepted run | no measure worse by more than 0.1 (coverage 0.02) |
-| Provider | anthropic: **only Claude runs can pass** |
+| Against the last accepted run | no measure worse by more than 0.1 (coverage 0.02); exactly that much is allowed |
+| Reviewed cases | ≥ 30 (`min_reviewed_cases`), none with an error |
+| Cases run | every case of the manifest |
+| Provider | anthropic, for summaries and judge: **only Claude runs can pass** |
+
+A measure with nothing to measure counts as a fail, never as a pass. A local run ends as "TRIAL RUN (cannot pass: only Claude runs count)", with all measures shown.
+
+**Comparing with the last accepted run.** Only on cases that both runs measured, with a checked answer key and the same PDF and facts (by hash), and only if the judge model and judge prompt version are the same. Otherwise the comparison is left out and the report says why. "Every measure" includes the lowest faithfulness: as it is a whole number, one mark lower on the worst shared case fails.
 
 All thresholds are in `config/eval_thresholds.yaml`. Changing a threshold is a code change and needs review like any other.
 
 **Results**
-- **Postgres:** an `eval_runs` row (aggregate scores, `passed`) and `eval_results` rows per case and check.
+- **Postgres:** an `eval_runs` row, written at the start and completed at the end (so an interrupted run shows as unfinished), and `eval_results` rows per case and check. ARCHITECTURE.md §4 has the columns.
 - **Langfuse:**
-  - the run is an experiment named `<prompt_version>-<model>-<YYYYMMDD-HHMM>`, with per-case scores;
+  - the run is an experiment on the dataset, named `<prompt_version>-<model>-<YYYYMMDD-HHMM>` (UTC; `-2` and so on if two start in the same minute), with per-case scores. Its id is the run's id. Characters a file name cannot have become `-`;
+  - our code runs the cases and Langfuse only shows them. Langfuse 4 has no call to create a run: the `eval-case` traces carry the experiment's attributes (`langfuse.experiment.*`), the ones the SDK's own `run_experiment` sets. Run `eval sync-dataset` first, or the experiment is shown without its dataset (`eval_dataset_missing` is logged);
   - a `gate_passed` score (true or false) on the run *(user)*, whose comment says which thresholds failed.
-- **Report:** `evals/reports/<run>.md`, with a summary table, failing cases and the change against the last accepted run.
-- **Accepting a run:** a passing Claude run becomes the new baseline with `pdfsum eval accept <run>`, which records who accepted it and when.
+- **Report:** `evals/reports/<run>.md`, not in git: the result and why, a table of each measure with its limit, each case with what was wrong, the cases with unchecked answer keys apart, the change against the last accepted run, cost and time. If it cannot be written, the result in Postgres stands.
+- **Accepting a run:** a passing Claude run becomes the new baseline with `pdfsum eval accept <run_id>`, which records who accepted it and when. The run accepted last is the baseline. Accepting twice changes nothing.
 - **When to run:**
   - every prompt or model change;
   - before each release;
@@ -406,7 +427,7 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 
 ## 5. Score catalogue
 
-Every score in Langfuse is also stored in Postgres (`eval_results`), except `review_decision`, which is stored on `documents`.
+Every score in Langfuse is also stored in Postgres (`eval_results`), except `review_decision`, which is stored on `documents`, and `gate_passed`, which is on `eval_runs`. The three check scores are on each eval case too.
 
 | Score | Type | Values | Attached to | Checker type (set by) |
 |---|---|---|---|---|
@@ -416,7 +437,7 @@ Every score in Langfuse is also stored in Postgres (`eval_results`), except `rev
 | `faithfulness` | numeric | 1–5 | document trace / eval case | LLM judge (Layers 2–3) |
 | `coverage` | numeric | 0–1 | eval case | LLM judge (Layer 3) |
 | `must_not_include_hits` | numeric | count | eval case | LLM judge (Layer 3) |
-| `gate_passed` | boolean | true/false | eval experiment run | Programmatic (the gate rule in code, `pdfsum eval run`) |
+| `gate_passed` | boolean | true/false | eval experiment run | Programmatic (the gate rule in code, `pdfsum eval run`). Its comment is always there: the reasons, or "Every limit holds." |
 | `review_decision` | categorical | approve / reject / rerun | document trace | Human judge (reviewer, Langfuse UI or CLI) |
 
 Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds. A check that passed has no comment.
@@ -442,7 +463,7 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share, from 0 (only scanned PDFs) to 1 (every summary) |
 | `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git). In Compose it is `/data/eval`; the host folder is `EVAL_DATA_DIR` |
 | `DRAFT_PROMPT_VERSION` | `v1` | Version of the `draft_facts` prompt |
-| `config/eval_thresholds.yaml` | see §3.4 | Gate thresholds |
+| `EVAL_THRESHOLDS_FILE` | `config/eval_thresholds.yaml` | Gate thresholds and the default spending limit, see §3.4 |
 | `config/tone_denylist.txt` | see §3.2 | Advice and opinion words |
 | `config/prices.yaml` | per model | Cost calculation |
 
@@ -459,7 +480,9 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | Adding to the queue fails, or its answer is lost | `review_queued_at` stays empty; the next sync looks in the queue and adds it only if it is not there |
 | Worker told to stop | It starts no new call to Langfuse: a summary held just then is queued by the first sync after the next start |
 | Review queue missing | Logged at each sync; held summaries are queued once it exists |
-| Langfuse down during `eval run` | The run finishes; results go to Postgres and the report; a warning says Langfuse wasn't updated |
+| Langfuse down, failing or hanging during `eval run` | The run finishes with the same result, at most about 12 s later; results go to Postgres and the report; `langfuse_unavailable` is logged |
+| Spending limit reached, or a cost that cannot be recorded, during `eval run` | No more calls are made; the run is recorded as failed and incomplete |
+| `eval run` interrupted, or its result cannot be saved | The run shows as unfinished and can never be accepted |
 | Judge call fails (online) | Retried later; the document is unaffected |
 | Judge call fails (eval run) | That case is marked `error`; the run fails the gate (it can't pass with missing cases) |
 | Scanned PDF | Numbers check `unverifiable`; always judged |
@@ -484,4 +507,5 @@ Settled in Task 4.2 (same versions, run against the server unless noted):
 
 Still open:
 
+- **Eval runs as experiments:** the attributes were checked against the SDK 5.3.0 and the code of server 4.101.0, not yet with a real run. Look at the first `eval run` in Langfuse.
 - How well the **local judge** (the local model, `lfm3-vl:2b-q4_K_M` by default) agrees with the Claude judge. This is for information only; it never gates.

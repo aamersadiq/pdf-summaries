@@ -27,10 +27,22 @@ Outcome = Literal[
     "graded",
     "summary_changed",
     "stopped",
+    "evaluated",
 ]
-"""How an attempt ended. ``failed`` and ``held`` also tag the trace. The last three are the
-judge's: ``summary_changed`` means the grade was for an older summary, ``stopped`` that the
-worker was told to stop before the call."""
+"""How an attempt ended. ``failed`` and ``held`` also tag the trace. ``graded``,
+``summary_changed`` (the grade was for an older summary) and ``stopped`` (the worker was told to
+stop before the call) are the online judge's. ``evaluated`` is a test case that was measured; one
+that an eval run did not finish is ``stopped`` too."""
+
+
+class Experiment(NamedTuple):
+    """One eval run as Langfuse shows it: a run on a dataset, with a trace per case."""
+
+    id: str
+    name: str
+    dataset_id: str | None
+    """None when nothing is traced, or when the dataset could not be found."""
+    metadata: dict[str, str]
 
 
 class ReviewScore(NamedTuple):
@@ -161,6 +173,35 @@ class Tracer(Protocol):
         ``model`` and ``prompt_version`` are the judge's."""
         ...
 
+    def experiment(
+        self, *, dataset: str, experiment_id: str, name: str, metadata: dict[str, str]
+    ) -> Experiment:
+        """Describe an eval run for ``eval_case_trace``. Waits a few seconds at most."""
+        ...
+
+    def eval_case_trace(
+        self,
+        *,
+        experiment: Experiment,
+        case_id: str,
+        item_id: str,
+        item_input: dict[str, Any],
+        expected_output: Any,
+        reviewed: bool,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+    ) -> AbstractContextManager[TraceHandle]:
+        """One trace for one test case, linked to its dataset item and the experiment."""
+        ...
+
+    def score_experiment(
+        self, experiment: Experiment, *, name: str, value: bool, comment: str | None = None
+    ) -> None:
+        """Send a score of the whole eval run in the background."""
+        ...
+
     def score(
         self,
         *,
@@ -285,6 +326,32 @@ class NoopTracer:
         original_name: str = "",
     ) -> AbstractContextManager[TraceHandle]:
         return nullcontext(NOOP_HANDLE)
+
+    def experiment(
+        self, *, dataset: str, experiment_id: str, name: str, metadata: dict[str, str]
+    ) -> Experiment:
+        return Experiment(experiment_id, name, None, metadata)
+
+    def eval_case_trace(
+        self,
+        *,
+        experiment: Experiment,
+        case_id: str,
+        item_id: str,
+        item_input: dict[str, Any],
+        expected_output: Any,
+        reviewed: bool,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+    ) -> AbstractContextManager[TraceHandle]:
+        return nullcontext(NOOP_HANDLE)
+
+    def score_experiment(
+        self, experiment: Experiment, *, name: str, value: bool, comment: str | None = None
+    ) -> None:
+        return None
 
     def score(
         self,

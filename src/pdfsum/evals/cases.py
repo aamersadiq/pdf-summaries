@@ -7,6 +7,8 @@ Both are edited by people, so every problem is a ``CasesError`` that names the f
 what is wrong. Saving never leaves a half-written file.
 """
 
+import hashlib
+import json
 import os
 import re
 import tempfile
@@ -22,6 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pdfsum.pipeline.files import sha256_file
 
 EVALS_DIR = Path("evals")
+DATASET = "asx-summaries-eval"
+"""The test set's name in Langfuse."""
 
 SHORT_DOC_MAX_FACTS = 8
 LONG_DOC_MAX_FACTS = 20
@@ -110,6 +114,17 @@ class EvalCase(BaseModel):
         return value
 
 
+def item_id(case_id: str) -> str:
+    """The case's item in the Langfuse dataset. Ids are unique per project, hence the prefix."""
+    return f"{DATASET}-{case_id}"
+
+
+def facts_sha256(facts: Facts) -> str:
+    """Names the content of an answer key. Comments, layout and ``reviewed`` do not count."""
+    content = facts.model_dump(exclude={"reviewed"})
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
 def facts_path(case_id: str, evals_dir: Path = EVALS_DIR) -> Path:
     if not _CASE_ID.fullmatch(case_id):
         raise CasesError(f"{case_id!r} is not a valid case_id.")
@@ -169,7 +184,7 @@ def load_manifest(path: Path) -> list[EvalCase]:
 
 
 def save_manifest(path: Path, cases: Sequence[EvalCase]) -> None:
-    _write_atomic(path, _MANIFEST_HEADER + _dump([case.model_dump() for case in cases]))
+    write_atomic(path, _MANIFEST_HEADER + _dump([case.model_dump() for case in cases]))
 
 
 def load_facts(case: EvalCase, evals_dir: Path = EVALS_DIR, *, long_doc_pages: int) -> Facts | None:
@@ -202,7 +217,7 @@ def save_facts(facts: Facts, evals_dir: Path = EVALS_DIR, *, header: Sequence[st
     # One line each: a line break inside a comment would end the comment.
     comments = "".join(f"# {' '.join(line.split())}\n" for line in header)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write_atomic(path, comments + _dump(facts.model_dump()))
+    write_atomic(path, comments + _dump(facts.model_dump()))
     return path
 
 
@@ -231,7 +246,7 @@ def _dump(data: Any) -> str:
     return yaml.dump(data, Dumper=_NoAliases, sort_keys=False, allow_unicode=True, width=100)
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str) -> None:
     """Write beside the target, then swap it in: the target is always whole."""
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=".writing-", suffix=".tmp")
     temporary = Path(name)

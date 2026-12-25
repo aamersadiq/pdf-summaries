@@ -15,6 +15,7 @@ build_docs/*
 !build_docs/ARCHITECTURE.md
 data
 evals/dataset
+evals/reports
 evals/**/*.[pP][dD][fF]
 evals/**/.writing-*
 .idea

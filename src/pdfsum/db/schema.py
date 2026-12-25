@@ -155,8 +155,11 @@ llm_calls = Table(
     Column("langfuse_observation_id", Text),
     # The case of the offline test set a call was made for; such a call has no document.
     Column("test_case_id", Text),
+    # The eval run a call was made in, if any.
+    Column("eval_run_id", UUID(as_uuid=True), ForeignKey("eval_runs.id")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
     Index("ix_llm_calls_document_id", "document_id"),
+    Index("ix_llm_calls_eval_run_id", "eval_run_id"),
 )
 
 eval_runs = Table(
@@ -170,7 +173,20 @@ eval_runs = Table(
     Column("started_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
     Column("finished_at", DateTime(timezone=True)),
     Column("aggregate_scores", JSONB),
+    # Null until the run has ended: an interrupted run never shows as passed or failed.
     Column("passed", Boolean),
+    Column("run_name", Text),
+    Column("provider", Text),
+    Column("judge_model", Text),
+    Column("judge_prompt_version", Text),
+    Column("report_path", Text),
+    Column("thresholds", JSONB),  # the limits this run was held to
+    Column("cases", JSONB),  # per case: case_id, reviewed, pdf_sha256, facts_sha256
+    Column("reasons", JSONB),  # why it did not pass; [] when it did
+    # Set by `pdfsum eval accept`. The run accepted last is the baseline.
+    Column("accepted_by", Text),
+    Column("accepted_at", DateTime(timezone=True)),
+    Index("uq_eval_runs_run_name", "run_name", unique=True),
 )
 
 eval_results = Table(

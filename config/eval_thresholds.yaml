@@ -1,0 +1,34 @@
+# The limits of the evaluation gate (`pdfsum eval run`). Every one of them must hold.
+# Changing a limit is a code change: it is reviewed like any other
+# (build_docs/TRACING_AND_EVALUATIONS.md, section 3.4).
+
+# The fewest cases with a checked answer key (reviewed: true) that are enough evidence.
+min_reviewed_cases: 30
+
+# The judge's score for "every claim is in the PDF", 1 to 5.
+avg_faithfulness: 4.5
+min_faithfulness: 3        # the lowest score any one case may have
+
+# The share of the answer keys' facts that the summaries include, 0 to 1.
+avg_coverage: 0.85
+
+# The share of summaries that pass the automatic checks, 0 to 1. A PDF with no text to check
+# the numbers against is left out of the numbers rate.
+format_pass_rate: 1.0
+numbers_pass_rate: 1.0
+
+# How often a summary may say something its answer key forbids.
+max_must_not_include_hits: 0
+
+# How much worse than the last accepted run each measure may be. Exactly this much is allowed.
+max_drop:
+  avg_faithfulness: 0.1
+  min_faithfulness: 0.1
+  avg_coverage: 0.02
+  format_pass_rate: 0.1
+  numbers_pass_rate: 0.1
+
+# The spending limit of one run in US dollars, unless --max-cost-usd says otherwise. No model
+# call is made once this much is spent. A case costs very roughly US$0.10 to US$0.35 (one Claude
+# Sonnet call and two Claude Opus calls on a PDF of up to 10 pages), so 50 cases stay under it.
+max_cost_usd: 20

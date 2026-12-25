@@ -30,6 +30,9 @@ evals/dataset/*
 !evals/dataset/incoming/
 evals/dataset/incoming/*
 !evals/dataset/incoming/.gitkeep
+# Reports of eval runs. Postgres is the record; a report can hold text of a real announcement.
+evals/reports/*
+!evals/reports/.gitkeep
 # A PDF put anywhere else under evals/, and what a stopped save leaves behind.
 evals/**/*.[pP][dD][fF]
 evals/**/.writing-*

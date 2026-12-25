@@ -130,7 +130,23 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker compose run --rm eval sync-dataset
    ```
 
-`run` also starts the services the command may need (Langfuse, and Ollama's model pull when the `ollama` profile is on). `add` needs none of them, and `--no-deps` skips that: `docker compose run --rm --no-deps eval add ...`. With `COMPOSE_PROFILES` empty, Ollama is not running: use `--provider anthropic`.
+5. **Run the test set.** It summarises every case with the current prompt and model, has each summary checked and judged, and says if the change passes:
+
+   ```powershell
+   docker compose run --rm eval run                        # free, local Ollama: a trial, it can never pass
+   docker compose run --rm eval run --provider anthropic   # paid, Claude
+   ```
+
+   It prints the models and the usual number of calls first. A paid run makes no more calls once US$20 is spent; `--max-cost-usd 5` sets another limit. The result, with the reasons, is in `evals/reports/<run>.md`. The exit code is 0 for passed and 1 for anything else. To pass, at least 30 cases need a checked answer key; the limits are in `config/eval_thresholds.yaml`.
+
+6. **Accept a run** that passed. Later runs are compared with it:
+
+   ```powershell
+   docker compose run --rm eval runs                          # lists the runs and their ids
+   docker compose run --rm eval accept <run_id> --by <name>
+   ```
+
+`docker compose run` also starts the services the command may need (Langfuse, and Ollama's model pull when the `ollama` profile is on). `add` needs none of them, and `--no-deps` skips that: `docker compose run --rm --no-deps eval add ...`. With `COMPOSE_PROFILES` empty, Ollama is not running: use `--provider anthropic`.
 
 On Linux, a folder of your own in `EVAL_DATA_DIR` must exist, with an `incoming/` folder, and be writable by `APP_UID`/`APP_GID`. The default folders come with the clone.
 

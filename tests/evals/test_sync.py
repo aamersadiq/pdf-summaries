@@ -6,8 +6,8 @@ from typing import Any, cast
 import pytest
 from langfuse.api import LangfuseAPI, NotFoundError
 
-from pdfsum.evals.cases import EvalCase, FactItem, Facts
-from pdfsum.evals.sync import DATASET, sync_dataset
+from pdfsum.evals.cases import DATASET, EvalCase, FactItem, Facts
+from pdfsum.evals.sync import sync_dataset
 
 
 class FakeLangfuse:

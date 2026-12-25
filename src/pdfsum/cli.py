@@ -17,6 +17,7 @@ from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
+from pdfsum.evals import gate_commands  # noqa: F401 - adds run, runs and accept to eval_app
 from pdfsum.evals.commands import eval_app
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import init_env as write_env

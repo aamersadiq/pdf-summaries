@@ -403,7 +403,8 @@ def _log_stored(stored: _Stored, answer: _Answer, review_state: str | None) -> N
 # --- in words ---
 
 
-def _unsupported(claims: list[str]) -> str | None:
+def describe_unsupported(claims: list[str]) -> str | None:
+    """The unsupported claims in words (a score's comment). None if there are none."""
     return f"Not supported by the PDF: {'; '.join(claims)}" if claims else None
 
 
@@ -416,7 +417,7 @@ def _post_score(tracer: Tracer, claim: JudgeClaim, grade: Faithfulness) -> None:
             trace_id=claim.trace_id,
             name=FAITHFULNESS,
             value=float(grade.faithfulness),
-            comment=_unsupported(grade.unsupported_claims),
+            comment=describe_unsupported(grade.unsupported_claims),
         )
     except Exception as exc:
         log.warning("scores_not_posted", stage="judge", error=f"{type(exc).__name__}: {exc}")
@@ -428,7 +429,7 @@ def describe_grade(details: dict[str, Any], score: int | None) -> list[str]:
     if score is None:
         return [f"not graded: {details.get('reason')} {by}"]
     lines = [f"{score} out of 5 {by}"]
-    if claims := _unsupported(details.get("unsupported_claims") or []):
+    if claims := describe_unsupported(details.get("unsupported_claims") or []):
         lines.append(claims)
     if tone := details.get("tone_issues"):
         lines.append(f"Tone: {'; '.join(tone)}")

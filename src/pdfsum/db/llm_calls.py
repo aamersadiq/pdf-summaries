@@ -106,10 +106,17 @@ def record_case_calls(
     calls: list[CallRecord],
     prompt_version: str,
     prices: Prices,
+    *,
+    eval_run_id: UUID | None = None,
 ) -> None:
     """Insert one row per call made for a case of the test set (there is no document)."""
     rows = [
-        {"test_case_id": test_case_id, **call_row(call, prompt_version, prices)} for call in calls
+        {
+            "test_case_id": test_case_id,
+            "eval_run_id": eval_run_id,
+            **call_row(call, prompt_version, prices),
+        }
+        for call in calls
     ]
     if rows:
         conn.execute(insert(llm_calls), rows)
@@ -122,7 +129,7 @@ def database_problem(engine: Engine) -> str | None:
     """
     try:
         with engine.connect() as conn:
-            conn.execute(select(llm_calls.c.test_case_id).limit(0))
+            conn.execute(select(llm_calls.c.test_case_id, llm_calls.c.eval_run_id).limit(0))
     except ProgrammingError:
         return "The database is not migrated. Run `docker compose run --rm migrate`."
     except SQLAlchemyError as exc:

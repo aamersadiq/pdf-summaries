@@ -13,7 +13,7 @@ from uuid import UUID
 
 import pytest
 from langfuse import LangfuseGeneration, LangfuseSpan
-from langfuse.api import ScoreSource
+from langfuse.api import NotFoundError, ScoreSource
 from opentelemetry import trace as otel_trace
 from structlog.testing import capture_logs
 from tests.tracing.helpers import (
@@ -31,7 +31,7 @@ from tests.tracing.helpers import (
 from pdfsum.llm.base import CallMeta, Usage
 from pdfsum.tracing import langfuse_tracer
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer
-from pdfsum.tracing.tracer import TraceHandle, Tracer
+from pdfsum.tracing.tracer import Experiment, TraceHandle, Tracer
 
 DOC = UUID("11111111-2222-3333-4444-555555555555")
 SHA = "ab" * 32
@@ -63,6 +63,21 @@ def _judge_trace(tracer: Tracer) -> AbstractContextManager[TraceHandle]:
         prompt_version="v3",
         sha256=SHA,
         original_name="BHP.pdf",
+    )
+
+
+def _eval_trace(tracer: Tracer, experiment: Experiment) -> AbstractContextManager[TraceHandle]:
+    return tracer.eval_case_trace(
+        experiment=experiment,
+        case_id="results-001",
+        item_id="asx-summaries-eval-results-001",
+        item_input={"case_id": "results-001"},
+        expected_output={"must_include": []},
+        reviewed=True,
+        provider="anthropic",
+        model=MODEL,
+        prompt_version="v1",
+        sha256=SHA,
     )
 
 
@@ -120,6 +135,72 @@ def test_judge_trace_is_apart_but_in_the_same_session(rec: Recorder) -> None:
     }
     assert {k: meta(judge, k) for k in expected} == expected
     assert tags(judge) == ["provider:anthropic"]
+
+
+def test_eval_case_trace_is_an_item_of_the_experiment(rec: Recorder) -> None:
+    """The attributes are how Langfuse 4 knows an experiment; there is no call to make one."""
+    datasets = SimpleNamespace(get=lambda name, request_options: SimpleNamespace(id=f"id-{name}"))
+    client: Any = rec.client
+    client.api = SimpleNamespace(datasets=datasets)
+    experiment = rec.tracer.experiment(
+        dataset="set", experiment_id="run-id", name="v1-model-1", metadata={"model": MODEL}
+    )
+    assert experiment.dataset_id == "id-set"
+    with _eval_trace(rec.tracer, experiment) as trace:
+        with trace.span("summarise") as step:
+            step.generation("single", model="m", prompt="p").succeed(result(), Decimal(0))
+        trace.generation("judge", model="j", prompt="p", prompt_version="v7").fail("e", "E")
+        trace.finish("evaluated")
+
+    spans = rec.spans()
+    root = rec.one("eval-case")
+    assert root.parent is None and len(spans) == 4
+    prefix = "langfuse.experiment."
+    for span in spans:
+        assert attr(span, f"{prefix}id") == "run-id"
+        assert attr(span, f"{prefix}name") == "v1-model-1"
+        assert attr(span, f"{prefix}dataset.id") == "id-set"
+        assert attr(span, f"{prefix}item.id") == "asx-summaries-eval-results-001"
+        assert attr(span, f"{prefix}item.root_observation_id") == f"{root.context.span_id:016x}"
+        assert attr(span, "langfuse.environment") == "sdk-experiment"
+        assert attr(span, "session.id") is None
+    assert json.loads(attr(root, f"{prefix}item.expected_output")) == {"must_include": []}
+    assert meta(rec.one("judge"), "prompt_version") == "v7"
+    assert meta(rec.one("single"), "prompt_version") == "v1"
+
+    with _trace(rec.tracer):
+        pass
+    assert attr(rec.one("summarise-document"), f"{prefix}id") is None
+
+
+def test_an_experiment_score_goes_on_the_run(rec: Recorder) -> None:
+    experiment = Experiment("run-id", "n", None, {})
+    rec.tracer.score_experiment(experiment, name="gate_passed", value=False, comment="why")
+    (score,) = rec.scores
+    assert (score["dataset_run_id"], score["value"], score["comment"]) == ("run-id", False, "why")
+    assert score["data_type"] == "BOOLEAN" and "trace_id" not in score
+
+
+def test_a_dataset_that_is_not_there_is_said_once(rec: Recorder) -> None:
+    def missing(name: str, request_options: Any) -> None:
+        raise NotFoundError(body="no")
+
+    client: Any = rec.client
+    client.api = SimpleNamespace(datasets=SimpleNamespace(get=missing))
+    with capture_logs() as logs:
+        made = rec.tracer.experiment(dataset="d", experiment_id="e", name="n", metadata={})
+    assert made.dataset_id is None
+    assert [e["event"] for e in logs] == ["eval_dataset_missing"]
+
+
+def test_a_hanging_dataset_lookup_is_left_behind() -> None:
+    rec = Recorder(wait_seconds=0.2)
+    client: Any = rec.client
+    slow = SimpleNamespace(get=lambda *a, **k: time.sleep(3))
+    client.api = SimpleNamespace(datasets=slow)
+    started = time.monotonic()
+    made = rec.tracer.experiment(dataset="d", experiment_id="e", name="n", metadata={})
+    assert made.dataset_id is None and time.monotonic() - started < 2
 
 
 def test_trace_ids_are_random_even_for_the_same_attempt(rec: Recorder) -> None:
@@ -280,6 +361,12 @@ def _use_everything(tracer: Tracer) -> None:
     with _judge_trace(tracer) as judging:
         judging.generation("judge", model="m", prompt="p").fail("e", "E")
         judging.finish("failed", error="e")
+    experiment = tracer.experiment(dataset="d", experiment_id="e", name="n", metadata={})
+    assert experiment == Experiment("e", "n", None, {})
+    with _eval_trace(tracer, experiment) as evaluating:
+        evaluating.generation("judge", model="m", prompt="p").fail("e", "E")
+        evaluating.finish("evaluated")
+    tracer.score_experiment(experiment, name="gate_passed", value=False)
     tracer.score(trace_id="a" * 32, name="format", value=True)
     assert tracer.add_to_review_queue("a" * 32) is False
     assert tracer.queued_traces(datetime.now(UTC)) is None
@@ -297,6 +384,8 @@ def test_every_method_survives_a_broken_sdk() -> None:
     assert {
         "document_trace",
         "judge_trace",
+        "experiment",
+        "eval_case_trace",
         "score",
         "add_to_review_queue",
         "review_decisions_since",
