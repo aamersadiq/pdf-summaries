@@ -30,6 +30,7 @@ from pdfsum.config import Settings
 from pdfsum.llm import deadline
 from pdfsum.llm.base import (
     CallKind,
+    CallMeta,
     LLMResult,
     LLMTimeoutError,
     PdfInput,
@@ -108,25 +109,28 @@ class AnthropicClient:
         raw = "".join(b.text for b in response.content if b.type == "text")
         if response.stop_reason == "refusal":
             raise PermanentLLMError("refusal")
+        usage = Usage(
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+            response.usage.cache_read_input_tokens or 0,
+        )
+        call = CallMeta(
+            usage, model, self.provider, latency_ms, getattr(response, "_request_id", None)
+        )
         if response.stop_reason == "max_tokens":
-            raise SchemaError(raw, "the answer was cut off at the output token limit")
+            raise SchemaError(raw, "the answer was cut off at the output token limit", call=call)
         try:
             parsed = schema.model_validate_json(raw)
         except ValidationError as exc:
-            raise SchemaError(raw, str(exc)) from exc
-        usage = response.usage
+            raise SchemaError(raw, str(exc), call=call) from exc
         return LLMResult(
             parsed=parsed,
             raw=raw,
-            usage=Usage(
-                usage.input_tokens,
-                usage.output_tokens,
-                usage.cache_read_input_tokens or 0,
-            ),
-            latency_ms=latency_ms,
-            model=model,
-            provider=self.provider,
-            request_id=getattr(response, "_request_id", None),
+            usage=call.usage,
+            latency_ms=call.latency_ms,
+            model=call.model,
+            provider=call.provider,
+            request_id=call.request_id,
         )
 
     def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:

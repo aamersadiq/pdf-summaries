@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple, Protocol
 from uuid import UUID
 
-from pdfsum.llm.base import LLMResult
+from pdfsum.llm.base import CallMeta, LLMResult
 
 Outcome = Literal["published", "held", "duplicate", "failed", "claim_lost"]
 """How an attempt ended. ``failed`` and ``held`` also tag the trace."""
@@ -54,7 +54,17 @@ class GenerationHandle(Protocol):
 
     def succeed(self, result: LLMResult[Any], cost_usd: Decimal) -> None: ...
 
-    def fail(self, error: str, error_type: str, output: str | None = None) -> None: ...
+    def fail(
+        self,
+        error: str,
+        error_type: str,
+        output: str | None = None,
+        *,
+        call: CallMeta | None = None,
+        cost_usd: Decimal | None = None,
+    ) -> None:
+        """``call`` and ``cost_usd``: what a failed call used, if the model answered."""
+        ...
 
 
 class SpanHandle(Protocol):
@@ -192,7 +202,15 @@ class NoopHandle:
     def succeed(self, result: LLMResult[Any], cost_usd: Decimal) -> None:
         return None
 
-    def fail(self, error: str, error_type: str, output: str | None = None) -> None:
+    def fail(
+        self,
+        error: str,
+        error_type: str,
+        output: str | None = None,
+        *,
+        call: CallMeta | None = None,
+        cost_usd: Decimal | None = None,
+    ) -> None:
         return None
 
     def attach_pdf(self, path: Path) -> None:

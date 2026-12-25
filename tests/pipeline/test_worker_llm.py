@@ -20,6 +20,7 @@ from pdfsum.db.documents import Claimed
 from pdfsum.db.schema import eval_results, llm_calls
 from pdfsum.llm.base import (
     CallKind,
+    CallMeta,
     LLMResult,
     PdfInput,
     PermanentLLMError,
@@ -152,6 +153,29 @@ def test_failed_call_recorded_with_error(db: Engine, real: Settings) -> None:
     assert call.error == "the request timed out"
     assert call.outcome == "TransientLLMError"
     assert (call.model, call.cost_usd, call.input_tokens) == (MODEL, Decimal("0"), 0)
+
+
+def test_schema_failed_calls_are_recorded_with_their_cost(db: Engine, real: Settings) -> None:
+    """A rejected answer was still paid for: tokens, cost and time are written."""
+    _drop(real)
+    call = CallMeta(Usage(1000, 200, 0), MODEL, "anthropic", 900, "req_bad")
+    script: list[BaseModel | LLMResult[Any] | Exception] = [
+        SchemaError("{", "cut off", call=call),
+        SchemaError("{", "cut off", call=call),
+    ]
+    worker, _ = _worker(real, db, FakeLLMClient(script))
+
+    _run_once(worker)
+
+    (row,) = all_rows(db)
+    assert row["status"] == "pending"
+    calls = _calls(db, row["id"])
+    assert [(c.outcome, c.error) for c in calls] == [("SchemaError", "cut off")] * 2
+    for c in calls:
+        assert (c.input_tokens, c.output_tokens, c.latency_ms) == (1000, 200, 900)
+        assert (c.cost_usd, c.provider_request_id) == (Decimal("0.004000"), "req_bad")
+    assert (row["total_input_tokens"], row["total_output_tokens"]) == (2000, 400)
+    assert row["total_cost_usd"] == Decimal("0.0080")
 
 
 def test_calls_are_recorded_when_the_document_fails_for_good(db: Engine, real: Settings) -> None:

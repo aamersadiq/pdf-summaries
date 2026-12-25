@@ -16,6 +16,7 @@ from pdfsum.llm.base import (
     PermanentLLMError,
     SchemaError,
     TransientLLMError,
+    Usage,
 )
 from pdfsum.llm.ollama_client import OllamaClient
 from pdfsum.summarise.schema import Summary
@@ -141,6 +142,21 @@ def test_ollama_done_reason_length_is_schema_error(pdf: Path) -> None:
     with pytest.raises(SchemaError) as info:
         _generate(_client(server), pdf)
     assert info.value.raw == '{"headline": "cut'
+
+
+@pytest.mark.parametrize(
+    ("text", "done_reason"), [("nope", "stop"), ('{"headline": "cut', "length")]
+)
+def test_ollama_schema_error_says_what_the_call_used(
+    pdf: Path, text: str, done_reason: str
+) -> None:
+    reply = _reply(text, done_reason=done_reason, prompt_eval_count=900, eval_count=40)
+    with pytest.raises(SchemaError) as info:
+        _generate(_client(Server(reply)), pdf)
+    call = info.value.call
+    assert call is not None
+    assert call.usage == Usage(900, 40, 0)
+    assert call.provider == "ollama" and call.latency_ms >= 0
 
 
 def test_ollama_prompt_overflowing_context_is_too_large(pdf: Path) -> None:

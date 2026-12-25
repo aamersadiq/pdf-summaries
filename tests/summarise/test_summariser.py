@@ -11,6 +11,7 @@ from structlog.testing import capture_logs
 from pdfsum.config import Settings
 from pdfsum.llm.base import (
     CallKind,
+    CallMeta,
     LLMResult,
     PdfInput,
     PermanentLLMError,
@@ -311,6 +312,13 @@ def test_failed_calls_are_attached_to_a_transient_error() -> None:
     calls = caught.value.calls
     assert [(c.kind, c.result, c.model) for c in calls] == [("single", None, "m")] * 2
     assert [c.error for c in calls] == ["e1", "e2"]
+
+
+def test_a_schema_failed_call_keeps_what_it_used() -> None:
+    call = CallMeta(Usage(100, 20, 0), "m", "anthropic", 700, "req_9")
+    fake = FakeLLMClient([SchemaError("a", "e1", call=call), summary()])
+    out = summarise_document(PDF, 5, fake, "m", make_settings())
+    assert [c.failed_call for c in out.calls] == [call, None]
 
 
 def test_failed_calls_are_attached_to_a_permanent_error() -> None:

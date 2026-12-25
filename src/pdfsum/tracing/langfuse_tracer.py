@@ -43,7 +43,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
 from pdfsum.config import Settings
-from pdfsum.llm.base import LLMResult
+from pdfsum.llm.base import CallMeta, LLMResult, Usage
 from pdfsum.review.service import REVIEW_SCORE
 from pdfsum.tracing.langfuse_setup import NO_RETRY, PAGE, find_queue
 from pdfsum.tracing.tracer import (
@@ -132,6 +132,14 @@ class _Attempt:
         self.sha256 = sha256
 
 
+def _usage_details(usage: Usage) -> dict[str, int]:
+    return {
+        "input": usage.input_tokens,
+        "output": usage.output_tokens,
+        "cache_read_input_tokens": usage.cache_read_tokens,
+    }
+
+
 class _Generation:
     def __init__(self, observation: LangfuseGeneration) -> None:
         self._observation = observation
@@ -143,23 +151,31 @@ class _Generation:
             self._observation.update(
                 output=result.raw,
                 model=result.model,
-                usage_details={
-                    "input": result.usage.input_tokens,
-                    "output": result.usage.output_tokens,
-                    "cache_read_input_tokens": result.usage.cache_read_tokens,
-                },
+                usage_details=_usage_details(result.usage),
                 cost_details={"total": float(cost_usd)},
                 metadata={"provider_request_id": result.request_id},
             )
         self._end()
 
-    def fail(self, error: str, error_type: str, output: str | None = None) -> None:
+    def fail(
+        self,
+        error: str,
+        error_type: str,
+        output: str | None = None,
+        *,
+        call: CallMeta | None = None,
+        cost_usd: Decimal | None = None,
+    ) -> None:
         with _guard("update"):
             self._observation.update(
                 output=output,
                 level="ERROR",
                 status_message=f"{error_type}: {error}",
-                metadata={"error_type": error_type},
+                metadata={"error_type": error_type}
+                | ({} if call is None else {"provider_request_id": call.request_id}),
+                model=None if call is None else call.model,
+                usage_details=None if call is None else _usage_details(call.usage),
+                cost_details=None if cost_usd is None else {"total": float(cost_usd)},
             )
         self._end()
 

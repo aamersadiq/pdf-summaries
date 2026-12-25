@@ -27,8 +27,9 @@ def record_calls(
     """Insert one row per call, add the totals to the document, and return them.
 
     Returns the input tokens, the output tokens and the cost in USD of these calls. A failed
-    call has no usage, so it adds nothing to the totals. The totals are added, not set: a
-    document tried again keeps the spend of its earlier attempts.
+    call the model answered (``SchemaError``) was paid for and counts; one with no answer has no
+    usage and adds nothing. The totals are added, not set: a document tried again keeps the
+    spend of its earlier attempts.
     """
     rows = []
     tokens_in = tokens_out = 0
@@ -39,11 +40,11 @@ def record_calls(
         model = call.model
         latency_ms: int | None = None
         request_id: str | None = None
-        if call.result is not None:
-            result = call.result
-            usage, model = result.usage, result.model
-            latency_ms, request_id = result.latency_ms, result.request_id
-            call_cost = cost_usd(model, usage, prices, provider=result.provider)
+        used = call.result.call if call.result is not None else call.failed_call
+        if used is not None:
+            usage, model = used.usage, used.model
+            latency_ms, request_id = used.latency_ms, used.request_id
+            call_cost = cost_usd(model, usage, prices, provider=used.provider)
         tokens_in += usage.input_tokens
         tokens_out += usage.output_tokens
         cost += call_cost

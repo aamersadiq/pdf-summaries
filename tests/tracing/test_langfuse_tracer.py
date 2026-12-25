@@ -28,6 +28,7 @@ from tests.tracing.helpers import (
     tags,
 )
 
+from pdfsum.llm.base import CallMeta, Usage
 from pdfsum.tracing import langfuse_tracer
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer
 from pdfsum.tracing.tracer import TraceHandle, Tracer
@@ -194,6 +195,23 @@ def test_failed_call_is_a_generation_with_its_error(rec: Recorder) -> None:
     assert level(span) == "ERROR"
     assert attr(span, "langfuse.observation.status_message") == "SchemaError: not JSON"
     assert attr(span, "langfuse.observation.output") == "{oops"
+    assert meta(span, "error_type") == "SchemaError"
+
+
+def test_failed_call_that_was_paid_for_shows_tokens_and_cost(rec: Recorder) -> None:
+    call = CallMeta(Usage(100, 20, 5), MODEL, "anthropic", 700, "req_9")
+    with _trace(rec.tracer) as trace:
+        gen = trace.generation("single", model=MODEL, prompt="p")
+        gen.fail("not JSON", "SchemaError", output="{oops", call=call, cost_usd=Decimal("0.0004"))
+    span = rec.one("single")
+    assert level(span) == "ERROR"
+    assert json.loads(attr(span, "langfuse.observation.usage_details")) == {
+        "input": 100,
+        "output": 20,
+        "cache_read_input_tokens": 5,
+    }
+    assert json.loads(attr(span, "langfuse.observation.cost_details")) == {"total": 0.0004}
+    assert meta(span, "provider_request_id") == "req_9"
     assert meta(span, "error_type") == "SchemaError"
 
 

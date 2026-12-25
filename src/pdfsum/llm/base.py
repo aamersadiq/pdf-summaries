@@ -50,16 +50,36 @@ class PermanentLLMError(LLMError):
         self.reason = reason
 
 
+class Usage(NamedTuple):
+    """Token counts for one call."""
+
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+
+
+class CallMeta(NamedTuple):
+    """What one answered call used. It was paid for, whether or not the answer was usable."""
+
+    usage: Usage
+    model: str
+    provider: str
+    latency_ms: int
+    request_id: str | None = None
+
+
 class SchemaError(Exception):
     """The model answered, but not with JSON that fits the requested schema.
 
-    ``raw`` is the model's text; ``error`` says what was wrong with it.
+    ``raw`` is the model's text; ``error`` says what was wrong with it; ``call`` is what the
+    call used (the adapters always set it).
     """
 
-    def __init__(self, raw: str, error: str) -> None:
+    def __init__(self, raw: str, error: str, *, call: CallMeta | None = None) -> None:
         super().__init__(error)
         self.raw = raw
         self.error = error
+        self.call = call
 
 
 class PdfInput(NamedTuple):
@@ -68,14 +88,6 @@ class PdfInput(NamedTuple):
     path: Path
     first_page: int
     last_page: int
-
-
-class Usage(NamedTuple):
-    """Token counts for one call."""
-
-    input_tokens: int
-    output_tokens: int
-    cache_read_tokens: int
 
 
 class LLMResult[R: BaseModel]:
@@ -99,6 +111,11 @@ class LLMResult[R: BaseModel]:
         self.model = model
         self.provider = provider
         self.request_id = request_id
+
+    @property
+    def call(self) -> CallMeta:
+        """What this call used."""
+        return CallMeta(self.usage, self.model, self.provider, self.latency_ms, self.request_id)
 
 
 class LLMClient(Protocol):

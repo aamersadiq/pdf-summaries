@@ -23,6 +23,7 @@ from pdfsum.config import Settings
 from pdfsum.llm import deadline
 from pdfsum.llm.base import (
     CallKind,
+    CallMeta,
     LLMResult,
     LLMTimeoutError,
     PdfInput,
@@ -99,20 +100,22 @@ class OllamaClient:
         if prompt_tokens + self._settings.llm_max_output_tokens > self._settings.ollama_num_ctx:
             # The input may have been cut to fit the context window.
             raise PermanentLLMError("too_large")
+        usage = Usage(prompt_tokens, response.eval_count or 0, 0)
+        call = CallMeta(usage, model, self.provider, latency_ms)
         if response.done_reason == "length":
-            raise SchemaError(raw, "the answer was cut off at the output token limit")
+            raise SchemaError(raw, "the answer was cut off at the output token limit", call=call)
         try:
             parsed = schema.model_validate_json(raw)
         except ValidationError as exc:
-            raise SchemaError(raw, str(exc)) from exc
+            raise SchemaError(raw, str(exc), call=call) from exc
         return LLMResult(
             parsed=parsed,
             raw=raw,
-            usage=Usage(prompt_tokens, response.eval_count or 0, 0),
-            latency_ms=latency_ms,
-            model=model,
-            provider=self.provider,
-            request_id=None,
+            usage=call.usage,
+            latency_ms=call.latency_ms,
+            model=call.model,
+            provider=call.provider,
+            request_id=call.request_id,
         )
 
     def fits_single_request(self, pdf_path: Path, n_pages: int) -> bool:

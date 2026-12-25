@@ -18,6 +18,7 @@ from pdfsum.llm.base import (
     PermanentLLMError,
     SchemaError,
     TransientLLMError,
+    Usage,
 )
 from pdfsum.summarise.schema import Summary
 
@@ -167,6 +168,21 @@ def test_anthropic_max_tokens_is_schema_error(pdf: Path) -> None:
     with pytest.raises(SchemaError) as info:
         _generate(_client(Server(_ok('{"headline": "cut', "max_tokens"))), pdf)
     assert info.value.raw == '{"headline": "cut'
+
+
+@pytest.mark.parametrize(
+    ("text", "stop"),
+    [("this is not json", "end_turn"), ('{"headline": "cut', "max_tokens")],
+)
+def test_anthropic_schema_error_says_what_the_call_used(pdf: Path, text: str, stop: str) -> None:
+    with pytest.raises(SchemaError) as info:
+        _generate(_client(Server(_ok(text, stop))), pdf)
+    call = info.value.call
+    assert call is not None
+    assert call.usage == Usage(120, 30, 0)
+    assert (call.model, call.provider) == ("claude-sonnet-5-5", "anthropic")
+    assert call.request_id == "req_abc"
+    assert call.latency_ms >= 0
 
 
 def test_fits_false_over_page_limit_without_calling_api(pdf: Path) -> None:

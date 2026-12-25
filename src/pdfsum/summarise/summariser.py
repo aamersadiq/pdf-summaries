@@ -18,6 +18,7 @@ import structlog
 from pdfsum.config import Settings
 from pdfsum.llm.base import (
     CallKind,
+    CallMeta,
     LLMClient,
     LLMResult,
     PdfInput,
@@ -37,7 +38,10 @@ log = structlog.get_logger(__name__)
 
 
 class CallRecord(NamedTuple):
-    """One model call, kept so it can be written to ``llm_calls``. A failed call has ``error``."""
+    """One model call, kept so it can be written to ``llm_calls``. A failed call has ``error``.
+
+    ``failed_call`` is what a failed call used, when the model did answer (``SchemaError``).
+    """
 
     kind: CallKind
     section_index: int | None
@@ -49,6 +53,7 @@ class CallRecord(NamedTuple):
     # The Langfuse generation of this call; None when nothing is traced.
     trace_id: str | None = None
     observation_id: str | None = None
+    failed_call: CallMeta | None = None
 
 
 class SummaryOutcome(NamedTuple):
@@ -197,8 +202,19 @@ class _Ctx:
                     kind=kind, prompt=prompt, schema=schema, model=self.model, pdf=pdf
                 )
             except SchemaError as exc:
-                generation.fail(exc.error, "SchemaError", output=exc.raw)
-                records.append(record._replace(error=exc.error, error_type="SchemaError"))
+                used = exc.call
+                generation.fail(
+                    exc.error,
+                    "SchemaError",
+                    output=exc.raw,
+                    call=used,
+                    cost_usd=None
+                    if used is None
+                    else cost_usd(used.model, used.usage, self.prices, provider=used.provider),
+                )
+                records.append(
+                    record._replace(error=exc.error, error_type="SchemaError", failed_call=used)
+                )
                 if attempt == 2:
                     raise TransientLLMError(
                         f"The model's answer did not fit the schema twice: {exc.error}"
