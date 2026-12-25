@@ -199,6 +199,9 @@ services:
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     restart: "no"
     entrypoint: ["pdfsum", "eval"]
+    # `docker stop` of a run: time to write what it has paid for. Without this, Compose gives the
+    # containers of `docker compose run` 1 second.
+    stop_grace_period: 30s
     command: ["--help"]
     environment: *app-environment
     volumes:

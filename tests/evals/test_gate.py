@@ -249,6 +249,7 @@ BASE = (ROOT / "config" / "eval_thresholds.yaml").read_text(encoding="utf-8")
         BASE + "\n'avg_faithfulness': 1\n",
         BASE.replace("avg_coverage: 0.85", "<<: {avg_coverage: 0.85, avg_coverage: 0.0}"),
         BASE.replace("avg_coverage: 0.85", "<<: {avg_coverage: 0.85}"),
+        BASE.replace("avg_coverage: 0.85", "!!merge x: {avg_coverage: 0.85, avg_coverage: 0.0}"),
         BASE + "\n[1, 2]: 3\n",
         BASE + "\n? {a: 1}\n: 3\n",
         BASE.replace("max_cost_usd: 20", "max_cost_usd: " + "9" * 5000),

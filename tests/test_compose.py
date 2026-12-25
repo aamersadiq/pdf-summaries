@@ -387,3 +387,8 @@ def test_no_pdf_in_the_dataset_can_be_committed() -> None:
         assert ignored(f"evals/dataset/{name}"), name
     for name in ("dataset/.gitkeep", "dataset/incoming/.gitkeep", "cases/.gitkeep"):
         assert not ignored(f"evals/{name}"), name
+
+
+def test_a_stopped_eval_run_has_time_to_save() -> None:
+    """Without it, Compose gives the containers of `docker compose run` one second."""
+    assert _services()["eval"]["stop_grace_period"] == "30s"

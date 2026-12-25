@@ -45,6 +45,9 @@ class Thresholds(_Strict):
     """Not a gate limit: what one run may spend unless ``--max-cost-usd`` says otherwise."""
 
 
+_MERGE = "tag:yaml.org,2002:merge"
+
+
 class _StrictLoader(yaml.SafeLoader):
     """Safe YAML without repeated keys, merges and numbers that read as something else."""
 
@@ -54,8 +57,8 @@ class _StrictLoader(yaml.SafeLoader):
             problem = None
             if not isinstance(key, yaml.ScalarNode):
                 problem = "a limit's name must be a word"
-            elif key.value == "<<":  # it could bring in a limit a second time
-                problem = "'<<' (a YAML merge) is not allowed here"
+            elif key.value == "<<" or key.tag == _MERGE:  # it could bring in a limit a second time
+                problem = f"{key.value!r} is a YAML merge, which is not allowed here"
             elif key.value in seen:
                 problem = f"{key.value!r} is there more than once"
             if problem is not None:
