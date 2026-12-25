@@ -20,8 +20,8 @@ Last updated: 2026-12-25
 | 1. File pipeline | **Done**, Gate 1 approved by the user (2026-12-24) | Gate 1: rows and file moves correct |
 | 2. Summarisation | **Done; Gate 2 approved** by the user (2026-12-24) | Gate 2: real summaries look right |
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
-| 4. Langfuse | Built; **Gate 4 ready, waiting for approval** | Gate 4: review in Langfuse syncs back |
-| 5. Evaluation | Not started | Gate 5: first Claude eval run |
+| 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
+| 5. Evaluation | **In progress** (Task 5.1) | Gate 5: first Claude eval run |
 | 6. Release readiness | Not started | Gate 6: ready to run for real |
 
 ## Stage history
@@ -51,3 +51,4 @@ Last updated: 2026-12-25
 - 2026-12-24: Phase 3 built (Tasks 3.1–3.5, all reviewed). **Gate 3 ready: waiting for the user's approval.**
 - 2026-12-25: **Gate 3 approved by the user.** Phase 4 (Langfuse) started.
 - 2026-12-25: Phase 4 built (Tasks 4.1 and 4.2, both reviewed). **Gate 4 ready: waiting for the user's approval.** The user's approval of a held summary in Langfuse was applied and published within a minute.
+- 2026-12-25: **Gate 4 approved by the user.** Phase 5 (evaluation) started.
