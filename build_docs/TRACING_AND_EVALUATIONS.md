@@ -328,7 +328,7 @@ must_not_include:          # known traps
 **Stopping it by hand.** Press Ctrl+C in its window, or find its container with `docker ps --filter "name=pdfsum-eval-run"` and run `docker stop <name>` (SIGTERM). Both do the same, for `eval run` and `eval draft-facts`, which print how to stop them at the start: the calls of the current case that have ended are saved, and the run shows as unfinished. A call that is under way at that moment gets no row in `llm_calls`, although it may be paid for.
 
 `docker stop` kills the run after 30 seconds (`stop_grace_period` of the `eval` service; without it Compose allows the containers of `docker compose run` only 1 second). What happens in that time, measured with the real command:
-- **First the save.** It normally takes well under a second, and it waits for a slow database: with the table locked for 15 s it was still saved. If the database is gone, `COST NOT RECORDED` is printed instead (after 4 s; at most about 10 s for the connection). If the database is frozen, so that it neither answers nor fails, the save never ends: the run is killed and the calls of the current case are not recorded or printed. This is the worst case.
+- **First the save.** It normally takes well under a second, and it waits for a slow database: with the table locked for 15 s it was still saved. If the database is gone, `COST NOT RECORDED` is printed instead (after 4 s; at most about 10 s for the connection). If the database is frozen, so that it neither answers nor fails, the save never ends: the run is killed and the calls of the current case are not recorded or printed. This is the worst case. A database that is only slow has the same effect if the save is still waiting when the 30 seconds end.
 - **Then Langfuse**, for at most 4 s, also when it hangs.
 - **A section of a split PDF that is still waiting for the model** keeps the process alive until its answer comes, so Docker may kill it (exit code 137 instead of 130). Everything is saved by then. After Ctrl+C there is no such limit, and the window can stay busy until that call ends (at most `LLM_TIMEOUT_SECONDS`).
 
@@ -492,7 +492,7 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | Review queue missing | Logged at each sync; held summaries are queued once it exists |
 | Langfuse down, failing or hanging during `eval run` | The run finishes with the same result, at most about 12 s later; results go to Postgres and the report; `langfuse_unavailable` is logged |
 | Spending limit reached, or a cost that cannot be recorded, during `eval run` | No more calls are made; the run is recorded as failed and incomplete |
-| `eval run` interrupted (Ctrl+C, `docker stop <container>`) | The calls that ended are saved; the run shows as unfinished and can never be accepted |
+| `eval run` interrupted (Ctrl+C, `docker stop <container>`) | The calls that ended are saved, unless the database is down or hangs (§3.4); the run shows as unfinished and can never be accepted |
 | `docker compose stop` or `down` during `eval run` or `draft-facts` | The run is not stopped, but its database is: it stops at its next save, and the cost of that case is not in `llm_calls` (`COST NOT RECORDED` is printed). Stop the run first (§3.4) |
 | The result of `eval run` cannot be saved | The same, and the run says so |
 | Judge call fails (online) | Retried later; the document is unaffected |

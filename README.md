@@ -148,7 +148,7 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker stop <name>
    ```
 
-   The calls that ended stay recorded, and the run shows as unfinished. `docker stop` gives it 30 seconds for that; the save itself normally takes less than one.
+   The calls that ended stay recorded, and the run shows as unfinished. `docker stop` gives it 30 seconds for that; the save itself normally takes less than one. Only if the database hangs for those 30 seconds is the cost of the current case lost, without a message ([details](build_docs/TRACING_AND_EVALUATIONS.md), §3.4).
 
    > **Warning:** `docker compose stop` and `docker compose down` do not stop a run in progress. They stop the database under it while it goes on calling the model, so the cost of its current case is not recorded. Stop the run first.
 
