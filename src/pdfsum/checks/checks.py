@@ -116,6 +116,21 @@ def _page_values(text: str) -> set[Decimal]:
     return values
 
 
+def figures_not_in_source(written: list[str], texts: list[str]) -> list[str]:
+    """The figures in ``written`` that no page has, each once, as written there.
+
+    A looser match than ``check_numbers``, for a person to look into: the sign is ignored.
+    """
+    source: set[Decimal] = set().union(*(_page_values(text) for text in texts))
+    missing = [
+        figure.text
+        for text in written
+        for figure in extract_figures(text)
+        if figure.value not in source and -figure.value not in source
+    ]
+    return list(dict.fromkeys(missing))
+
+
 def _sentence_at(text: str, position: int) -> str:
     start = 0
     for end in _SENTENCE_END.finditer(text):

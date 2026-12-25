@@ -17,6 +17,7 @@ from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
+from pdfsum.evals.commands import eval_app
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
@@ -183,6 +184,8 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
         return f"Its file is missing: {row.file_path}."
     return None
 
+
+app.add_typer(eval_app, name="eval")
 
 review_app = typer.Typer(help="Review summaries held back by the checks.", no_args_is_help=True)
 app.add_typer(review_app, name="review")

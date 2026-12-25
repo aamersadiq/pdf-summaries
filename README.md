@@ -99,6 +99,41 @@ The code stands for the exact summary you read. If the document has been summari
 
 A placeholder from the fake summariser (`LLM_PROVIDER=fake`) cannot be approved, here or in Langfuse. Reject it, or rerun it with a real model.
 
+## The test set
+
+30–50 real announcements with an answer key each (`facts.yaml`), used to pass or fail a prompt or model change ([TRACING_AND_EVALUATIONS.md](build_docs/TRACING_AND_EVALUATIONS.md) §3.4). The PDFs stay outside git, in `evals/dataset/` (or the folder `EVAL_DATA_DIR` names in `.env`). Git holds `evals/manifest.yaml` and `evals/cases/<case_id>/facts.yaml`.
+
+The commands run in the one-shot `eval` service, which a plain `up` never starts.
+
+1. **Add a PDF.** Copy it from wherever it is into `evals/dataset/incoming/`, then:
+
+   ```powershell
+   docker compose run --rm eval add incoming/<name>.pdf --kind capital-raising
+   ```
+
+   It is copied to `evals/dataset/<case_id>.pdf` (for example `capital-raising-001.pdf`) and listed in the manifest; you can then delete the copy in `incoming/`. Kinds: `results`, `quarterly`, `capital-raising`, `exploration`, `annual-report`, `presentation`, `director-change`, `trading-halt`, `short-notice`, `scanned`, `tricky`. A file that is not a readable PDF, has more than `MAX_PAGES` pages or is already a case is refused.
+
+2. **Draft the answer keys** for the cases that have none:
+
+   ```powershell
+   docker compose run --rm eval draft-facts                        # free, local Ollama
+   docker compose run --rm eval draft-facts --provider anthropic   # paid, Claude (JUDGE_MODEL)
+   ```
+
+   The default is always Ollama, whatever `LLM_PROVIDER` says. It prints the provider, model and number of calls before calling. With Ollama, a PDF over `OLLAMA_MAX_PAGES_PER_REQUEST` (5) pages is too large and is reported.
+
+3. **Check each draft.** Open `evals/cases/<case_id>/facts.yaml` beside the PDF, correct it and set `reviewed: true`. Figures the PDF's text does not have are listed at the top. A short document (up to `LONG_DOC_PAGES`, 20) may have 1–8 facts, a longer one 1–20. A file that exists is never overwritten: delete it to draft it again.
+
+4. **Mirror to Langfuse** (dataset `asx-summaries-eval`; the PDFs are not sent):
+
+   ```powershell
+   docker compose run --rm eval sync-dataset
+   ```
+
+`run` also starts the services the command may need (Langfuse, and Ollama's model pull when the `ollama` profile is on). For `add`, `--no-deps` skips that: `docker compose run --rm --no-deps eval add ...`. With `COMPOSE_PROFILES` empty, Ollama is not running: use `--provider anthropic`.
+
+On Linux, a folder of your own in `EVAL_DATA_DIR` must exist, with an `incoming/` folder, and be writable by `APP_UID`/`APP_GID`. The default folders come with the clone.
+
 ## Check the code
 
 ```powershell

@@ -22,8 +22,14 @@ build/
 data/*/*
 !data/*/.gitkeep
 
-# Eval PDFs live outside git; only facts.yaml and the manifest are committed
-evals/dataset/**/*.pdf
+# Eval PDFs live outside git; only facts.yaml and the manifest are committed. Everything in
+# the dataset folder is ignored except the .gitkeep files, which make a clone create the
+# folders as the user's (Docker would create missing ones as root).
+evals/dataset/*
+!evals/dataset/.gitkeep
+!evals/dataset/incoming/
+evals/dataset/incoming/*
+!evals/dataset/incoming/.gitkeep
 
 # Editors / OS (the shared VS Code launch and test settings are committed)
 .vscode/*

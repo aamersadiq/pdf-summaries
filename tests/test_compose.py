@@ -339,3 +339,49 @@ def test_runtime_image_copies_config() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime = dockerfile.split("AS runtime")[1].split("AS dev-build")[0]
     assert "COPY config ./config" in runtime
+
+
+EVAL_MOUNTS = ["./evals:/app/evals", "${EVAL_DATA_DIR:-./evals/dataset}:/data/eval"]
+
+
+def test_eval_service_is_one_shot_and_opt_in() -> None:
+    service = _services()["eval"]
+    assert service["profiles"] == ["eval"]
+    assert service["image"] == "pdfsum-app:local"
+    assert service["build"]["target"] == "runtime"
+    assert service["restart"] == "no"
+    assert service["user"] == "${APP_UID:-10001}:${APP_GID:-10001}"
+    assert service["entrypoint"] == ["pdfsum", "eval"]
+    assert service["command"] == ["--help"]
+    assert service["volumes"] == EVAL_MOUNTS
+    assert "ports" not in service
+    assert _environment(service) == _environment(_services()["worker"])
+    assert service["depends_on"] == {
+        "ollama-init": {"condition": "service_completed_successfully", "required": False},
+        "langfuse-web": {"condition": "service_healthy"},
+    }
+
+
+def test_dataset_folder_is_the_same_in_every_app_service() -> None:
+    for service in (_services()["eval"], _dev_services()["dev"]):
+        assert EVAL_MOUNTS[1] in service["volumes"]
+    for name in ("worker", "eval", "dev"):
+        assert _environment(_services()[name])["EVAL_DATASET_DIR"] == "/data/eval"
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    assert "\nEVAL_DATA_DIR=\n" in text.split("# ==== Docker Compose only")[1]
+
+
+@pytest.mark.skipif(
+    shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout"
+)
+def test_no_pdf_in_the_dataset_can_be_committed() -> None:
+    def ignored(name: str) -> bool:
+        return (
+            subprocess.run(["git", "check-ignore", "-q", name], cwd=ROOT, check=False).returncode
+            == 0
+        )
+
+    for name in ("a.pdf", "incoming/a.PDF", "incoming/notes.txt", "results-001.pdf"):
+        assert ignored(f"evals/dataset/{name}"), name
+    for name in ("dataset/.gitkeep", "dataset/incoming/.gitkeep", "cases/.gitkeep"):
+        assert not ignored(f"evals/{name}"), name

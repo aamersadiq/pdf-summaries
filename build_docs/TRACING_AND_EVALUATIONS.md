@@ -293,11 +293,18 @@ must_not_include:          # known traps
   - "Any mention of the SPP amount as already raised"
 ```
 
-**Commands**
-1. `pdfsum eval draft-facts`: the judge model drafts `facts.yaml` for any case without one, marked `reviewed: false`.
-2. A person skims each draft, fixes it and sets `reviewed: true`.
-3. `pdfsum eval sync-dataset`: mirrors the cases to a Langfuse dataset `asx-summaries-eval`, one item per case, keyed by `case_id`. Running it again only updates what changed.
-4. `pdfsum eval run [--provider anthropic|ollama]`. For every case it:
+**Commands** (run with `docker compose run --rm eval <command>`, see the README)
+1. `pdfsum eval add <pdf> --kind <kind>`: copies the PDF into the dataset folder as `<case_id>.pdf` (`<kind>-<NNN>`) and adds it to the manifest. Refused: not a readable PDF, more than `MAX_PAGES` pages, or content already in the set. Kinds: `results`, `quarterly`, `capital-raising`, `exploration`, `annual-report`, `presentation`, `director-change`, `trading-halt`, `short-notice`, `scanned`, `tricky`.
+2. `pdfsum eval draft-facts [--provider ollama|anthropic]`: the judge model drafts `facts.yaml` for any case without one, marked `reviewed: false`.
+   - Ollama unless `--provider anthropic` is typed, whatever `LLM_PROVIDER` says. Provider, model and call count are printed first.
+   - The prompt is `prompts/draft_facts_<DRAFT_PROMPT_VERSION>.md`. The whole PDF goes in one request; too large a PDF is reported.
+   - Code, not the model, sets `case_id` and `reviewed: false`, enforces the limits (1–8 facts, 1–20 over `LONG_DOC_PAGES`) and repairs fact ids. An unusable answer is asked for once more.
+   - Figures the PDF text does not have are listed in the output and at the top of the file.
+   - An existing `facts.yaml` is never overwritten. One case's failure does not stop the others; the command then exits 1.
+   - These calls are not in `llm_calls` or Langfuse.
+3. A person skims each draft, fixes it and sets `reviewed: true`. The limits are checked again when the file is read.
+4. `pdfsum eval sync-dataset`: mirrors the cases to a Langfuse dataset `asx-summaries-eval`, one item per case (id `asx-summaries-eval-<case_id>`; input `case_id`, `filename`, `sha256`, `pages`; expected output the facts; metadata says whether they are reviewed). Only what changed is sent. Cases without facts are skipped and listed. Our items whose case has left the manifest are archived. PDFs are not sent.
+5. `pdfsum eval run [--provider anthropic|ollama]`. For every case it:
    1. summarises with the current prompt and model (a normal `summarise-document` path, traced as `eval-case`);
    2. runs the Layer 1 checks;
    3. runs the judge for **faithfulness**;
@@ -432,7 +439,8 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | `JUDGE_MODEL` | `claude-opus-5-5` | Judge in production |
 | `OLLAMA_JUDGE_MODEL` | `lfm3-vl:2b-q4_K_M` | Judge locally |
 | `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share, from 0 (only scanned PDFs) to 1 (every summary) |
-| `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git) |
+| `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git). In Compose it is `/data/eval`; the host folder is `EVAL_DATA_DIR` |
+| `DRAFT_PROMPT_VERSION` | `v1` | Version of the `draft_facts` prompt |
 | `config/eval_thresholds.yaml` | see §3.4 | Gate thresholds |
 | `config/tone_denylist.txt` | see §3.2 | Advice and opinion words |
 | `config/prices.yaml` | per model | Cost calculation |

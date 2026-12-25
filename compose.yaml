@@ -17,7 +17,7 @@ x-app-image: &app-image
   # Rebuild when the code changed; Docker's cache makes an unchanged build take seconds.
   pull_policy: build
 
-# Every app setting the worker reads. Compose sets the database URL and the folders; a key with
+# Every app setting. Compose sets the database URL and the folders; a key with
 # no value is passed through from .env when it is set there, otherwise the app default applies.
 # The `dev` service repeats this list (a test keeps the two the same).
 x-app-environment: &app-environment
@@ -26,7 +26,7 @@ x-app-environment: &app-environment
   PROCESSED_DIR: /data/processed
   FAILED_DIR: /data/failed
   ANTHROPIC_API_KEY:
-  EVAL_DATASET_DIR:
+  EVAL_DATASET_DIR: /data/eval
   ASX_ID_PATTERN:
   POLL_INTERVAL_SECONDS:
   FILE_STABLE_SECONDS:
@@ -47,6 +47,7 @@ x-app-environment: &app-environment
   JUDGE_MODEL:
   PROMPT_VERSION:
   JUDGE_PROMPT_VERSION:
+  DRAFT_PROMPT_VERSION:
   PROMPTS_DIR:
   PRICES_FILE:
   TONE_DENYLIST_FILE:
@@ -186,6 +187,28 @@ services:
       langfuse-web:
         condition: service_healthy
 
+  # `docker compose run --rm eval <command>`: the offline test set (`pdfsum eval ...`: add,
+  # draft-facts, sync-dataset). One-shot and behind a profile, so a plain `up` never starts it.
+  # ./evals is the manifest and answer keys (in git); the dataset folder holds the PDFs.
+  eval:
+    <<: *app-image
+    profiles: [eval]
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
+    restart: "no"
+    entrypoint: ["pdfsum", "eval"]
+    command: ["--help"]
+    environment: *app-environment
+    volumes:
+      - ./evals:/app/evals
+      - ${EVAL_DATA_DIR:-./evals/dataset}:/data/eval
+    depends_on:
+      # Drafting with Ollama needs the model; not required, so a Claude-only setup still runs.
+      ollama-init:
+        condition: service_completed_successfully
+        required: false
+      langfuse-web:
+        condition: service_healthy
+
   # `docker compose run --rm init`: writes .env with random secrets. Run it once.
   init:
     <<: *app-image
@@ -251,6 +274,7 @@ services:
       - ${PDF_DATA_DIR:-./data}/input:/data/input
       - ${PDF_DATA_DIR:-./data}/processed:/data/processed
       - ${PDF_DATA_DIR:-./data}/failed:/data/failed
+      - ${EVAL_DATA_DIR:-./evals/dataset}:/data/eval
       - /var/run/docker.sock:/var/run/docker.sock
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -261,7 +285,7 @@ services:
       PROCESSED_DIR: /data/processed
       FAILED_DIR: /data/failed
       ANTHROPIC_API_KEY:
-      EVAL_DATASET_DIR:
+      EVAL_DATASET_DIR: /data/eval
       ASX_ID_PATTERN:
       POLL_INTERVAL_SECONDS:
       FILE_STABLE_SECONDS:
@@ -282,6 +306,7 @@ services:
       JUDGE_MODEL:
       PROMPT_VERSION:
       JUDGE_PROMPT_VERSION:
+      DRAFT_PROMPT_VERSION:
       PROMPTS_DIR:
       PRICES_FILE:
       TONE_DENYLIST_FILE:

@@ -65,6 +65,8 @@ COPY .env.example .gitignore compose.yaml compose.langfuse.yaml ./
 COPY .devcontainer ./.devcontainer
 COPY .vscode/launch.json .vscode/settings.json ./.vscode/
 COPY README.md ./
+# The committed test-set files (the PDFs are excluded by .dockerignore).
+COPY evals ./evals
 COPY build_docs/ARCHITECTURE.md ./build_docs/
 RUN chown -R pdfsum:pdfsum /app
 USER pdfsum
