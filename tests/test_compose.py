@@ -296,7 +296,7 @@ def test_compose_dev_yaml_is_gone_and_nothing_references_it() -> None:
     files = [
         "compose.yaml",
         "compose.langfuse.yaml",
-        "Dockerfile",  # not copied into the test image; skipped there
+        "Dockerfile",
         "README.md",
         "build_docs/ARCHITECTURE.md",
         "build_docs/TECH_STACK.md",
