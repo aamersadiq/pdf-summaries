@@ -2,7 +2,7 @@
 
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, the online judge (§3.3), human review (§4), and the test set with its gate (§3.4). **Still to come:** the first Claude run on the real test set, which confirms the limits. Decisions made with the user are marked *(user)*.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
@@ -217,18 +217,21 @@ These run inside the worker after every summary. They're plain code: fast, free 
    - Currency marks (`$`, `A$`, `AU$`, `US$`, `NZ$`, `C$`, `€`, `£`, and upper-case codes such as `XOF` or `USD`) are dropped. The currency code also stops a number being read as a year (`XOF 2000` is 2000).
    - Scale words are `thousand`, `million`, `billion`, `mn`, `bn` (attached or spaced) and the single letters `k`, `m`, `b`. **Metres are not millions:** a single letter is a scale only when attached (`12m`) and not followed by a unit cue (`@`, `g/t`, `%`, `ppm`, `downhole`, `deep`, `depth`, `RC`, `interval`, `metres`). A spaced single letter (`5 m`) is a scale only after a currency mark (`$5 m`). So `12 m @ 3.4 g/t` gives 12 and 3.4.
    - In the **source** only, a bare `m` with no currency and no unit cue (`2,150 m`) is read both ways, as 2,150 and 2,150,000,000, because the PDF may mean either. The summary is always read strictly, so a summary `$15m` does not match a source `15 m @ 2 g/t`.
-   - `12%` = `12 per cent` = `12 percent` = `12`. `$0.42` = `42c` = `42 cents` = `0.42`.
+   - `12%` = `12 per cent` = `12 percent` = `12`. `$0.42` = `42c` = `42 cents` = `42 cps` = `42 cpu` = `42¢` = `0.42` (cps and cpu are cents per share and per unit). A space before the unit is optional, except that a lone `c` must be attached. A currency mark wins: `$14.0 cps` is 14.
+   - **Cents in tables:** a table often has the unit in its heading, `Interim dividend (cps) 14.0 13.0`, so the number itself has no mark. A summary figure written in cents, without a currency mark, is therefore also found as the same number with no mark of its own, on a page that names a cents unit (`cents`, `cps`, `cpu` or `¢`; a lone `c` does not count). A number that has a currency mark, scale, percent or other attached unit, or that shares one in a range (`14-16%`), is never read this way. The reverse does not hold: `$14`, `14%` or a plain `14` in a summary does not match `14 cents`.
    - Negative: accounting brackets that hold just the number, `(3.4)` or `(3,400)`, or a leading `-` or `−`. A bracket that starts with a currency mark, a code or a word is an aside, so its number stays positive: `(XOF 14.25 billion)`, `($3.4m)`, `(about 12%)`. The scale may come after the bracket: `(3.4) million`, `(3.4)m` and `$(3.4)m` are all `-3,400,000`.
    - A ratio such as `XOF 570:US$1.00` gives `570` and `1.00`.
 3. **Not figures, so ignored** (in the summary and in the source): a bare whole number from 1900 to 2100 with no comma, currency mark or scale word (a year); the day in a date (`30 June 2032`, `June 30`, `1 December`, `30/06/2032`); period labels (`Q1`–`Q4`, `H1`, `H2`, `1H26`, `FY26`, `FY 2026`, `FY26-27`); ordinals (`3rd`). A period label never swallows the figure after it: `H1 12.5m`, `2H 15%` and `FY 12.5m` still give their figures. Numbers written as words ("six-year") are not found.
-4. Do the same to the PDF's text (pypdf, page by page).
+4. Do the same to the PDF's text (pypdf, page by page). `page_texts` first writes out the seven joined letters some PDFs use (one character for ff, fi, fl, ffi, ffl or st), so "five" is found. Nothing else is changed: `10²` stays `10²`.
 5. A headline, key point or section number must be found on any page. A key figure's number must be on the page cited, or the page either side (page ±1).
    - **Signs:** a negative source figure (a loss written `(3.4m)`) matches a positive summary figure only if the same sentence says loss, deficit, decrease, decline, fell, down, negative, outflow or lower (for a key figure, its label counts). So "Loss of $3.4m" passes but "Profit of $3.4m" fails, and "revenue fell 3.4%" passes against a source `-3.4%` but "revenue grew 3.4%" fails. A negative summary figure needs a negative source figure.
 6. Results:
    - **pass:** all numbers found.
    - **fail:** `details["missing"]` lists each number not found: `{"text": "$26m", "where": "headline" | "key_point" | "section" | "key_figure"}`, plus `"page"` for a key figure.
    - **unverifiable:** the PDF has no text layer (scanned). This doesn't count as a fail, but it's flagged so the judge always grades scanned documents.
-7. Known limit: a figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
+7. Known limits:
+   - A figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
+   - On a page that names a cents unit, any number with no mark counts for the cents rule, even one from another row or table (a note number, or millions with `$m` only in the heading). So a wrong cents figure passes if that page happens to have the same plain number.
 
 **Tone**
 - A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (path set by `TONE_DENYLIST_FILE`): buy, sell, hold, attractive, compelling, undervalued, strong buy, must-own, and so on, plus "strong" and "significant", which the summary prompt also bans. One entry per line; blank lines and lines starting with `#` are ignored.
@@ -300,6 +303,7 @@ must_not_include:          # known traps
 2. `pdfsum eval draft-facts [--provider ollama|anthropic]`: the judge model drafts `facts.yaml` for any case without one, marked `reviewed: false`.
    - Ollama unless `--provider anthropic` is typed, whatever `LLM_PROVIDER` says. Provider, model and call count are printed first.
    - The prompt is `prompts/draft_facts_<DRAFT_PROMPT_VERSION>.md`. The whole PDF goes in one request; too large a PDF is reported.
+   - The default, `v2`, asks for one main point per fact and at most three figures, dates included, with no number in the sentence that is not in `figures`. The coverage judge marks a fact as missing if any of its figures is absent, so `v1`'s packed facts cost good summaries marks. Code does not reject a draft with more figures: the person who checks it decides.
    - Code, not the model, sets `case_id` and `reviewed: false`, enforces the limits (1–8 facts, 1–20 over `LONG_DOC_PAGES`) and repairs fact ids. An unusable answer is asked for once more.
    - Figures the PDF text does not have are listed in the output and at the top of the file. In `figures`, an entry with no number to compare (a date, or a period such as `Q3 FY29`) is looked for as words; dates and periods in a fact's sentence are not checked. Units, currencies, signs and which fact a number belongs to are not checked; the file and the output say so.
    - An existing `facts.yaml` is never overwritten. One case's failure does not stop the others; the command then exits 1.
@@ -472,7 +476,7 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | `OLLAMA_JUDGE_MODEL` | `lfm3-vl:2b-q4_K_M` | Judge locally |
 | `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share, from 0 (only scanned PDFs) to 1 (every summary) |
 | `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git). In Compose it is `/data/eval`; the host folder is `EVAL_DATA_DIR` |
-| `DRAFT_PROMPT_VERSION` | `v1` | Version of the `draft_facts` prompt |
+| `DRAFT_PROMPT_VERSION` | `v2` | Version of the `draft_facts` prompt |
 | `EVAL_THRESHOLDS_FILE` | `config/eval_thresholds.yaml` | Gate thresholds and the default spending limit, see §3.4 |
 | `config/tone_denylist.txt` | see §3.2 | Advice and opinion words |
 | `config/prices.yaml` | per model | Cost calculation |

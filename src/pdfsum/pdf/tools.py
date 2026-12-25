@@ -18,6 +18,20 @@ UnreadableReason = Literal["encrypted", "corrupt", "no_pages"]
 
 MIN_TEXT_CHARS_PER_PAGE = 20
 
+# Joined letters that some PDFs give as one character, so that "five" is not found. Only these
+# seven: general Unicode folding (NFKC) would also turn "10\u00b2" into "102", a false number.
+_JOINED_LETTERS = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "st",
+        "\ufb06": "st",
+    }
+)
+
 # Errors that mean "this file is damaged". Deliberately narrow:
 # - OSError (missing file, PermissionError while a copy still holds it) is NOT
 #   here: it is not the PDF's fault, so it must propagate as transient.
@@ -88,10 +102,13 @@ def page_count(path: Path) -> int:
 
 
 def page_texts(path: Path) -> list[str]:
-    """Text of each page, in order. A scanned page gives an empty string."""
+    """Text of each page, in order, with joined letters written out ("\ufb01" as "fi").
+
+    A scanned page gives an empty string.
+    """
     reader = _open(path)
     try:
-        return [(page.extract_text() or "") for page in reader.pages]
+        return [(page.extract_text() or "").translate(_JOINED_LETTERS) for page in reader.pages]
     except _DAMAGED_PDF_ERRORS as exc:
         raise PdfUnreadable("corrupt", f"{type(exc).__name__}: {exc}") from exc
 

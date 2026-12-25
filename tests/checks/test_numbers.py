@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from pdfsum.checks.checks import check_numbers
+from pdfsum.checks.checks import check_numbers, figures_not_in_source
 from pdfsum.checks.numbers import extract_figures, extract_numbers
 from pdfsum.summarise.schema import KeyFigure, Section, Summary
 
@@ -466,3 +466,135 @@ def test_r48_real_codes_still_work(text: str, expected: str) -> None:
 )
 def test_r48_currency_beats_unit_cue(text: str, expected: list[str]) -> None:
     assert extract_numbers(text) == [D(e) for e in expected]
+
+
+# --- cents written as cps, cpu or ¢; and tables with the unit in the heading -----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "14.0 cps",
+        "14.0cps",
+        "14.0 CPS",
+        "14.0 cpu",
+        "14.0cpu",
+        "14.0¢",
+        "14.0 ¢",
+        "14.0 cents",
+        "14.0c",
+        "$0.14",
+    ],
+)
+def test_cents_units_give_the_same_value(text: str) -> None:
+    assert extract_numbers(text) == [D("0.14")]
+
+
+@pytest.mark.parametrize("text", ["$14.0 cps", "A$14.0cpu", "$14.0¢", "$14.0 cents"])
+def test_a_currency_mark_beats_a_cents_unit(text: str) -> None:
+    assert extract_numbers(text) == [D("14")]
+
+
+@pytest.mark.parametrize("text", ["14.0 c", "14.0 cpsx", "14.0 cpus", "14.0¢x"])
+def test_a_cents_unit_must_be_whole(text: str) -> None:
+    assert extract_numbers(text) == [D("14")]
+
+
+def _point_status(point: str, *pages: str) -> str:
+    return check_numbers(_one_point(point), _pages(*pages)).status
+
+
+@pytest.mark.parametrize("summary", ["14.0 cps", "14.0 cents", "14.0¢", "14c", "$0.14"])
+@pytest.mark.parametrize("source", ["14.0 cps", "14.0 cents", "14.0 cpu", "14.0¢", "$0.14"])
+def test_cents_match_however_they_are_written(summary: str, source: str) -> None:
+    assert _point_status(f"Dividend of {summary}", f"A dividend of {source} was paid") == "pass"
+
+
+_CENTS_TABLES = [
+    "Interim dividend (cps) 14.0 13.0",
+    "Interim dividend (cents) 14.0 13.0 7.7%",
+    "Interim dividend (cents) 14.0 13.0 -7.7%",
+    "Distribution CPU 14.0",
+    "Dividend (¢) 14.0 - 13.0",
+    "Dividend\n14.0 13.0 \nAll amounts in cents per share",
+]
+
+
+@pytest.mark.parametrize("page", _CENTS_TABLES)
+@pytest.mark.parametrize("point", ["Dividend of 14.0 cps", "Dividend of 14 cents", "Pays 14c"])
+def test_cents_match_a_bare_number_under_a_cents_heading(point: str, page: str) -> None:
+    assert _point_status(point, page) == "pass"
+    assert figures_not_in_source([point], [page]) == []
+
+
+def test_the_second_column_of_a_cents_table_is_found() -> None:
+    page = "Interim dividend (cents) 14.0 13.0 -7.7%"
+    assert _point_status("Up from 13.0 cps", page) == "pass"
+
+
+# Every page but the last two also names a cents unit, so only the number's own mark can fail it.
+_NOT_FOURTEEN_CENTS = [
+    "EPS (cents) 9.0, price $14",
+    "EPS (cents) 9.0, price $  14",
+    "EPS (cents) 9.0, price $ (14)",
+    "EPS (cents) 9.0, price AUD  14",
+    "EPS (cents) 9.0, up 14%",
+    "EPS (cents) 9.0, up 14  %",
+    "EPS (cents) 9.0, up 14  per cent",
+    "EPS (cents) 9.0, down (14)%",
+    "EPS (cents) 9.0, raised $14m",
+    "EPS (cents) 9.0, sold 14m",
+    "EPS (cents) 9.0, sold 14 m",
+    "EPS (cents) 9.0, sold 14 million",
+    "EPS (cents) 9.0, sold 14  million",
+    "EPS (cents) 9.0, a 14-million-share issue",
+    "EPS (cents) 9.0, mined 14kt",
+    "EPS (cents) 9.0, up 14-16%",
+    "EPS (cents) 9.0, up 14 to 16%",
+    "EPS (cents) 9.0, costs $12-14",
+    "EPS (cents) 9.0, costs $12m to 14",
+    "EPS (cents) 9.0, costs $14 cps",
+    "EPS 14 13",
+    "EPS (c) 14, up 5 per cent",
+]
+
+
+@pytest.mark.parametrize("page", _NOT_FOURTEEN_CENTS)
+def test_cents_do_not_match_a_number_that_is_something_else(page: str) -> None:
+    for point in ("A loss of 14 cents", "A loss of 14.0 cps"):
+        assert _point_status(point, page) == "fail"
+        assert figures_not_in_source([point], [page])
+
+
+def test_the_cents_unit_must_be_on_the_same_page_as_the_bare_number() -> None:
+    pages = ["Note 14", "Earnings (cents) 9.0"]
+    assert _point_status("Dividend of 14 cents", *pages) == "fail"
+    assert figures_not_in_source(["14 cents"], pages) == ["14 cents"]
+
+
+@pytest.mark.parametrize("point", ["Costs $14", "Rose 14%", "Has 14 sites", "$14.0 cps"])
+@pytest.mark.parametrize("source", ["14 cents", "14.0 cps", "14¢"])
+def test_only_cents_match_a_source_in_cents(point: str, source: str) -> None:
+    assert _point_status(point, f"Dividend of {source}") == "fail"
+
+
+def test_a_wrong_number_of_cents_fails() -> None:
+    page = "Interim dividend (cps) 14.0 13.0"
+    result = check_numbers(_one_point("Dividend of 13.5 cps"), _pages(page))
+    assert result.details["missing"] == [{"text": "13.5 cps", "where": "key_point"}]
+    assert figures_not_in_source(["13.5 cps"], [page]) == ["13.5 cps"]
+
+
+def test_bare_cents_keep_the_rule_for_signs() -> None:
+    page = "Earnings per share (cents) (3.4) 2.0"
+    assert _point_status("Loss of 3.4 cents a share", page) == "pass"
+    assert _point_status("Earnings of 3.4 cents a share", page) == "fail"
+    assert _point_status("Result of -2.0 cps", page) == "fail"
+
+
+@pytest.mark.parametrize("page, status", [(3, "fail"), (4, "pass"), (6, "pass"), (7, "fail")])
+def test_bare_cents_for_a_key_figure_only_on_its_pages(page: int, status: str) -> None:
+    texts = _pages("", "", "", "", "Interim dividend (cps) 14.0 13.0", "", "")
+    figure = KeyFigure(label="Interim dividend", value="14.0 cents", page=page)
+    summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
+    assert check_numbers(summary, texts).status == status

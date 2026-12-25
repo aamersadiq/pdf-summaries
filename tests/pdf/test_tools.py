@@ -3,8 +3,11 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from pypdf import PdfReader
+from pypdf import PageObject, PdfReader
 from pypdf.errors import DependencyError
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
 from tests.fixtures.pdfs import (
     make_corrupt_pdf,
     make_encrypted_pdf,
@@ -146,6 +149,27 @@ def test_page_texts_one_per_page(tmp_path: Path) -> None:
     assert len(texts) == 2
     assert "Revenue rose" in texts[0]
     assert "page 2" in texts[1]
+
+
+def test_page_texts_expands_joined_letters_in_a_real_pdf(tmp_path: Path) -> None:
+    # Bitstream Vera comes with reportlab and has the joined letters; the built-in fonts do not.
+    pdfmetrics.registerFont(TTFont("Vera", "Vera.ttf"))
+    path = tmp_path / "t.pdf"
+    page = canvas.Canvas(str(path))
+    page.setFont("Vera", 12)
+    page.drawString(50, 800, "\ufb01rst \ufb01ve \ufb02oats 10\u00b2 \u00bd")
+    page.save()
+    assert "\ufb01" in PdfReader(str(path)).pages[0].extract_text()  # the fault is in the PDF
+    assert page_texts(path)[0].strip() == "first five floats 10\u00b2 \u00bd"
+
+
+def test_page_texts_expands_the_seven_joined_letters_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    others = "10\u00b2 \u00bd \u2460 \uff11 \u2122 \ufb13"
+    raw = "\ufb00 \ufb01 \ufb02 \ufb03 \ufb04 \ufb05 \ufb06 " + others
+    monkeypatch.setattr(PageObject, "extract_text", lambda self: raw)
+    assert page_texts(_text_pdf(tmp_path, 1)) == ["ff fi fl ffi ffl st st " + others]
 
 
 def test_page_texts_unreadable_raises(tmp_path: Path) -> None:

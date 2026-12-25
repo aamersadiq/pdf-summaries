@@ -1,8 +1,9 @@
 """Find the figures in a piece of text and give each one a canonical value.
 
 Two spellings of the same figure get the same `Decimal`: `$25m`, `A$25.0 million` and
-`25,000,000` are all 25000000. Years, dates and period labels are not figures and are
-skipped. Numbers written as words ("six") are not found.
+`25,000,000` are all 25000000; `14.0 cps`, `14 cents` and `$0.14` are all 0.14. Years,
+dates and period labels are not figures and are skipped. Numbers written as words ("six")
+are not found.
 """
 
 import re
@@ -75,7 +76,7 @@ _FIGURE = re.compile(
     (?:
         (?P<scale>{_SCALE})
       | (?P<pct>\s?%|\s?per\s?cent\b|\s?percent\b)
-      | (?P<cents>c\b|\s?cents?\b)
+      | (?P<cents>c\b|\s?(?:cents?|cps|cpu)\b|\s?¢(?!\w))
     )?
     (?P<close>\s*\)(?P<scale2>{_SCALE})?)?
     """,
@@ -87,12 +88,31 @@ _UNIT_CUE = re.compile(
 )
 _SINGLE_LETTER_SCALES = {"k", "m", "b"}
 
+# A page that names a cents unit: a table often has it in the heading, "Dividend (cps) 14.0".
+# A lone "c" is too common to count, and "per cent" is not a cents unit.
+_CENTS_UNIT = re.compile(r"(?<![^\W\d_])(?:cents|cps|cpu)\b|¢", re.IGNORECASE)
+# Marks that `_FIGURE` leaves outside its match, but that still show a number is not bare. The
+# spacing is looser than in `_FIGURE`, and the unit may be on the other end of a range.
+_UNIT_AFTER = rf"(?:\s*|-)(?:%|per\s*cent\b|percent\b|(?:{_SCALE_WORDS}|[kmb])\b)"
+_RANGE = r"(?:[-\u2013\u2014]|\s+(?:[-\u2013\u2014]|to)\s+)"
+_NOT_BARE_AFTER = re.compile(
+    rf"{_UNIT_AFTER}|{_RANGE}(?:{_NUMBER}){_UNIT_AFTER}"
+    r"|(?!(?:c|cents?|cps|cpu)\b)[^\W\d_]",  # a unit written onto the number: "14kt"
+    re.IGNORECASE,
+)
+_CURRENCY_BEFORE = re.compile(rf"{_CURRENCY}\s*", re.IGNORECASE)
+_CURRENCY_RANGE_BEFORE = re.compile(
+    rf"{_CURRENCY}\s*(?:{_NUMBER})(?:{_SCALE})?{_RANGE}", re.IGNORECASE
+)
+
 
 class Figure(NamedTuple):
     text: str  # as written
     value: Decimal  # canonical
     start: int  # where it starts in the text
     other: tuple[Decimal, ...] = ()  # other readings, when "m" could mean metres or millions
+    in_cents: bool = False  # written in cents, with no currency mark
+    bare: bool = False  # no currency mark, scale, percent or cents unit
 
 
 def _canonical(value: Decimal) -> Decimal:
@@ -128,9 +148,19 @@ def _scale_of(
     return multiplier, (Decimal(1) if word == "m" else None)
 
 
+def names_cents_unit(text: str) -> bool:
+    """Does the text name a cents unit (cents, cps, cpu or the cent sign)?"""
+    return bool(_CENTS_UNIT.search(text))
+
+
 def extract_figures(text: str) -> list[Figure]:
     """Every figure in the text, as written and in canonical form, in order."""
     cleaned = _NOT_FIGURES.sub(_blank, text)
+    after_currency = {
+        mark.end()
+        for pattern in (_CURRENCY_BEFORE, _CURRENCY_RANGE_BEFORE)
+        for mark in pattern.finditer(cleaned)
+    }
     figures: list[Figure] = []
     for match in _FIGURE.finditer(cleaned):
         number = match.group("num")
@@ -143,8 +173,9 @@ def extract_figures(text: str) -> list[Figure]:
         # starts with a currency mark or a word is an aside, "(XOF 14.25 billion)".
         brackets = bool(match.group("open") and match.group("close") and not match.group("cur2"))
         negative = bool(match.group("neg")) or brackets
-        bare = not (currency or scale_text or cents or percent or brackets or negative)
-        if bare and re.fullmatch(r"\d{4}", number) and _MIN_YEAR <= int(number) <= _MAX_YEAR:
+        marked = bool(currency or scale_text or cents or percent)
+        plain = not (marked or brackets or negative)
+        if plain and re.fullmatch(r"\d{4}", number) and _MIN_YEAR <= int(number) <= _MAX_YEAR:
             continue
         value = Decimal(number.replace(",", ""))
         multiplier, other = _scale_of(cleaned, scale_text, scale_end, currency)
@@ -162,6 +193,10 @@ def extract_figures(text: str) -> list[Figure]:
                 _canonical(value * sign),
                 match.start("num"),
                 tuple(_canonical(o * sign) for o in others),
+                in_cents=bool(cents) and not currency,
+                bare=not marked
+                and match.start() not in after_currency
+                and not _NOT_BARE_AFTER.match(cleaned, match.end()),
             )
         )
     return figures

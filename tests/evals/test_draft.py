@@ -88,7 +88,7 @@ def _draft_run(
         MODEL,
         evals_dir=evals,
         dataset_dir=evals.parent / "dataset",
-        prompt_version="v1",
+        prompt_version="v2",
         prompts_dir=PROMPTS,
         long_doc_pages=20,
         prices=PRICES,

@@ -114,7 +114,7 @@ def test_drafting_uses_ollama_unless_anthropic_is_typed(
     assert "1 call(s), 0 input tokens, 0 output tokens, cost US$0" in result.output
     (row,) = _rows(database)
     assert (row.kind, row.test_case_id, row.document_id) == ("draft_facts", "results-001", None)
-    assert (row.outcome, row.error, row.prompt_version) == ("ok", None, "v1")
+    assert (row.outcome, row.error, row.prompt_version) == ("ok", None, "v2")
     assert (row.model, row.page_range) == ("ollama-model", "1-1")
 
 

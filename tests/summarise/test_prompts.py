@@ -25,6 +25,26 @@ def test_default_settings_name_prompt_files_that_exist() -> None:
         assert text.strip(), name
 
 
+def test_default_draft_prompt_is_v2_and_exists() -> None:
+    s = Settings(_env_file=None)
+    assert s.draft_prompt_version == "v2"
+    assert load_prompt("draft_facts", s.draft_prompt_version, ROOT / s.prompts_dir).strip()
+    assert (s.prompt_version, s.judge_prompt_version) == ("v1", "v1")
+
+
+def test_draft_prompt_v2_asks_for_small_facts() -> None:
+    text = load_prompt("draft_facts", "v2", ROOT / "prompts")
+    for phrase in (
+        "One main point per fact",
+        "three at most",
+        "must not contain a number that is not in `figures`",
+        "Most important first",
+        "max_must_include",
+        "invented",
+    ):
+        assert phrase in text, phrase
+
+
 def test_summarise_prompt_has_placeholders_and_rules() -> None:
     text = load_prompt("summarise", "v1", ROOT / "prompts")
     assert "{page_count}" in text

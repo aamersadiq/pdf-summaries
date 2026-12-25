@@ -58,7 +58,11 @@ log = structlog.get_logger(__name__)
 
 
 class DraftFact(BaseModel):
-    """One fact a summary must include, and the figures in it, written as in the PDF."""
+    """One main point a summary must include, as one sentence.
+
+    figures: only what a reader needs for that point, written as in the PDF: usually one or two,
+    three at most, dates included. Every number in the sentence is listed here.
+    """
 
     id: str = ""
     fact: str
@@ -66,7 +70,7 @@ class DraftFact(BaseModel):
 
 
 class FactsDraft(BaseModel):
-    """The facts a summary must include and the likely mistakes it must not make."""
+    """The facts a summary must include, most important first, and the likely mistakes."""
 
     must_include: list[DraftFact]
     must_not_include: list[str]

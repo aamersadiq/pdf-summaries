@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from pdfsum.checks.numbers import Figure, extract_figures
+from pdfsum.checks.numbers import Figure, extract_figures, names_cents_unit
 from pdfsum.config import Settings
 from pdfsum.pdf.tools import has_text_layer
 from pdfsum.summarise.schema import Summary
@@ -108,13 +108,37 @@ _LOSS_WORDS = re.compile(
 _SENTENCE_END = re.compile(r"[.!?;](?=\s|$)|\n")
 
 
-def _page_values(text: str) -> set[Decimal]:
-    """Every reading of every figure on a page (a bare "m" may be metres or millions)."""
+class _SourceValues(NamedTuple):
+    """The figures of one page, or of several."""
+
+    values: set[Decimal]
+    """Every reading of every figure (a bare "m" may be metres or millions)."""
+    bare_cents: set[Decimal]
+    """Numbers without any mark, from pages that name a cents unit: "Dividend (cps) 14.0"."""
+
+    def readings(self, figure: Figure) -> list[tuple[Decimal, set[Decimal]]]:
+        """What to look for, and where. A figure in cents may also be a bare number of cents."""
+        found_as = [(figure.value, self.values)]
+        if figure.in_cents:
+            found_as.append((figure.value * 100, self.bare_cents))
+        return found_as
+
+
+def _page_values(text: str) -> _SourceValues:
+    figures = extract_figures(text)
     values: set[Decimal] = set()
-    for figure in extract_figures(text):
+    for figure in figures:
         values.add(figure.value)
         values.update(figure.other)
-    return values
+    bare = {figure.value for figure in figures if figure.bare}
+    return _SourceValues(values, bare if names_cents_unit(text) else set())
+
+
+def _join(pages: Sequence[_SourceValues]) -> _SourceValues:
+    return _SourceValues(
+        set().union(*(page.values for page in pages)),
+        set().union(*(page.bare_cents for page in pages)),
+    )
 
 
 def _date_words(written: str) -> re.Pattern[str]:
@@ -132,7 +156,7 @@ def figures_not_in_source(
     signs are ignored. A figure that holds no number to compare (a date, a period such as
     ``Q3 FY29``) is looked for as words.
     """
-    source: set[Decimal] = set().union(*(_page_values(text) for text in texts))
+    source = _join([_page_values(text) for text in texts])
     everything = "\n".join(texts)
     missing: list[str] = []
     for written, is_figure in [(f, True) for f in figures] + [(s, False) for s in sentences]:
@@ -140,7 +164,7 @@ def figures_not_in_source(
         missing += [
             figure.text
             for figure in found
-            if figure.value not in source and -figure.value not in source
+            if not any(value in pool or -value in pool for value, pool in source.readings(figure))
         ]
         if is_figure and not found and not _date_words(written).search(everything):
             missing.append(written)
@@ -156,15 +180,16 @@ def _sentence_at(text: str, position: int) -> str:
     return text[start:]
 
 
-def _is_found(figure: Figure, context: str, pool: set[Decimal]) -> bool:
-    """Is the figure in the pool of source values?
+def _is_found(figure: Figure, context: str, source: _SourceValues) -> bool:
+    """Is the figure in the source?
 
     A positive figure also matches a source figure that is negative (a loss written as
     "(3.4m)"), but only when the same sentence says it is a loss or a decline.
     """
-    if figure.value in pool:
+    readings = source.readings(figure)
+    if any(value in pool for value, pool in readings):
         return True
-    if figure.value > 0 and -figure.value in pool:
+    if any(value > 0 and -value in pool for value, pool in readings):
         return bool(_LOSS_WORDS.search(context))
     return False
 
@@ -179,7 +204,7 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
         return CheckResult("numbers", "unverifiable", {"missing": []})
 
     per_page = [_page_values(text) for text in texts]
-    anywhere: set[Decimal] = set().union(*per_page)
+    anywhere = _join(per_page)
     missing: list[dict[str, Any]] = []
 
     def _look_in_document(text: str, where: str) -> None:
@@ -196,9 +221,7 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
             _look_in_document(point, "section")
     for key_figure in summary.key_figures:
         # Pages are 1-based: page p is texts[p - 1], so the pages either side are p - 2 .. p.
-        nearby: set[Decimal] = set().union(
-            *per_page[max(key_figure.page - 2, 0) : max(key_figure.page + 1, 0)]
-        )
+        nearby = _join(per_page[max(key_figure.page - 2, 0) : max(key_figure.page + 1, 0)])
         context = f"{key_figure.label}. {key_figure.value}"
         for figure in extract_figures(key_figure.value):
             if not _is_found(figure, context, nearby):
