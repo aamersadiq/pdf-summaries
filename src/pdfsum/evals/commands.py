@@ -132,7 +132,10 @@ def draft_facts(
         )
     finally:
         engine.dispose()
-    typer.echo(f"{len(todo) - len(run.failed)} drafted, {len(run.failed)} failed.")
+    counts = f"{len(run.drafted)} drafted, {len(run.failed)} failed"
+    if run.not_attempted:
+        counts += f", {len(run.not_attempted)} not attempted"
+    typer.echo(f"{counts}.")
     typer.echo(
         f"Provider {provider.value}: {run.calls} call(s), {run.spend.input_tokens} input tokens, "
         f"{run.spend.output_tokens} output tokens, cost US${run.spend.cost_usd}."

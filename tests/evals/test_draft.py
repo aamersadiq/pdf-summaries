@@ -284,6 +284,7 @@ def test_a_cost_that_cannot_be_written_stops_the_run_and_keeps_the_draft(evals: 
     run = _draft_run(cases, client, evals, out, record=Recorder(ConnectionError("gone")))
 
     assert run.stopped and len(client.calls) == 1
+    assert (run.drafted, run.failed, run.not_attempted) == (["results-001"], [], ["results-002"])
     assert load_facts(cases[0], evals, long_doc_pages=20) is not None
     printed = "\n".join(out)
     assert "COST NOT RECORDED" in printed and "results-001" in printed
@@ -318,3 +319,4 @@ def test_dates_and_periods_are_checked_as_words(evals: Path) -> None:
     text = (evals / "cases" / case.case_id / "facts.yaml").read_text(encoding="utf-8")
     for place in (text, "\n".join(out)):
         assert "unit" in place and "sign" in place  # says what is not checked
+        assert "only where it is listed in figures" in place

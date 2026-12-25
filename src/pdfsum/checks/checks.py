@@ -117,6 +117,12 @@ def _page_values(text: str) -> set[Decimal]:
     return values
 
 
+def _date_words(written: str) -> re.Pattern[str]:
+    """A date or period as whole words, and never as part of a longer number or an amount."""
+    words = r"\s+".join(re.escape(part) for part in written.split())
+    return re.compile(rf"(?<![\w$€£])(?<!\d[.,]){words}(?!\w)(?![.,]\d)", re.IGNORECASE)
+
+
 def figures_not_in_source(
     figures: list[str], texts: list[str], sentences: Sequence[str] = ()
 ) -> list[str]:
@@ -136,7 +142,7 @@ def figures_not_in_source(
             for figure in found
             if figure.value not in source and -figure.value not in source
         ]
-        if is_figure and not found and not _whole_phrase(written).search(everything):
+        if is_figure and not found and not _date_words(written).search(everything):
             missing.append(written)
     return list(dict.fromkeys(missing))
 

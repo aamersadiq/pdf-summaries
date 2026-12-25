@@ -43,8 +43,9 @@ from pdfsum.summarise.summariser import CallRecord
 _FACT_ID = re.compile(r"[a-z0-9]+([-_][a-z0-9]+)*")
 _MAX_REASON_CHARS = 300
 NOT_CHECKED = (
-    "Only each number (or a date's or period's words) was looked for in the PDF's text: not its "
-    "unit, currency or sign, nor which fact it belongs to."
+    "Each number was looked for in the PDF's text, and a date or period only where it is listed "
+    "in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency "
+    "or sign, or which fact it belongs to."
 )
 
 log = structlog.get_logger(__name__)
@@ -201,8 +202,12 @@ def cases_without_facts(cases: Sequence[EvalCase], evals_dir: Path) -> list[Eval
 
 
 class DraftRun(NamedTuple):
+    drafted: list[str]
+    """The case_ids that have a new draft."""
     failed: list[str]
-    """The case_ids with no new draft."""
+    """The case_ids that were tried and have no new draft."""
+    not_attempted: list[str]
+    """The case_ids a stopped run never got to."""
     stopped: bool
     """True when a call could not be recorded, so no more were made."""
     calls: int
@@ -228,10 +233,12 @@ def draft_cases(
     One case's failure is reported and the others go on. ``record(case_id, calls)`` writes a
     case's calls; if it fails, the run stops, because no more money may be spent unrecorded.
     """
+    drafted_ids: list[str] = []
     failed: list[str] = []
     rows: list[dict[str, Any]] = []
     checked = stopped = False
-    for case in cases_without_facts(cases, evals_dir):
+    todo = cases_without_facts(cases, evals_dir)
+    for case in todo:
         calls: list[CallRecord] = []
         try:
             problems = verify_dataset([case], dataset_dir)
@@ -259,6 +266,7 @@ def draft_cases(
             echo(f"{case.case_id}: failed: {_reason(exc)}")
             failed.append(case.case_id)
         else:
+            drafted_ids.append(case.case_id)
             echo(f"{case.case_id}: drafted {path}")
             if drafted.not_found is None:
                 echo("  The PDF has no text, so the figures could not be checked. Check each one.")
@@ -295,7 +303,9 @@ def draft_cases(
             break
     if checked:
         echo(NOT_CHECKED)
-    return DraftRun(failed, stopped, len(rows), spend(rows))
+    attempted = {*drafted_ids, *failed}
+    not_attempted = [case.case_id for case in todo if case.case_id not in attempted]
+    return DraftRun(drafted_ids, failed, not_attempted, stopped, len(rows), spend(rows))
 
 
 def _header(case: EvalCase, drafted: Drafted, version: str, long_doc_pages: int) -> list[str]:

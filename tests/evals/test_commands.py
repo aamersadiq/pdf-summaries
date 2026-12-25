@@ -274,3 +274,49 @@ def test_sync_reports_an_unreachable_langfuse(
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk")
     result = _eval("sync-dataset")
     assert result.exit_code == 1 and "Langfuse" in result.output
+
+
+def _three_cases(project: Path) -> None:
+    for n in range(1, 4):
+        make_text_pdf(project / f"{n}.pdf", [f"Raised $25 million, note {n}."])
+        _eval("add", f"{n}.pdf", "--kind", "results")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("script", "counts"),
+    [
+        ([_answer()], "1 drafted, 0 failed, 2 not attempted."),
+        ([LLMTimeoutError("late")], "0 drafted, 1 failed, 2 not attempted."),
+    ],
+    ids=["after-a-draft", "after-a-failure"],
+)
+def test_a_stopped_run_counts_only_what_was_drafted(
+    project: Path,
+    database: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    script: list[FactsDraft | Exception],
+    counts: str,
+) -> None:
+    _three_cases(project)
+    monkeypatch.setattr(commands, "make_llm_client", Models(FakeLLMClient(script)))
+
+    def gone(*args: Any) -> None:
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(commands, "record_case_calls", gone)
+    result = _eval("draft-facts")
+    assert result.exit_code == 1
+    assert counts in result.output
+
+
+@pytest.mark.integration
+def test_a_full_run_counts_drafted_and_failed(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _three_cases(project)
+    client = FakeLLMClient([_answer(), LLMTimeoutError("late"), _answer()])
+    monkeypatch.setattr(commands, "make_llm_client", Models(client))
+    result = _eval("draft-facts")
+    assert "2 drafted, 1 failed." in result.output
+    assert "not attempted" not in result.output
