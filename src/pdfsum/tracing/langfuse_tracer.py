@@ -60,6 +60,7 @@ from pdfsum.tracing.tracer import (
 log = structlog.get_logger()
 
 DOCUMENT_TRACE = "summarise-document"
+JUDGE_TRACE = "judge-summary"
 
 EXPORT_TIMEOUT_SECONDS = 5
 """One background send, its retries included; also each read of the Langfuse API."""
@@ -76,6 +77,7 @@ _OUTCOME_TAGS: dict[Outcome, str] = {"failed": "failed", "held": "held-for-revie
 _OUTCOME_LEVELS: dict[Outcome, Literal["ERROR", "WARNING"]] = {
     "failed": "ERROR",
     "claim_lost": "WARNING",
+    "summary_changed": "WARNING",
 }
 
 
@@ -311,22 +313,22 @@ class LangfuseTracer:
         self._queue_id: str | None = None
 
     @contextmanager
-    def _document_trace(self, attempt: int, metadata: dict[str, Any]) -> Iterator[TraceHandle]:
+    def _trace(self, op: str, name: str, metadata: dict[str, Any]) -> Iterator[TraceHandle]:
         trace: _Trace | None = None
         provider = str(metadata["provider"])
         with (
-            _guard("document_trace"),
+            _guard(op),
             _attached(Context()),  # a clean one: no other library's span becomes our parent
             propagate_attributes(
                 session_id=metadata["document_id"],
-                trace_name=DOCUMENT_TRACE,
+                trace_name=name,
                 tags=[f"provider:{provider}"],
             ),
             self._client.start_as_current_observation(
-                name=DOCUMENT_TRACE,
+                name=name,
                 as_type="span",
                 end_on_exit=False,
-                input={"file": metadata["original_name"], "attempt": attempt},
+                input={"file": metadata["original_name"], "attempt": metadata["attempt"]},
                 metadata=metadata,
             ) as root,
         ):
@@ -363,8 +365,9 @@ class LangfuseTracer:
         original_name: str = "",
         page_count: int | None = None,
     ) -> AbstractContextManager[TraceHandle]:
-        return self._document_trace(
-            attempt,
+        return self._trace(
+            "document_trace",
+            DOCUMENT_TRACE,
             {
                 "document_id": str(document_id),
                 "asx_announcement_id": asx_id,
@@ -375,6 +378,35 @@ class LangfuseTracer:
                 "prompt_version": prompt_version,
                 "content_sha256": sha256,
                 "page_count": page_count,
+            },
+        )
+
+    def judge_trace(
+        self,
+        *,
+        document_id: UUID,
+        document_trace_id: str | None,
+        asx_id: str,
+        attempt: int,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+        original_name: str = "",
+    ) -> AbstractContextManager[TraceHandle]:
+        return self._trace(
+            "judge_trace",
+            JUDGE_TRACE,
+            {
+                "document_id": str(document_id),
+                "document_trace_id": document_trace_id,
+                "asx_announcement_id": asx_id,
+                "original_name": original_name,
+                "attempt": attempt,
+                "provider": provider,
+                "model": model,
+                "prompt_version": prompt_version,
+                "content_sha256": sha256,
             },
         )
 

@@ -32,6 +32,7 @@ from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
 from pdfsum.db.evals import save_check_results
 from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
+from pdfsum.evals.online import Judge, judge_next, should_judge
 from pdfsum.limits import LOCK_RENEW_SECONDS
 from pdfsum.llm.base import LLMClient, PermanentLLMError, TransientLLMError
 from pdfsum.llm.costs import Prices, load_prices
@@ -239,12 +240,14 @@ class Worker:
         summarise: SummariseFn,
         tracer: Tracer | None = None,
         *,
+        judge: Judge | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.engine = engine
         self.summarise = summarise
         self.tracer: Tracer = tracer if tracer is not None else NoopTracer()
+        self.judge = judge  # None: no summary is graded
         self._clock = clock
         self._tracker = StabilityTracker()
         self._prices: Prices = summarise.prices if isinstance(summarise, LLMSummariser) else {}
@@ -301,7 +304,8 @@ class Worker:
 
         A row is handled at most once per tick, so a transient failure waits for the next
         tick (about ``POLL_INTERVAL_SECONDS``) instead of using up every attempt at once.
-        Once ``stop`` is set, no new row is claimed.
+        Once ``stop`` is set, no new row is claimed. With no document left to claim, one
+        saved summary may be graded (``_judge_one``).
         """
         self._discover()
         handled: set[UUID] = set()
@@ -324,6 +328,7 @@ class Worker:
         with self.engine.connect() as conn:
             retry_moves(conn, self.settings)
         self._sync_reviews()
+        self._judge_one()
         return len(handled)
 
     def process_file(self, path: Path) -> ProcessResult:
@@ -365,6 +370,22 @@ class Worker:
             return
         self._reviews.run()
         self._next_sync = self._clock() + self.settings.review_sync_seconds
+
+    def _judge_one(self) -> None:
+        """Let the judge grade one saved summary, if one is due. It never raises."""
+        if self.judge is None or self.stop.is_set():
+            return
+        if judge_next(self.engine, self.tracer, self.judge, self.settings, self._beat):
+            self._next_sync = None  # a summary was taken down: into the review queue now
+        self._beat()
+        self._sync_reviews()
+
+    def _wants_judge(self, saved: SavedSummary) -> bool:
+        """Decided once per saved summary, and stored with it."""
+        if self.judge is None or saved.model == FAKE_MODEL:
+            return False
+        numbers = next((r.status for r in saved.check_results if r.name == "numbers"), "")
+        return should_judge(self.judge.rng, self.settings.judge_sample_rate, numbers)
 
     # --- steps ---
 
@@ -686,6 +707,7 @@ class Worker:
                         prompt_version=saved.prompt_version,
                         review_state=saved.review_state.value,
                         review_reasons=saved.review_reasons,
+                        judge=self._wants_judge(saved),
                     )
                     status = "success"
                     repo.set_file_path(conn, claimed.id, target)

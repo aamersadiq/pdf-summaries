@@ -11,12 +11,13 @@ from uuid import UUID
 
 import structlog
 import typer
-from sqlalchemy import Engine, Row, select
+from sqlalchemy import ColumnElement, Engine, Row, select
 
 from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
+from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
@@ -79,7 +80,7 @@ def _worker() -> tuple[Tracer, Engine, Worker]:
         raise typer.Exit(2) from exc
     engine = make_engine(settings.database_url.get_secret_value())
     tracer = make_tracer(settings)
-    return tracer, engine, Worker(settings, engine, summarise, tracer)
+    return tracer, engine, Worker(settings, engine, summarise, tracer, judge=make_judge(settings))
 
 
 # Slack on top of the longest gap between beats (see ``healthcheck``).
@@ -197,6 +198,13 @@ _Code = Annotated[
 _By = Annotated[str | None, typer.Option("--by", help="Who decides. Default: the OS user.")]
 
 
+def _since(row: Row[Any] | None) -> list[ColumnElement[bool]]:
+    """Only results of the summary the row holds now: written with its save, or later."""
+    if row is None or row.completed_at is None:
+        return []
+    return [eval_results.c.created_at >= row.completed_at]
+
+
 def _failed_checks(reasons: list[dict[str, Any]]) -> str:
     return ", ".join(str(r.get("check", "?")) for r in reasons) or "-"
 
@@ -242,7 +250,12 @@ def review_show(document_id: _DocId) -> None:
             checks = (
                 conn.execute(
                     select(eval_results)
-                    .where(eval_results.c.document_id == document_id)
+                    .where(
+                        eval_results.c.document_id == document_id,
+                        # Older rows belong to an earlier summary: most are never graded, so
+                        # an old grade would otherwise show up under a new summary.
+                        *_since(row),
+                    )
                     .order_by(eval_results.c.created_at.desc(), eval_results.c.check_name)
                 )
                 .mappings()
@@ -259,7 +272,10 @@ def review_show(document_id: _DocId) -> None:
     typer.echo(row.summary_markdown or "(no summary)")
     typer.echo("\nReasons held:")
     for reason in row.review_reasons:
-        typer.echo(f"  {reason.get('check')}: {reason.get('detail')}")
+        if reason.get("check") == FAITHFULNESS:
+            _show_grade(describe_grade(reason["detail"], reason["detail"]["score"]))
+        else:
+            typer.echo(f"  {reason.get('check')}: {reason.get('detail')}")
     if not row.review_reasons:
         typer.echo("  none")
     typer.echo("\nLatest checks:")
@@ -268,6 +284,10 @@ def review_show(document_id: _DocId) -> None:
         if check["check_name"] in seen:
             continue
         seen.add(check["check_name"])
+        if check["check_name"] == FAITHFULNESS:
+            score = None if check["score"] is None else int(check["score"])
+            _show_grade(describe_grade(check["details"] or {}, score))
+            continue
         details = {k: v for k, v in (check["details"] or {}).items() if k != "status"}
         status = (check["details"] or {}).get("status", "?")
         typer.echo(f"  {check['check_name']}: {status} {details}")
@@ -275,6 +295,12 @@ def review_show(document_id: _DocId) -> None:
         typer.echo(
             f"\nTo publish this summary: pdfsum review approve {row.id} --code {summary_code(row)}"
         )
+
+
+def _show_grade(lines: list[str]) -> None:
+    typer.echo(f"  {FAITHFULNESS}: {lines[0]}")
+    for line in lines[1:]:
+        typer.echo(f"    {line}")
 
 
 def _decide(

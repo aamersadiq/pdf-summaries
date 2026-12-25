@@ -34,6 +34,18 @@ def test_noop_tracer_accepts_all_calls() -> None:
             span.error("x")
         trace.attach_pdf(Path("x.pdf"))
         trace.finish("published", output={"a": 1})
+    with tracer.judge_trace(
+        document_id=uuid4(),
+        document_trace_id=None,
+        asx_id="02791234",
+        attempt=1,
+        provider="ollama",
+        model="m",
+        prompt_version="v1",
+        sha256="a" * 64,
+    ) as judging:
+        assert judging.trace_id is None
+        judging.finish("graded", output={"faithfulness": 5})
     tracer.score(trace_id="t", name="format", value=True, comment="c")
     assert tracer.enabled is False
     assert tracer.add_to_review_queue("t") is False

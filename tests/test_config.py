@@ -111,3 +111,9 @@ def test_env_max_pages_zero_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None
 def test_review_sync_seconds_must_be_at_least_one() -> None:
     with pytest.raises(ValueError, match="review_sync_seconds"):
         Settings(_env_file=None, review_sync_seconds=0)
+
+
+@pytest.mark.parametrize("rate", [-0.1, 1.1, float("nan")])
+def test_judge_sample_rate_is_a_share(rate: float) -> None:
+    with pytest.raises(ValueError, match="judge_sample_rate"):
+        Settings(_env_file=None, judge_sample_rate=rate)

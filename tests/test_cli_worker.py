@@ -8,8 +8,8 @@ from tests.fixtures.pdfs import make_text_pdf
 from tests.pipeline.helpers import all_rows, doc_row, names
 from typer.testing import CliRunner
 
-from pdfsum.cli import app
-from pdfsum.config import Settings
+from pdfsum.cli import _worker, app
+from pdfsum.config import Settings, get_settings
 from pdfsum.db.documents import Claimed
 from pdfsum.llm.base import PermanentLLMError
 from pdfsum.pipeline import worker as worker_module
@@ -114,6 +114,21 @@ def test_run_refuses_claude_without_an_api_key(
     out = runner.invoke(app, ["run"])
     assert out.exit_code == 2
     assert "ANTHROPIC_API_KEY" in out.output
+
+
+def test_the_worker_gets_the_judge_of_its_provider(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("PRICES_FILE", str(root / "config" / "prices.yaml"))
+    monkeypatch.setenv("TONE_DENYLIST_FILE", str(root / "config" / "tone_denylist.txt"))
+    monkeypatch.setenv("OLLAMA_JUDGE_MODEL", "judge-model")
+    for provider, model in (("fake", None), ("ollama", "judge-model")):
+        monkeypatch.setenv("LLM_PROVIDER", provider)
+        get_settings.cache_clear()
+        _, engine, worker = _worker()
+        engine.dispose()
+        assert (worker.judge.model if worker.judge else None) == model
 
 
 def test_process_traces_the_document_and_closes_the_tracer(

@@ -15,6 +15,10 @@ from pdfsum.db.schema import DocStatus, ReviewState, documents
 
 _SUCCESS_SHA_INDEX = "uq_documents_content_sha256_success"
 LOCK_EXPIRED = "lock_expired"
+JUDGE_DELAY_SECONDS = 30
+"""A new summary is graded no sooner than this. The PDF is moved right after the save, and
+another worker must not look for it (or read half a copy) in the meantime. The review sync
+also leaves a row alone for this long, so a summary the judge takes down is queued at once."""
 
 log = structlog.get_logger()
 
@@ -172,6 +176,8 @@ _CLAIM = text(
         started_at = now(),
         langfuse_trace_id = NULL,
         review_queued_at = NULL,
+        judge_after = NULL,
+        judge_attempts = 0,
         last_error = CASE WHEN d.status = 'processing' THEN :err ELSE d.last_error END
     FROM next
     WHERE d.id = next.id
@@ -201,7 +207,7 @@ def claim_next(
     A ``processing`` row whose lock expired and which has used ``max_attempts`` is failed
     (``lock_expired``) and not returned. A reclaim below the cap also records ``lock_expired``.
     A claim clears ``langfuse_trace_id`` and ``review_queued_at``: the last attempt's trace says
-    nothing about this one.
+    nothing about this one. It also ends the judging of the old summary (``judge_after``).
     ``Claimed.attempts`` is the fencing token: pass it to ``save_success`` and
     ``record_failed_attempt``.
     """
@@ -263,6 +269,10 @@ def mark_review_queued(conn: Connection, doc_id: UUID, trace_id: str) -> None:
     )
 
 
+def _in_seconds(seconds: int) -> Any:
+    return func.now() + func.make_interval(0, 0, 0, 0, 0, 0, seconds)
+
+
 def save_success(
     conn: Connection,
     doc_id: UUID,
@@ -276,8 +286,9 @@ def save_success(
     prompt_version: str,
     review_state: str,
     review_reasons: list[dict[str, Any]],
+    judge: bool = False,
 ) -> None:
-    """Record a finished summary.
+    """Record a finished summary. ``judge``: the online judge is to grade it (``judging.py``).
 
     ``claimed_attempts`` is ``Claimed.attempts``. If the row was reclaimed since (attempts
     differ) or is not ``processing``, raises ``LostClaim`` and changes nothing.
@@ -310,6 +321,8 @@ def save_success(
                     reviewed_by=None,
                     reviewed_at=None,
                     review_note=None,
+                    judge_after=_in_seconds(JUDGE_DELAY_SECONDS) if judge else None,
+                    judge_attempts=0,
                     last_error=None,
                     locked_until=None,
                     completed_at=func.now(),
@@ -337,7 +350,7 @@ def renew_lock(conn: Connection, doc_id: UUID, claimed_attempts: int, ttl_second
             documents.c.status == DocStatus.processing,
             documents.c.attempts == claimed_attempts,
         )
-        .values(locked_until=func.now() + func.make_interval(0, 0, 0, 0, 0, 0, ttl_seconds))
+        .values(locked_until=_in_seconds(ttl_seconds))
     )
     return result.rowcount == 1
 

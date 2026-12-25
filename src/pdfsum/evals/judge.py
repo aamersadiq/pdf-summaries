@@ -9,6 +9,7 @@ between marker lines. JSON keeps each string on one line, so no text in it can p
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
@@ -90,18 +91,23 @@ def judge_faithfulness(
     *,
     prompt_version: str,
     prompts_dir: Path = Path("prompts"),
+    before_call: Callable[[str], None] | None = None,
 ) -> LLMResult[Faithfulness]:
     """Grade ``summary`` against the whole PDF, in one call.
 
     A PDF too large for one request raises ``PermanentLLMError("too_large")`` without a call.
     It is not judged in parts: against one part, every fact from the others looks unsupported.
+    ``before_call`` gets the finished prompt just before the model is called.
     """
     template = load_prompt("judge_faithfulness", prompt_version, prompts_dir)
     if not client.fits_single_request(pdf_path, n_pages):
         raise PermanentLLMError("too_large")
+    prompt = f"{template}\n{_block('SUMMARY', summary.model_dump())}"
+    if before_call is not None:
+        before_call(prompt)
     return client.generate(
         kind="judge",
-        prompt=f"{template}\n{_block('SUMMARY', summary.model_dump())}",
+        prompt=prompt,
         schema=Faithfulness,
         model=model,
         pdf=PdfInput(pdf_path, 1, n_pages),

@@ -1,5 +1,6 @@
-"""``eval_results`` rows. For now: the automatic checks of one document."""
+"""``eval_results`` rows of one live document: its automatic checks and its judge grade."""
 
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Connection, insert
@@ -28,4 +29,24 @@ def save_check_results(conn: Connection, doc_id: UUID, results: list[CheckResult
             }
             for result in results
         ],
+    )
+
+
+def save_grade(
+    conn: Connection,
+    doc_id: UUID,
+    score: int | None,
+    details: dict[str, Any],
+    passed: bool | None = None,
+) -> None:
+    """Write the online judge's ``faithfulness`` row. No score and ``passed`` NULL: the summary
+    could not be graded, and ``details["reason"]`` says why."""
+    conn.execute(
+        insert(eval_results).values(
+            document_id=doc_id,
+            check_name="faithfulness",
+            score=score,
+            passed=passed,
+            details=details,
+        )
     )

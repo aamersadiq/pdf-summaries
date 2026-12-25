@@ -110,7 +110,7 @@ One PDF from arrival to done, with every decision point. The diagram also marks 
    - approve: published;
    - reject: stays unpublished;
    - re-run: summarised again, as a new attempt with a new trace.
-10. **LLM judge** (purple, its own trace `judge-summary`, score `faithfulness`). It grades 5% of summaries chosen at random, plus every scanned PDF. A score of 3 or below unpublishes the summary and sends it to the human judge.
+10. **LLM judge** (purple, its own trace `judge-summary`, score `faithfulness`). It grades 5% of saved summaries chosen at random, plus every scanned PDF. Held summaries are sampled like published ones (the picture shows only the published path). It runs later, when no new PDF is waiting. A score of 3 or below unpublishes the summary and sends it to the human judge; if a person has already approved or rejected it, their decision stands.
 
 Every score is also saved in Postgres, which is the official record; Langfuse is where people look. A Langfuse outage never fails a document. Not shown: the offline test set, which must pass before any prompt or model change ([TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md) §3.4).
 

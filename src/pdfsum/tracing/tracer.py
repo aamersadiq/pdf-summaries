@@ -18,8 +18,11 @@ from uuid import UUID
 
 from pdfsum.llm.base import CallMeta, LLMResult
 
-Outcome = Literal["published", "held", "duplicate", "failed", "claim_lost"]
-"""How an attempt ended. ``failed`` and ``held`` also tag the trace."""
+Outcome = Literal[
+    "published", "held", "duplicate", "failed", "claim_lost", "graded", "summary_changed"
+]
+"""How an attempt ended. ``failed`` and ``held`` also tag the trace. ``graded`` and
+``summary_changed`` (the grade was for an older summary) are the judge's."""
 
 
 class ReviewScore(NamedTuple):
@@ -133,6 +136,23 @@ class Tracer(Protocol):
         known yet; add it later with ``update(page_count=...)``."""
         ...
 
+    def judge_trace(
+        self,
+        *,
+        document_id: UUID,
+        document_trace_id: str | None,
+        asx_id: str,
+        attempt: int,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+        original_name: str = "",
+    ) -> AbstractContextManager[TraceHandle]:
+        """One trace for one attempt to grade a summary, in the document's session.
+        ``model`` and ``prompt_version`` are the judge's."""
+        ...
+
     def score(
         self,
         *,
@@ -240,6 +260,21 @@ class NoopTracer:
         sha256: str,
         original_name: str = "",
         page_count: int | None = None,
+    ) -> AbstractContextManager[TraceHandle]:
+        return nullcontext(NOOP_HANDLE)
+
+    def judge_trace(
+        self,
+        *,
+        document_id: UUID,
+        document_trace_id: str | None,
+        asx_id: str,
+        attempt: int,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        sha256: str,
+        original_name: str = "",
     ) -> AbstractContextManager[TraceHandle]:
         return nullcontext(NOOP_HANDLE)
 

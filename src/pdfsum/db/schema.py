@@ -88,6 +88,9 @@ documents = Table(
     # When this summary's trace was put in the Langfuse review queue. Null: not (yet) there.
     Column("review_queued_at", DateTime(timezone=True)),
     Column("review_decision_score_id", Text),
+    # The online judge's queue (db/judging.py). Null: this summary has nothing to be graded.
+    Column("judge_after", DateTime(timezone=True)),
+    Column("judge_attempts", Integer, nullable=False, server_default=text("0")),
     Column(
         "is_published",
         Boolean,
@@ -118,6 +121,12 @@ documents = Table(
         "status",
         "locked_until",
         postgresql_where=text("status IN ('pending', 'processing')"),
+    ),
+    # Serves the judge's claim query: only the few summaries waiting to be graded are indexed.
+    Index(
+        "ix_documents_judge_after",
+        "judge_after",
+        postgresql_where=text("judge_after IS NOT NULL"),
     ),
 )
 

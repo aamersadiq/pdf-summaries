@@ -52,6 +52,20 @@ def _trace(tracer: Tracer, **kw: Any) -> AbstractContextManager[TraceHandle]:
     return tracer.document_trace(**args)
 
 
+def _judge_trace(tracer: Tracer) -> AbstractContextManager[TraceHandle]:
+    return tracer.judge_trace(
+        document_id=DOC,
+        document_trace_id="ab" * 16,
+        asx_id="02791234",
+        attempt=1,
+        provider="anthropic",
+        model="claude-opus-5-5",
+        prompt_version="v3",
+        sha256=SHA,
+        original_name="BHP.pdf",
+    )
+
+
 @pytest.fixture
 def rec() -> Recorder:
     return Recorder()
@@ -90,6 +104,24 @@ def test_trace_carries_session_tags_and_metadata(rec: Recorder) -> None:
     assert level(root) is None
 
 
+def test_judge_trace_is_apart_but_in_the_same_session(rec: Recorder) -> None:
+    with _trace(rec.tracer), _judge_trace(rec.tracer) as judging:
+        judging.finish("graded", output={"faithfulness": 4})
+    document, judge = rec.one("summarise-document"), rec.one("judge-summary")
+    assert judge.parent is None and judge.context.trace_id != document.context.trace_id
+    assert attr(judge, "session.id") == attr(document, "session.id") == str(DOC)
+    assert attr(judge, "langfuse.trace.name") == "judge-summary"
+    expected = {
+        "document_id": str(DOC),
+        "document_trace_id": "ab" * 16,
+        "model": "claude-opus-5-5",
+        "prompt_version": "v3",
+        "outcome": "graded",
+    }
+    assert {k: meta(judge, k) for k in expected} == expected
+    assert tags(judge) == ["provider:anthropic"]
+
+
 def test_trace_ids_are_random_even_for_the_same_attempt(rec: Recorder) -> None:
     ids = set()
     for _ in range(3):
@@ -105,6 +137,8 @@ def test_trace_ids_are_random_even_for_the_same_attempt(rec: Recorder) -> None:
         ("held", "held-for-review", None),
         ("claim_lost", None, "WARNING"),
         ("duplicate", None, None),
+        ("graded", None, None),
+        ("summary_changed", None, "WARNING"),
     ],
 )
 def test_outcome_sets_tag_and_level(
@@ -243,6 +277,9 @@ def _use_everything(tracer: Tracer) -> None:
             step.error("bad")
         trace.generation("single", model="m", prompt="p").fail("e", "E")
         trace.finish("held", output={"a": 1})
+    with _judge_trace(tracer) as judging:
+        judging.generation("judge", model="m", prompt="p").fail("e", "E")
+        judging.finish("failed", error="e")
     tracer.score(trace_id="a" * 32, name="format", value=True)
     assert tracer.add_to_review_queue("a" * 32) is False
     assert tracer.queued_traces(datetime.now(UTC)) is None
@@ -257,7 +294,13 @@ def test_every_method_survives_a_broken_sdk() -> None:
     with capture_logs() as logs:
         _use_everything(LangfuseTracer(client, review_queue="q"))
     ops = {e["op"] for e in logs if e["event"] == "langfuse_unavailable"}
-    assert {"document_trace", "score", "add_to_review_queue", "review_decisions_since"} <= ops
+    assert {
+        "document_trace",
+        "judge_trace",
+        "score",
+        "add_to_review_queue",
+        "review_decisions_since",
+    } <= ops
     assert {"review_decisions", "queued_traces"} <= ops
     assert {"flush", "shutdown"} <= ops
     assert all(e["log_level"] == "warning" for e in logs)

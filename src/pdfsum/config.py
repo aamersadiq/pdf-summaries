@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     long_doc_pages: int = 20
 
     # Evaluation
-    judge_sample_rate: float = 0.05
+    judge_sample_rate: float = Field(default=0.05, ge=0, le=1)
 
     # Tracing: self-hosted Langfuse
     langfuse_enabled: bool = True

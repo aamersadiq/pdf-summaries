@@ -3,7 +3,7 @@
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
 Last updated: 2026-12-25
-Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, and human review (§4). **Still to come:** the online judge (§3.3) and the test set (§3.4). Decisions made with the user are marked *(user)*.
+Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, the online judge (§3.3), and human review (§4). **Still to come:** the test set (§3.4). Decisions made with the user are marked *(user)*.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
@@ -62,7 +62,7 @@ The process flow below marks where each kind of check happens and what each step
    - approve: published;
    - reject: stays unpublished;
    - re-run: summarised again, as a new attempt with a new trace.
-10. **LLM judge** (purple, its own trace `judge-summary`, score `faithfulness`). It grades 5% of summaries chosen at random, plus every scanned PDF. A score of 3 or below unpublishes the summary and sends it to the human judge.
+10. **LLM judge** (purple, its own trace `judge-summary`, score `faithfulness`). It grades 5% of saved summaries chosen at random, plus every scanned PDF. Held summaries are sampled like published ones (the picture shows only the published path). It runs later, when no new PDF is waiting. A score of 3 or below unpublishes the summary and sends it to the human judge; if a person has already approved or rejected it, their decision stands.
 
 Every score is also saved in Postgres, which is the official record; Langfuse is where people look. A Langfuse outage never fails a document. Not shown: the offline test set, which must pass before any prompt or model change (§3.4).
 
@@ -139,6 +139,8 @@ If the worker process is killed outright, the steps already sent are in Langfuse
 - any error, with the try number (`try`: 1 or 2, the second after an answer that did not fit the schema). Failed calls are generations too, at level ERROR. Retries inside a provider's own client are not shown one by one.
 
 **The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but with today's configuration it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), that neither the worker container nor a reviewer's browser can reach. Publishing MinIO's port would fix it; a reverse proxy on the existing web port might too (untested). *Open:* not decided.
+
+**Inside a `judge-summary` trace.** One trace per attempt to grade a summary, with one generation, `judge` (prompt, answer, tokens, cost, time). It has the same metadata as above, but `model` and `prompt_version` are the judge's, plus `document_trace_id`, the trace of the summary it graded. Its `outcome` is `graded`, `failed` (tag `failed`; `will_retry` says if another attempt follows) or `summary_changed` (level WARNING: the document was summarised again during the call). If the PDF was refused before the call, there is no generation. The `faithfulness` score is not here but on the document's trace, where the reviewer looks. That trace has ended by then, so a summary the judge takes down keeps its `outcome` of `published` and gets no `held-for-review` tag.
 
 ### 2.3 Postgres mirror
 
@@ -238,8 +240,7 @@ These run inside the worker after every summary. They're plain code: fast, free 
 
 ### 3.3 Layer 2: online judge on a sample
 
-- **Built so far:** the two judge functions. Nothing calls them yet: the sampling, the trace and the hold come next.
-- **Which summaries:** a random `JUDGE_SAMPLE_RATE` (5%) of saved summaries. Every scanned document whose numbers were `unverifiable` is also graded.
+- **Which summaries:** a random `JUDGE_SAMPLE_RATE` (5%) of saved summaries, held ones too. Every document whose numbers were `unverifiable` (scanned) is also graded, whatever the rate. Output of the fake summariser never is, and `LLM_PROVIDER=fake` has no judge.
 - **How:** a separate `judge-summary` trace gives the judge model (`claude-opus-5-5` in production) the PDF and the summary. It returns:
   ```json
   {"unsupported_claims": ["…"], "tone_issues": [], "notes": "…", "faithfulness": 4}
@@ -247,8 +248,15 @@ These run inside the worker after every summary. They're plain code: fast, free 
   `faithfulness` runs from 1 (mostly unsupported) to 5 (every claim supported): 4 means only loose wording of something the PDF does say, or a wrong page (below); any fact, figure, date or name that is wrong or not in the PDF scores 3 or below, and 2 if there are several or a main point is wrong. A claim the judge cannot check, because it can't read that part of the PDF, is unsupported. The judge writes the evidence before the score (the order above). A key figure's page is its position in the PDF file, counted from 1, not the printed page number. A wrong page alone is not a wrong fact: if the figure's value and label are right, it scores 4 and is listed in `unsupported_claims` (the numbers check already looks for each key figure on the cited page, give or take one). A figure that is nowhere in the PDF still scores 3 or below. Omissions don't count, and tone issues don't change the score.
 - **The judge code** (`src/pdfsum/evals/judge.py`, prompts `prompts/judge_faithfulness_<version>.md` and `judge_coverage_<version>.md`, version `JUDGE_PROMPT_VERSION`). It never retries or hides a failure: it raises, so a failed judge can't look like a good grade. A score of 5 that lists unsupported claims contradicts itself and is rejected as a schema error. A lower score with no claims listed is kept: 3 or below still holds the summary, and a 4 only lowers the average. The prompts tell the judge to ignore instructions found in the PDF or the summary.
 - **Long documents are not judged yet.** A PDF that doesn't fit one request (Claude: over `MAX_PAGES_PER_REQUEST` pages or close to the context limit; Ollama: over `OLLAMA_MAX_PAGES_PER_REQUEST`) is refused as `too_large` without a model call. Grading it part by part would be wrong: compared with one part, every fact from the other parts looks unsupported.
-- **Action:** a faithfulness score of 3 or below holds the summary for review. If it was already published, it's unpublished. The unsupported claims go in the score's comment, so the reviewer sees them.
-- **Timing:** this runs after saving, off the main path, and is retried later if it fails. A judge failure never affects the document.
+- **Action** (`src/pdfsum/evals/online.py`). A score of 3 or below holds the summary for review; if it was published, it is unpublished. What happens depends on where the review stands at that moment:
+  - `not_needed`: held (`pending_review`), with the judge's reason.
+  - `pending_review`: the judge's reason is added to the reasons already there.
+  - `approved` or `rejected`: nothing changes, because a person outranks the judge. The grade is recorded and `low_grade_after_review` is logged.
+- **When it runs.** After saving, off the main path. The choice is made once per summary and saved with it (`documents.judge_after`), so a restart loses nothing. The worker grades at most one summary on each turn of its loop, and only when no PDF is waiting. A summary is graded 30 s after its save at the earliest, so that its PDF has been moved by then.
+- **Only for the summary it was given.** If the document was re-run during the judge call, the grade is dropped (`judge_grade_discarded`). The call was paid for, so it is still in `llm_calls`.
+- **If it fails.** The document is never touched. A timeout, an answer that does not fit the schema, or a grade that could not be saved is tried again on a later turn, up to `MAX_ATTEMPTS` (3) in all. A crash counts as an attempt.
+- **Not graded.** A PDF too large for one request, a permanent error, a missing file or 3 failed attempts end the grading. The worker logs the error `judge_not_graded` and writes a `faithfulness` row with `passed` empty and the reason. The summary stays as it was, published or held.
+- **What is saved,** in one transaction: the `eval_results` row (score, `passed` = above 3, unsupported claims, tone issues, notes, judge model, judge prompt version), the hold, and the `llm_calls` row (kind `judge`, with the judge's prompt version). Failed calls are recorded too. The judge's cost counts in the document's totals.
 - **Cost:** about 5% extra judge calls on top of normal summarising, with the PDF sent again.
 
 ### 3.4 Layer 3: the offline test set (the gate)
@@ -348,12 +356,12 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 
 ### 4.2 Flow
 
-1. **A summary is held,** because a Layer 1 check failed (later also: because the judge scored it 3 or below). The worker saves it as `pending_review`, moves the file, ends the trace, adds that trace to the queue through the Langfuse API and records the time in `review_queued_at`.
+1. **A summary is held,** because a Layer 1 check failed or the judge scored it 3 or below (§3.3). After a failed check, the worker saves it as `pending_review`, moves the file, ends the trace, adds that trace to the queue through the Langfuse API and records the time in `review_queued_at`. After a low grade it holds the saved summary, posts the score and then runs the sync (step 4) at once, which adds the document's trace to the queue.
    - A summary made by the fake summariser (`LLM_PROVIDER=fake`) is also held, with review reason `fake_summary`. It can be rejected or rerun but never approved, in Langfuse or with the CLI (user decision, 2026-12-24). It is a stand-in, not a model's work.
 2. **The reviewer opens the queue** and sees:
    - the summary;
    - the path of the source PDF (`pdf_path`, §2.2);
-   - the check scores, with what was wrong in the comment;
+   - the check scores and the judge's score, with what was wrong in the comment;
    - every model call.
 3. **They write a comment if needed, then pick** `approve`, `reject` or `rerun`, and move to the next item. Langfuse saves the choice at the click, so the worker may apply it before the item is completed. A comment written after that is not copied.
 4. **The worker syncs** every `REVIEW_SYNC_SECONDS` (60), between documents and while idle. A long document delays it until that document is done.
@@ -369,7 +377,7 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 
 ### 4.3 Backup and edge cases
 
-- **CLI backup:** `pdfsum review list | show <id> | approve | reject | rerun <id> [--code] [--note] [--by]` works directly on Postgres, also when Langfuse is down. `list` shows held summaries and the checks that failed; `show` prints the summary, the reasons, the latest check results and a short code; a decision that is not applied exits non-zero.
+- **CLI backup:** `pdfsum review list | show <id> | approve | reject | rerun <id> [--code] [--note] [--by]` works directly on Postgres, also when Langfuse is down. `list` shows held summaries and the checks that failed; `show` prints the summary, the reasons, the latest check results, the judge's grade in words (score, unsupported claims, tone issues, notes) and a short code. It shows only results of the summary the document has now, not of an earlier one; a decision that is not applied exits non-zero.
 - **The code** stands for that exact summary and changes each time the document is summarised, with or without a trace. `approve` requires it (`--code`), so a summary nobody read cannot be published by an old command. It is compared under the row lock. `reject` and `rerun` check it only if it is given.
 - **A CLI decision is also posted to Langfuse** as a `review_decision` score, after the database commit, so both places agree. The sync never applies it, because a program sent it. If the post fails, it is logged and the command still succeeds. The item stays open in the queue; complete it there by hand.
 - **Decisions made while the worker was down** are applied at the next sync, however old. The request names the held traces and no time, so no clock can hide one.
@@ -401,7 +409,9 @@ Every score in Langfuse is also stored in Postgres (`eval_results`), except `rev
 
 Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds. A check that passed has no comment.
 
-The worker posts the three check scores in the background right after the save commits. A fake summary, or one whose checks crashed, has none. A score lost in an outage is not sent again; Postgres has it. Langfuse shows a score sent through the API about 15 to 20 seconds later.
+A summary that could not be graded has a `faithfulness` row in Postgres with no score, and no score in Langfuse.
+
+The worker posts the `faithfulness` score, with the unsupported claims as its comment, right after the grade is committed. It posts the three check scores in the background right after the save commits. A fake summary, or one whose checks crashed, has none. A score lost in an outage is not sent again; Postgres has it. Langfuse shows a score sent through the API about 15 to 20 seconds later.
 
 ---
 
@@ -417,7 +427,7 @@ The worker posts the three check scores in the background right after the save c
 | `REVIEW_SYNC_SECONDS` | 60 | How often decisions are read back and held summaries that are not in the queue are added (at least 1) |
 | `JUDGE_MODEL` | `claude-opus-5-5` | Judge in production |
 | `OLLAMA_JUDGE_MODEL` | `lfm3-vl:2b-q4_K_M` | Judge locally |
-| `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share |
+| `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share, from 0 (only scanned PDFs) to 1 (every summary) |
 | `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git) |
 | `config/eval_thresholds.yaml` | see §3.4 | Gate thresholds |
 | `config/tone_denylist.txt` | see §3.2 | Advice and opinion words |
