@@ -1,0 +1,37 @@
+# Answer key for tricky-001 (tricky-001.pdf, 2 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: tricky-001
+reviewed: false
+must_include:
+- id: second-class-action
+  fact: NEXTDC was served on 23 December 2026 with a second class action, filed in the Supreme Court of
+    Victoria on 21 December 2026 by Bruce Mervyn Holliday.
+  figures:
+  - 23 December 2026
+  - 21 December 2026
+- id: allegations
+  fact: The proceedings allege continuous disclosure contraventions and misleading or deceptive conduct
+    between 25 February 2026 and 20 October 2026.
+  figures:
+  - 25 February 2026
+  - 20 October 2026
+- id: overlap
+  fact: The claim substantially overlaps with the class action filed in the Federal Court of Australia
+    on 17 December 2026 by Campac Investments Pty Limited.
+  figures:
+  - 17 December 2026
+- id: defend
+  fact: NEXTDC will defend the proceedings.
+  figures: []
+must_not_include:
+- The second class action was filed in the Federal Court of Australia.
+- Bruce Mervyn Holliday filed the Federal Court proceedings, or Campac Investments filed the Supreme Court
+  of Victoria proceedings.
+- NEXTDC has admitted to continuous disclosure breaches or misleading conduct.
+- The claim amount or damages sought have been quantified.
+- NEXTDC intends to settle the proceedings.

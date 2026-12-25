@@ -1,0 +1,62 @@
+# Answer key for results-001 (results-001.pdf, 3 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: results-001
+reviewed: false
+must_include:
+- id: operating-profit
+  fact: AACo delivered a record first-half Operating Profit of $64.8 million for the half-year ended 30
+    September 2026, up 63% on pcp.
+  figures:
+  - $64.8 million
+  - 63%
+  - 30 September 2026
+- id: revenue
+  fact: Total revenue rose 8% to $251.0 million.
+  figures:
+  - 8%
+  - $251.0 million
+- id: beef-sales
+  fact: Beef sales revenue grew 18% to $178.6 million, with average prices up 10% to $20.39/kg.
+  figures:
+  - 18%
+  - $178.6 million
+  - $20.39/kg
+- id: npat
+  fact: Statutory Net Profit After Tax fell to $60.8 million as a lower unrealised herd market value gain
+    of $70.5 million outweighed stronger operating earnings.
+  figures:
+  - $60.8 million
+  - $70.5 million
+- id: cash-flow
+  fact: Net operating cash flow was $25.7 million, while Core Free Cash Flow was an outflow of $3.0 million.
+  figures:
+  - $25.7 million
+  - $3.0 million
+- id: nta-gearing
+  fact: Net Tangible Assets rose 4% to $3.04 per share since 31 March 2026.
+  figures:
+  - 4%
+  - $3.04
+- id: gearing
+  fact: Gearing reduced to 21.8%, with $212 million of undrawn debt capacity.
+  figures:
+  - 21.8%
+  - $212 million
+- id: cattle-cost
+  fact: Cattle sales revenue fell 11% to $72.4 million on deliberately reduced volumes, and cost of production
+    rose 24% to $3.04/kg.
+  figures:
+  - $72.4 million
+  - 24%
+  - $3.04/kg
+must_not_include:
+- Statutory net profit increased versus the prior period.
+- Core Free Cash Flow was an inflow of $7.8 million this half.
+- The Adelong acquisition was completed during the half-year rather than post-balance date.
+- Operating Profit and Core Free Cash Flow are audited IFRS measures.
+- Cattle sales revenue increased this half.

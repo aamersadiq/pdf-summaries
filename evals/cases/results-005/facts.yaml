@@ -1,0 +1,59 @@
+# Answer key for results-005 (results-005.pdf, 3 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+# Not found in the PDF text: $3.3m, $6.7m
+case_id: results-005
+reviewed: false
+must_include:
+- id: revenue
+  fact: Group revenue (fee and trading income) fell 15.5% on the prior corresponding period to $92.2 million
+    in 1H27.
+  figures:
+  - 15.5%
+  - $92.2 million
+- id: ebitda
+  fact: Underlying EBITDA was $4.0 million, down 72.4% on the prior corresponding period.
+  figures:
+  - $4.0 million
+  - 72.4%
+- id: npat
+  fact: OFX reported an underlying NPAT loss of $3.3m and a statutory NPAT loss of $6.7m for 1H27.
+  figures:
+  - (3.3)
+  - (6.7)
+- id: strategic-review
+  fact: Discussions between OFX and Equals remain ongoing on a non-exclusive basis, with no certainty
+    that a transaction will proceed.
+  figures: []
+- id: outlook-profit
+  fact: OFX expects to return to positive underlying NPAT in 2H27, helped by targeted NOI growth of 2-3%
+    and approximately $10 million in cost savings.
+  figures:
+  - 2-3%
+  - $10 million
+- id: opex-guidance
+  fact: FY27 underlying operating expenses are expected to be between $159 million to $162 million.
+  figures:
+  - $159 million
+  - $162 million
+- id: noi
+  fact: Net Operating Income was $89.2 million, down 15.0% on the prior corresponding period.
+  figures:
+  - $89.2 million
+  - 15.0%
+- id: cash
+  fact: Net Cash Held was $63.3 million at 30 September 2026.
+  figures:
+  - $63.3 million
+  - 30 September 2026
+must_not_include:
+- A transaction with Equals has been agreed or is certain to proceed.
+- OFX has already returned to profitability; the return to positive underlying NPAT is only expected in
+  2H27.
+- The approximately $10 million cost savings have already been realised in 1H27.
+- Revenue or NOI increased compared to the prior corresponding period.
+- OFX made an underlying or statutory profit in 1H27.

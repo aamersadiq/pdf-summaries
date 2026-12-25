@@ -1,0 +1,58 @@
+# Answer key for quarterly-003 (quarterly-003.pdf, 3 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: quarterly-003
+reviewed: false
+must_include:
+- id: antimony-permits
+  fact: On October 27, 2026, Nova received all final approvals from the Alaska Department of Natural Resources
+    for its integrated three-year pilot-scale antimony development.
+  figures:
+  - October 27, 2026
+- id: dow-award-received
+  fact: Of the $43.4 million Department of War award, approximately $23.9 million had been received by
+    the end of the quarter.
+  figures:
+  - $43.4 million
+  - $23.9 million
+- id: dow-invoiced
+  fact: After the quarter, a further milestone was achieved and $5.0 million invoiced, with the remaining
+    DOW funding subject to milestones and expected by the end of fiscal year 2027.
+  figures:
+  - $5.0 million
+- id: net-loss
+  fact: Nova reported a quarterly net loss of approximately $12.0 million, up from approximately $6.4
+    million in the prior-year period, mainly due to higher exploration, studies and antimony development
+    spending.
+  figures:
+  - $12.0 million
+  - $6.4 million
+- id: cash
+  fact: Cash and cash equivalents were approximately $17.8 million at September 30, 2026, after cash expenditures
+    of about $9.0 million in the quarter.
+  figures:
+  - $17.8 million
+  - $9.0 million
+- id: equipment
+  fact: Approximately 500 tons of processing and refining equipment had been delivered to Port MacKenzie,
+    with early earthworks underway towards targeted 2027 pilot-scale antimony production.
+  figures:
+  - 500 tons
+- id: gold-drilling
+  fact: Nova completed approximately 8,000 metres of gold drilling at Estelle during the 2026 field season.
+  figures:
+  - 8,000 metres
+- id: going-concern
+  fact: The auditor's report on the Form 10-K financial statements included substantial doubt about the
+    company's ability to continue as a going concern.
+  figures: []
+must_not_include:
+- The full $43.4 million Department of War award has been received.
+- The $5.0 million invoiced after the quarter has been received in cash.
+- Antimony production has started; it is only targeted for 2027.
+- The $6.4 million net loss is the current quarter's result.
+- The going concern doubt has been resolved or removed.

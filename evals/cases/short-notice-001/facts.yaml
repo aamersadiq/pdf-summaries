@@ -1,0 +1,45 @@
+# Answer key for short-notice-001 (short-notice-001.pdf, 1 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: short-notice-001
+reviewed: false
+must_include:
+- id: cmrg-contract
+  fact: Fortescue has concluded iron ore sales contract negotiations with China Mineral Resources Group.
+  figures: []
+- id: fy27-shipments-guidance
+  fact: FY27 guidance for total iron ore shipments remains unchanged at 197 – 207 million tonnes on a
+    100 per cent basis.
+  figures:
+  - 197 – 207 million tonnes
+- id: cost-capex-guidance
+  fact: FY27 guidance for Hematite C1 unit cost and capital expenditure also remains unchanged.
+  figures: []
+- id: h1-shipments
+  fact: Fortescue expects H1 FY27 total iron ore shipments of approximately 97Mt.
+  figures:
+  - 97Mt
+- id: h1-sales
+  fact: Fortescue expects H1 FY27 total iron ore sales of approximately 82Mt.
+  figures:
+  - 82Mt
+- id: inventory
+  fact: Lower H1 FY27 sales built product inventory, which Fortescue expects to unwind and normalise over
+    calendar year 2027.
+  figures:
+  - '2027'
+- id: reporting-dates
+  fact: The December 2026 Quarterly Production Report is expected on 21 January 2027 and H1 FY27 results
+    on 25 February 2027.
+  figures:
+  - 21 January 2027
+  - 25 February 2027
+must_not_include:
+- The H1 FY27 shipments of about 97Mt and sales of about 82Mt are final reported results rather than expectations.
+- Fortescue changed or downgraded its FY27 shipment, C1 cost or capital expenditure guidance.
+- H1 FY27 sales were about 97Mt or shipments were about 82Mt.
+- The inventory build has already unwound.

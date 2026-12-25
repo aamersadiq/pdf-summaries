@@ -1,0 +1,61 @@
+# Answer key for capital-raising-002 (capital-raising-002.pdf, 4 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: capital-raising-002
+reviewed: false
+must_include:
+- id: raise
+  fact: Cann has entered a convertible securities agreement with an existing shareholder and sophisticated
+    investor to raise up to $250,000 through unsecured convertible notes in two tranches.
+  figures:
+  - $250,000
+- id: tranches
+  fact: The first tranche of $125,000 is received within two business days of signing, while the second
+    $125,000 tranche is at the Company's election by notice on or before 31 January 2027.
+  figures:
+  - $125,000
+  - 31 January 2027
+- id: interest-maturity
+  fact: The notes carry 10% per annum simple interest, capitalised, and mature 24 months after issue.
+  figures:
+  - 10%
+  - 24 months
+- id: conversion-price
+  fact: The investor may convert from 30 June 2027 at the lowest of 70% of the 30-day VWAP, a later capital
+    raising price, or the maximum conversion price.
+  figures:
+  - 30 June 2027
+  - 70%
+- id: floor-cap
+  fact: The conversion price is bounded by a Floor Price of $0.002 and a Maximum Conversion Price of $0.006.
+  figures:
+  - $0.002
+  - $0.006
+- id: options
+  fact: The investor will also receive 2,500,000 unquoted options exercisable at $0.007 expiring 31 December
+    2030.
+  figures:
+  - 2,500,000
+  - $0.007
+  - 31 December 2030
+- id: dilution
+  fact: At the Floor Price, conversion of both tranches with full interest could issue up to 150,000,000
+    shares, or 9.0% of shares on issue.
+  figures:
+  - 150,000,000
+  - 9.0%
+- id: purpose
+  fact: The funds will provide working capital to help the Company reach its target of becoming EBITDA
+    positive, and no brokerage or commitment fees are payable.
+  figures: []
+must_not_include:
+- Saying the full $250,000 has been raised, when the second $125,000 tranche is optional at the Company's
+  election and subject to conditions.
+- Saying Cann is already EBITDA positive; it is only a target.
+- Saying shareholders have approved the issue; ratification will be sought at a later general meeting.
+- Saying the notes are secured or quoted on ASX.
+- Stating the 9.0% maximum dilution as certain, when it is a scenario at the Floor Price.

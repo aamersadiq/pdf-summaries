@@ -1,0 +1,46 @@
+# Answer key for tricky-002 (tricky-002.pdf, 1 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: tricky-002
+reviewed: false
+must_include:
+- id: funds-not-received
+  fact: The $1.25m payment from the cornerstone investors has not yet arrived in the Company's bank account,
+    despite confirmation of the transfer on 1 December 2026.
+  figures:
+  - $1.25m
+  - 1 December 2026
+- id: cornerstone-shares
+  fact: The cornerstone investors subscribed for a total of 96,153,845 shares under 3 separate binding
+    subscription agreements, and these shares are still to be issued.
+  figures:
+  - 96,153,845
+  - '3'
+- id: delay-reason
+  fact: The delay is understood to be due to recent cyber-attacks and additional security measures put
+    in place by the banks, given the large sum involved.
+  figures: []
+- id: tranche1-partial
+  fact: On 3 December 2026, Rapid issued part of the tranche 1 placement shares to all investors other
+    than the cornerstone investors.
+  figures:
+  - 3 December 2026
+- id: placement-size
+  fact: The placement announced on 30 November 2026 was to raise a total of $2.9m.
+  figures:
+  - 30 November 2026
+  - $2.9m
+- id: next-steps
+  fact: Enquiries into where the funds are remain ongoing, and Rapid will finalise tranche 1 immediately
+    once the funds are received.
+  figures: []
+must_not_include:
+- The $1.25m from the cornerstone investors has been received by the Company.
+- Tranche 1 of the placement has been completed or finalised.
+- The cornerstone investors' shares have been issued.
+- The full $2.9m placement has been raised.
+- The funds were lost or stolen in a cyber-attack.

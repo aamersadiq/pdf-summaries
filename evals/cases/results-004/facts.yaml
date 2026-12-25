@@ -1,0 +1,60 @@
+# Answer key for results-004 (results-004.pdf, 7 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: results-004
+reviewed: false
+must_include:
+- id: revenue
+  fact: Revenue including charge-through sales increased 4.5% to $10.0 billion for the half year ended
+    31 October 2026.
+  figures:
+  - 4.5%
+  - $10.0 billion
+  - 31 October 2026
+- id: underlying-ebit
+  fact: Underlying EBIT decreased 1.1% to $237.6 million, hit by cost inflation above product inflation,
+    higher depreciation and lower joint venture income.
+  figures:
+  - 1.1%
+  - $237.6 million
+- id: underlying-npat
+  fact: Underlying profit after tax decreased 4.7% to $120.7 million.
+  figures:
+  - 4.7%
+  - $120.7 million
+- id: reported-npat
+  fact: Reported profit after tax decreased 24.6% to $107.2 million.
+  figures:
+  - 24.6%
+  - $107.2 million
+- id: dividend
+  fact: The Board declared a fully franked interim dividend of 8.0 cents per share.
+  figures:
+  - 8.0 cents
+- id: hardware-tools
+  fact: Hardware & Tools returned to earnings growth, with EBIT up 4.7% to $94.2 million.
+  figures:
+  - 4.7%
+  - $94.2 million
+- id: liquor-ebit
+  fact: Liquor EBIT decreased 7.1% to $40.4 million.
+  figures:
+  - 7.1%
+  - $40.4 million
+- id: trading-update
+  fact: In the first five weeks of the second half, Group sales increased 2.1%, but declined 1.3% excluding
+    tobacco.
+  figures:
+  - 2.1%
+  - 1.3%
+must_not_include:
+- The interim dividend was 8.5 cents per share (that was the prior period).
+- Underlying EBIT or underlying profit increased in the half.
+- Group sales grew in the first five weeks of 2H27 excluding tobacco.
+- Program Horizon is fully deployed (only the first of two stages has been released; the second is targeted
+  for the end of FY27).
+- Food EBIT increased (no growth in Food EBIT is reported).

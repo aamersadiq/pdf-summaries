@@ -1,0 +1,51 @@
+# Answer key for capital-raising-005 (capital-raising-005.pdf, 3 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: capital-raising-005
+reviewed: false
+must_include:
+- id: placement-amount
+  fact: RVT received firm commitments from existing shareholders for a placement raising approximately
+    A$3 million before costs.
+  figures:
+  - A$3 million
+- id: issue-price
+  fact: The placement shares are priced at A$0.065 each, a 22.6% premium to the last closing price.
+  figures:
+  - A$0.065
+  - 22.6%
+- id: share-count
+  fact: Up to 46,153,846 new fully paid ordinary shares will be issued under the placement.
+  figures:
+  - 46,153,846
+- id: purpose
+  fact: Proceeds will fund working capital and progress the Environmental Impact Statement towards public
+    notification and the Mining Lease application for the Richmond–Julia Creek Vanadium Project.
+  figures: []
+- id: not-underwritten
+  fact: The placement is not underwritten and the final amount depends on receipt of cleared subscription
+    funds.
+  figures: []
+- id: settlement
+  fact: Settlement is expected by 23 December 2026 with allotment on or before 24 December 2026.
+  figures:
+  - 23 December 2026
+  - 24 December 2026
+- id: eis-funds
+  fact: A$1,177,000 is allocated to EIS, approvals and specialist studies.
+  figures:
+  - 1,177,000
+- id: working-capital-funds
+  fact: A$1,543,000 is allocated to core operations, tenure and working capital.
+  figures:
+  - 1,543,000
+must_not_include:
+- The A$3 million has already been received or the shares already issued.
+- The placement is underwritten.
+- The Mining Lease or EIS approval has been granted.
+- The placement was priced at a discount to the market price.
+- The placement was offered to new investors or the public rather than existing shareholders.

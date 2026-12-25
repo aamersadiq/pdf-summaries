@@ -1,0 +1,60 @@
+# Answer key for capital-raising-001 (capital-raising-001.pdf, 4 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: capital-raising-001
+reviewed: false
+must_include:
+- id: placement
+  fact: Anax received firm commitments to raise A$9.0 million (before costs) through a placement to institutional,
+    sophisticated and professional investors at A$0.023 per share.
+  figures:
+  - A$9.0 million
+  - A$0.023
+- id: new-shares
+  fact: The placement involves approximately 391.3 million new fully paid ordinary shares.
+  figures:
+  - 391.3 million
+- id: discount
+  fact: The offer price is a 14.9% discount to the 5-day VWAP of A$0.027.
+  figures:
+  - 14.9%
+  - A$0.027
+- id: options
+  fact: Participants receive one free attaching unlisted option for every two new shares, exercisable
+    at A$0.0345 and expiring 36 months from issue, subject to shareholder approval.
+  figures:
+  - A$0.0345
+  - 36 months
+- id: director
+  fact: Directors committed A$0.30 million on the same terms, included in the total and subject to shareholder
+    approval at a general meeting expected in mid-February 2027.
+  figures:
+  - A$0.30 million
+  - mid-February 2027
+- id: settlement
+  fact: Settlement of the new shares is expected on 5 January 2027, with allotment and normal trading
+    on 6 January 2027.
+  figures:
+  - 5 January 2027
+  - 6 January 2027
+- id: use-of-funds
+  fact: Proceeds with existing cash will fund Whim Creek Copper Project FEED towards a Final Investment
+    Decision, targeted exploration and Mt Sholl due diligence.
+  figures: []
+- id: context
+  fact: The placement follows announcements of the proposed consolidation of 100% of Whim Creek and selection
+    of STG Metals GmbH as preferred up to US$50 million funding and offtake partner, which remains indicative
+    and non-binding.
+  figures:
+  - 100%
+  - US$50 million
+must_not_include:
+- The US$50 million STG Metals funding is binding or secured.
+- The 100% consolidation of Whim Creek has been completed.
+- The options and director participation have already been approved by shareholders.
+- A Final Investment Decision on Whim Creek has been made.
+- The A$9.0 million raise is net of costs.

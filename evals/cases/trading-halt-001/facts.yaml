@@ -1,0 +1,26 @@
+# Answer key for trading-halt-001 (trading-halt-001.pdf, 2 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: trading-halt-001
+reviewed: false
+must_include:
+- id: halt
+  fact: 'Trading in ClearVue Technologies Limited (trading as Augenium, ASX: CPV) securities is halted
+    at the company''s request.'
+  figures: []
+- id: reason
+  fact: The trading halt is pending an announcement regarding a proposed capital raising.
+  figures: []
+- id: halt-end
+  fact: The halt will last until the earlier of the start of normal trading on Tuesday, 29 December 2026
+    or the release of the announcement.
+  figures:
+  - 29 December 2026
+must_not_include:
+- The capital raising has already been completed or its size and price have been announced.
+- The halt is a suspension or was imposed by ASX for a compliance issue.
+- Trading will definitely resume on 29 December 2026 regardless of the announcement.

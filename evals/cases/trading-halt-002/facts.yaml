@@ -1,0 +1,27 @@
+# Answer key for trading-halt-002 (trading-halt-002.pdf, 2 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: trading-halt-002
+reviewed: false
+must_include:
+- id: halt
+  fact: 'Trading in Manuka Resources Ltd (ASX: MKR, NZX: MKR) securities is halted at the company''s request
+    pending a material announcement.'
+  figures: []
+- id: reason
+  fact: The announcement relates to the status of the company's loan facility with Nebari Natural Resources
+    Credit Fund.
+  figures: []
+- id: duration
+  fact: The halt lasts until the earlier of the release of the announcement or the commencement of normal
+    trading on Tuesday, 29 December 2026.
+  figures:
+  - 29 December 2026
+must_not_include:
+- The loan facility with Nebari has been terminated, defaulted on, refinanced or extended.
+- The details or outcome of the Nebari loan facility announcement have been disclosed.
+- The trading halt was imposed by ASX for a regulatory breach rather than requested by the company.

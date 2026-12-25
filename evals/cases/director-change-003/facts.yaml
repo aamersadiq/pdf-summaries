@@ -1,0 +1,56 @@
+# Answer key for director-change-003 (director-change-003.pdf, 3 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: director-change-003
+reviewed: false
+must_include:
+- id: appointment
+  fact: Cochlear's Board has appointed Anthony Bishop, currently President EMEA, as CEO & President and
+    Managing Director effective 1 July 2027.
+  figures:
+  - 1 July 2027
+- id: howitt-retire
+  fact: Anthony Bishop succeeds Dig Howitt, who will retire after more than nine years as CEO & President
+    and 27 years with Cochlear.
+  figures:
+  - nine years
+  - 27 years
+- id: transition
+  fact: Dig Howitt will remain CEO & President until the handover, step down from the Board then, and
+    be available to provide support until 18 December 2027.
+  figures:
+  - 18 December 2027
+- id: guidance
+  fact: Cochlear reaffirms its FY27 guidance, and the HY27 result will be released on 16 February 2027.
+  figures:
+  - 16 February 2027
+- id: salary
+  fact: Bishop's base salary will be $1,750,000 per annum, with no fixed term.
+  figures:
+  - $1,750,000
+- id: sti
+  fact: For FY28 Bishop's short term incentive has a target opportunity of 100% and a maximum of 150%
+    of base salary.
+  figures:
+  - 100%
+  - 150%
+- id: lti
+  fact: Bishop's FY28 long term incentive has a maximum opportunity of 160% of base salary, subject to
+    shareholder approval at the 2027 AGM.
+  figures:
+  - 160%
+  - '2027'
+- id: notice
+  fact: Either party may terminate the employment agreement with 12 months' written notice.
+  figures:
+  - 12 months'
+must_not_include:
+- Anthony Bishop has already taken over as CEO or joined the Board.
+- The FY28 LTI award for Bishop has already been approved by shareholders.
+- Dig Howitt is leaving Cochlear immediately or was removed.
+- Cochlear has changed or upgraded its FY27 guidance.
+- Bishop was an external hire rather than an internal Cochlear executive.

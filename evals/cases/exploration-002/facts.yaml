@@ -1,0 +1,51 @@
+# Answer key for exploration-002 (exploration-002.pdf, 2 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: exploration-002
+reviewed: false
+must_include:
+- id: pv15-drilling-ceased
+  fact: Drilling at PV15 ended at a measured depth of 2,867 metres after a downhole mechanical failure,
+    short of the planned total depth of 3,113 metres.
+  figures:
+  - 2,867 metres
+  - 3,113 metres
+- id: equipment-left
+  fact: The downhole motor and drill bit were left in the well, and after unsuccessful recovery attempts
+    the Joint Venture elected to cease drilling and complete the well at its current depth.
+  figures: []
+- id: gas-water
+  fact: Lateral drilling through the Pacoota formation saw limited gas flows with ongoing formation water
+    production, and no steady flow rate has been established due to water influx.
+  figures: []
+- id: campaign-short
+  fact: The CEO said the data indicates the campaign will fall short of its target.
+  figures: []
+- id: completion-plan
+  fact: Completion will focus on isolating water-producing intervals so gas can flow, followed by testing
+    to establish a stabilised flow rate.
+  figures: []
+- id: connection-timing
+  fact: Subject to successful completion, PV15 is expected to be connected to the Palm Valley gathering
+    network by mid-January 2027.
+  figures:
+  - mid-January 2027
+- id: pv14-coil-tubing
+  fact: A coil tubing unit is expected to arrive at PV14 for a clean-out in early January 2027 and will
+    also be available for PV15 if required.
+  figures:
+  - early January 2027
+- id: interest
+  fact: Central holds a 50% participating interest in Palm Valley permit OL3 and is operator.
+  figures:
+  - 50%
+must_not_include:
+- PV15 reached its planned total depth of 3,113 metres.
+- PV15 has already been connected to the gathering network or is producing at a stabilised rate.
+- The campaign met or exceeded its target.
+- The stuck motor and drill bit were recovered from the well.
+- PV15 has established a steady gas flow rate.

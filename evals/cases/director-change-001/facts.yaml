@@ -1,0 +1,55 @@
+# Answer key for director-change-001 (director-change-001.pdf, 4 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: director-change-001
+reviewed: false
+must_include:
+- id: appointment
+  fact: Abacus Group has appointed Vanessa Orth as CEO and Managing Director, effective 22 March 2027.
+  figures:
+  - 22 March 2027
+- id: background
+  fact: Orth was most recently Managing Director of Investment Management at Lendlease, leading the ~$28bn
+    Australian Investment Management platform.
+  figures:
+  - ~$28bn
+- id: sewell-transition
+  fact: Steven Sewell will remain Managing Director until 21 March 2027 and will support the handover
+    until 22 April 2027.
+  figures:
+  - 21 March 2027
+  - 22 April 2027
+- id: fixed-rem
+  fact: Orth's fixed remuneration is $985,000 per annum, inclusive of superannuation.
+  figures:
+  - $985,000
+- id: sti
+  fact: Her short-term incentive target is 50% of fixed remuneration, with a maximum of 100% of fixed
+    remuneration.
+  figures:
+  - 50%
+  - 100%
+- id: lti
+  fact: Her maximum long-term incentive opportunity is 50% of fixed remuneration.
+  figures:
+  - 50%
+- id: sign-on
+  fact: She will receive a $400,000 sign-on bonus for forgone incentives, half paid on commencement and
+    half on 30 June 2028 subject to continued employment.
+  figures:
+  - $400,000
+  - 30 June 2028
+- id: notice
+  fact: Either party may terminate her employment with six months written notice.
+  figures:
+  - six months
+must_not_include:
+- Vanessa Orth has already started as CEO or started on 21 December 2026.
+- The full $400,000 sign-on bonus is paid upfront or unconditionally.
+- The STI target is 100% of fixed remuneration.
+- Steven Sewell is leaving immediately.
+- Orth's fixed remuneration excludes superannuation.

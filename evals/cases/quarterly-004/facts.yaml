@@ -1,0 +1,59 @@
+# Answer key for quarterly-004 (quarterly-004.pdf, 9 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+# Not found in the PDF text: $65k, $406k
+case_id: quarterly-004
+reviewed: false
+must_include:
+- id: bhl-sale
+  fact: US1 agreed to transfer six Tanzanian uranium licences (Mkuju, Foxy and Eland projects) to AIM-listed
+    Bradda Head Lithium for US$1,000,000 cash on completion.
+  figures:
+  - US$1,000,000
+- id: deferred-consideration
+  fact: Further consideration of US$300,000 is payable on BHL confirming a resource of at least 25,000,000
+    pounds of U3O8, and US$500,000 on a definitive feasibility study and decision to mine.
+  figures:
+  - US$300,000
+  - 25,000,000 pounds
+  - US$500,000
+- id: completion-conditions
+  fact: The transaction has not yet completed and remains subject to customary closing conditions including
+    Tanzanian regulatory approvals.
+  figures: []
+- id: exclusivity-fee
+  fact: BHL paid an exclusivity fee of US$120,000, mostly applied to licence renewal fees, which is repayable
+    if the transaction does not close.
+  figures:
+  - US$120,000
+- id: cash-end
+  fact: Cash at the end of the quarter fell to $65k, with only 0.16 estimated quarters of funding available.
+  figures:
+  - $65k
+  - '0.16'
+- id: operating-outflow
+  fact: Net operating cash outflow for the quarter was $406k, including $175k of exploration and evaluation
+    (licence fees).
+  figures:
+  - $406k
+  - $175k
+- id: retained-lilombe
+  fact: The Company retains a 100% interest in the Lilombe rare earths project licence.
+  figures:
+  - 100%
+- id: apex-litigation
+  fact: Federal Court proceedings by US1 and Apex against Stephen Baghdadi and Dateline Resources over
+    US rare earth tenements await a reserved judgment.
+  figures: []
+must_not_include:
+- The US$1 million from the BHL licence sale has been received.
+- The licence transfer to BHL has completed or the licences were given up during the quarter.
+- The US$300,000 and US$500,000 milestone payments are secured or have been paid.
+- The Federal Court has ruled in the Apex/Dateline dispute.
+- The Company has entered a binding agreement to acquire new critical minerals assets.
+- The Company raised equity during the quarter.
+- Cash at quarter end was $303k (that was the previous quarter's balance).

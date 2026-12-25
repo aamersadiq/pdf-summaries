@@ -1,0 +1,62 @@
+# Answer key for capital-raising-004 (capital-raising-004.pdf, 7 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: capital-raising-004
+reviewed: false
+must_include:
+- id: placement-total
+  fact: State Gas received firm commitments for a placement of new shares worth $720,180 at $0.0034 per
+    share to existing sophisticated and professional investors and Directors.
+  figures:
+  - $720,180
+  - $0.0034
+- id: investor-tranche
+  fact: Existing sophisticated and professional investors committed to 128,288,240 new shares raising
+    $436,180 before costs.
+  figures:
+  - 128,288,240
+  - $436,180
+- id: director-participation
+  fact: Directors committed to subscribe for $284,000 of shares on the same terms, subject to shareholder
+    approval at a general meeting expected in February 2027, and have loaned funds to the Company in the
+    meantime.
+  figures:
+  - $284,000
+  - February 2027
+- id: spp
+  fact: The Company will offer eligible shareholders a Share Purchase Plan at the same price to raise
+    up to $700,000, subject to ASX waiver or shareholder approval.
+  figures:
+  - $700,000
+- id: spp-limit
+  fact: Eligible shareholders may apply for between $2,500 and $30,000 of new shares under the SPP, which
+    is not underwritten.
+  figures:
+  - $2,500
+  - $30,000
+- id: discount
+  fact: The issue price is a 25% discount to the 5-day VWAP of $0.0045.
+  figures:
+  - 25%
+  - $0.0045
+- id: settlement
+  fact: Placement Shares are expected to settle and be issued on 24 December 2026, with no lead manager
+    fees payable.
+  figures:
+  - 24 December 2026
+- id: use-of-funds
+  fact: Funds will support the search for partners for the Rolleston West Project and the Alternative
+    Fuels business, plus tenure and corporate costs, with formal partner processes starting in early calendar
+    2027.
+  figures: []
+must_not_include:
+- The full $1.5 million has already been raised.
+- The Directors' $284,000 shares have already been issued or approved by shareholders.
+- The SPP has already opened or been approved by ASX.
+- The SPP is underwritten.
+- Rolleston West or Alternative Fuels partners have already been secured.
+- The Queensland coal miner has unconditionally committed to the Rapid Refuel implementation.

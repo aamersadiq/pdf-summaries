@@ -1,0 +1,58 @@
+# Answer key for presentation-002 (presentation-002.pdf, 6 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: presentation-002
+reviewed: false
+must_include:
+- id: contract
+  fact: Macquarie Technology Group signed a 15-year initial-term contract with Anthropic as sole tenant
+    for the full capacity of its IC3 SuperWest data centre, with customer renewal options.
+  figures:
+  - 15-year
+- id: ebitda
+  fact: The contract is expected to contribute $230m of annual EBITDA once fully operational.
+  figures:
+  - $230m
+- id: cash-billings
+  fact: Cash base rent billings are expected to be about $190m in the first 12 months with all phases
+    billing, below accounting EBITDA because of straight-lining of escalating rent.
+  figures:
+  - ~$190m
+- id: phases
+  fact: Delivery is in three phases, with Phase 1 billing expected Jun 2027, Phase 2 Sep 2027 and Phase
+    3 targeted by end FY28.
+  figures:
+  - Jun 2027
+  - Sep 2027
+- id: debt
+  fact: Amended, extended and upsized corporate debt facilities of $950m were signed, a $450m increase,
+    subject to customary conditions to financial close.
+  figures:
+  - $950m
+  - $450m
+- id: project-cost
+  fact: The IC3SW project cost is about $1.1bn, of which $350m has been incurred and paid to date.
+  figures:
+  - ~$1.1bn
+  - $350m
+- id: leverage
+  fact: Peak leverage of 3.5x is expected as the final phase completes.
+  figures:
+  - 3.5x
+- id: fy27-guidance
+  fact: FY27 EBITDA guidance is materially in line with FY26 actuals, with FY27 IC3SW capex of $420-470m
+    and total capex of $737-798m.
+  figures:
+  - $420-470m
+  - $737-798m
+must_not_include:
+- The $230m EBITDA is being earned now or will be earned in FY27.
+- The $950m debt facilities have reached financial close.
+- The ~$190m first-year cash billings equals the $230m EBITDA.
+- FY27 EBITDA will rise materially due to the contract.
+- The contract term is 15 years including renewals.
+- Campus capacity is 65MW.

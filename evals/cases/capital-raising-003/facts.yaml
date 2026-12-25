@@ -1,0 +1,64 @@
+# Answer key for capital-raising-003 (capital-raising-003.pdf, 9 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: capital-raising-003
+reviewed: false
+must_include:
+- id: offer-size
+  fact: Euro Manganese announced an equity raising of C$7.2 million (A$7.7 million), made up of a two-tranche
+    placement and a Share Purchase Plan.
+  figures:
+  - C$7.2 million
+  - A$7.7 million
+- id: placement
+  fact: The placement has firm commitments to raise C$5.5 million at an offer price of C$0.060 (A$0.064)
+    per security on a post-consolidation basis.
+  figures:
+  - C$5.5 million
+  - C$0.060
+  - A$0.064
+- id: cornerstones
+  fact: Largest shareholder EBRD has indicated it will subscribe for about C$1.1 million and Orion has
+    agreed to subscribe for about C$3.3 million in the placement.
+  figures:
+  - C$1.1 million
+  - C$3.3 million
+- id: spp
+  fact: Eligible shareholders can apply for up to A$30,000 each under an SPP targeting up to C$1.8 million
+    (A$1.9 million) at the same price.
+  figures:
+  - A$30,000
+  - C$1.8 million
+- id: loan-conversion
+  fact: Completing the Offer satisfies the condition to convert Orion's ~US$24m outstanding loan into
+    a 2.29–2.46% revenue royalty on the Chvaletice Project, discharging the repayment obligation.
+  figures:
+  - ~US$24m
+  - 2.29–2.46%
+- id: orion-shortfall
+  fact: Orion will take up any shortfall needed for the Offer to reach the minimum proceeds, up to US$1.75
+    million, subject to shareholder approval.
+  figures:
+  - US$1.75 million
+- id: orion-control
+  fact: On completion Orion is expected to hold about 28% of the company, or up to about 44% if it takes
+    the maximum shortfall, becoming a Control Person.
+  figures:
+  - 28%
+  - 44%
+- id: conditions
+  fact: Tranche 2 and the SPP need shareholder approval at the AGSM on 27 January 2027, and the company
+    will do a 2-for-1 share consolidation before Tranche 2 completes.
+  figures:
+  - 27 January 2027
+  - 2-for-1
+must_not_include:
+- The Orion loan has already been converted into a royalty.
+- The full C$7.2 million has already been raised or Tranche 2 and the SPP are already approved.
+- EBRD has signed a binding subscription agreement.
+- A strategic investor has been secured to fund the bankable feasibility study.
+- The offer price is on a pre-consolidation basis.

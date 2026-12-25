@@ -1,0 +1,54 @@
+# Answer key for exploration-003 (exploration-003.pdf, 4 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: exploration-003
+reviewed: false
+must_include:
+- id: drilling-deferred
+  fact: Neu Horizon has deferred its Q1 2027 winter diamond drilling programme at the K4 (Storvallflon)
+    prospect in Sweden.
+  figures: []
+- id: reason-veto
+  fact: The deferral follows the new Swedish government's commitment to a municipal veto on mining in
+    alum shale, the target geology at K4.
+  figures: []
+- id: inquiry-date
+  fact: An inquiry into the veto's design, possible retroactive application and critical minerals exceptions
+    is due to report by 17 February 2027, after which the Board will decide on drilling timing and scope.
+  figures:
+  - 17 February 2027
+- id: cash
+  fact: Cash was approximately A$8.4 million (unaudited) at 30 November 2026, with no funds committed
+    to site preparation, mobilisation or drilling.
+  figures:
+  - A$8.4 million
+  - 30 November 2026
+- id: permits
+  fact: The veto concerns mining concessions, not exploration, and the four Krokom exploration permits
+    remain valid until 2029.
+  figures:
+  - '2029'
+- id: summer-drilling
+  fact: A decision taken after the inquiry would move K4 drilling to a summer programme, which the Company
+    considers feasible.
+  figures: []
+- id: other-projects
+  fact: Basement-hosted projects such as Arvidsjaur and Hotagen fall outside the proposed veto and work
+    there continues, while K1 to K3 drilling will be reviewed alongside K4.
+  figures: []
+- id: new-opportunities
+  fact: The Company is evaluating uranium projects in other jurisdictions, but no binding agreement has
+    been entered into.
+  figures: []
+must_not_include:
+- The K4 drilling programme has been cancelled or the K4 project abandoned.
+- The municipal veto on alum shale mining has already been legislated or its final form is known.
+- The veto applies to exploration permits or the Krokom exploration permits have been affected.
+- The Company has acquired or agreed to acquire a new uranium project.
+- The A$8.4 million cash figure is audited.
+- Arvidsjaur, Hotagen or the Athabasca Basin projects are affected by the veto.
+- Sweden has reinstated a ban on uranium mining.

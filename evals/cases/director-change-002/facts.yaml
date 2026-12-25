@@ -1,0 +1,28 @@
+# Answer key for director-change-002 (director-change-002.pdf, 2 pages).
+# Drafted by claude-opus-5-5 with draft_facts_v2. Check it against the PDF:
+# - every fact is true and a reader must know it; add what is missing (1 to 8 facts);
+# - figures are written exactly as in the PDF;
+# - must_not_include holds mistakes a summary could easily make.
+# Then set reviewed: true.
+# Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
+case_id: director-change-002
+reviewed: false
+must_include:
+- id: thurn-resignation
+  fact: Michael Thurn has resigned as a Non-Executive Director of Arovella Therapeutics, effective 24
+    December 2026.
+  figures:
+  - 24 December 2026
+- id: md-appointment
+  fact: Nicole van der Weerden has been appointed Managing Director, effective 24 December 2026.
+  figures:
+  - 24 December 2026
+- id: board-search
+  fact: Arovella is undertaking a process to appoint one or more additional Directors with a focus on
+    business and clinical development.
+  figures: []
+must_not_include:
+- New directors have already been appointed to fill the board vacancy.
+- Michael Thurn was the Chairman, CEO or Managing Director.
+- Nicole van der Weerden is newly joining the company as CEO.
+- David Williams has resigned or changed roles.
