@@ -152,11 +152,31 @@ def test_worker_service() -> None:
         "migrate": {"condition": "service_completed_successfully"},
         "ollama-init": {"condition": "service_completed_successfully", "required": False},
         "langfuse-web": {"condition": "service_healthy"},
+        # Not required: whatever happens to the set-up, the worker starts.
+        "langfuse-setup": {"condition": "service_completed_successfully", "required": False},
     }
     env = _environment(worker)
     assert env["DATABASE_URL"] == DB_URL
     for key, value in FOLDERS.items():
         assert env[key] == value
+
+
+def test_langfuse_setup_service_retries_and_never_fails() -> None:
+    setup = _services()["langfuse-setup"]
+    assert setup["image"] == "pdfsum-app:local"
+    assert setup["command"] == ["langfuse", "setup", "--retry-seconds", "60", "--exit-zero"]
+    assert setup["restart"] == "no"
+    assert setup["user"] == "${APP_UID:-10001}:${APP_GID:-10001}"
+    assert setup["depends_on"] == {"langfuse-web": {"condition": "service_healthy"}}
+    assert "profiles" not in setup and "ports" not in setup
+    # Only what it needs: no database password, no Claude key.
+    assert set(_environment(setup)) == {
+        "LANGFUSE_ENABLED",
+        "LANGFUSE_HOST",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "LANGFUSE_REVIEW_QUEUE",
+    }
 
 
 def test_pdf_folder_mounts_use_pdf_data_dir_in_worker_and_dev() -> None:

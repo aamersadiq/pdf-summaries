@@ -171,6 +171,7 @@ _CLAIM = text(
         attempts = d.attempts + 1,
         started_at = now(),
         langfuse_trace_id = NULL,
+        review_queued_at = NULL,
         last_error = CASE WHEN d.status = 'processing' THEN :err ELSE d.last_error END
     FROM next
     WHERE d.id = next.id
@@ -199,7 +200,8 @@ def claim_next(
 
     A ``processing`` row whose lock expired and which has used ``max_attempts`` is failed
     (``lock_expired``) and not returned. A reclaim below the cap also records ``lock_expired``.
-    A claim clears ``langfuse_trace_id``: the last attempt's trace says nothing about this one.
+    A claim clears ``langfuse_trace_id`` and ``review_queued_at``: the last attempt's trace says
+    nothing about this one.
     ``Claimed.attempts`` is the fencing token: pass it to ``save_success`` and
     ``record_failed_attempt``.
     """
@@ -252,6 +254,15 @@ def set_trace_id(conn: Connection, doc_id: UUID, trace_id: str, *, claimed_attem
     return result.rowcount == 1
 
 
+def mark_review_queued(conn: Connection, doc_id: UUID, trace_id: str) -> None:
+    """Record that this trace is in the Langfuse review queue, if it is still the row's trace."""
+    conn.execute(
+        update(documents)
+        .where(documents.c.id == doc_id, documents.c.langfuse_trace_id == trace_id)
+        .values(review_queued_at=func.now())
+    )
+
+
 def save_success(
     conn: Connection,
     doc_id: UUID,
@@ -295,7 +306,7 @@ def save_success(
                     review_reasons=review_reasons,
                     # A new summary has no reviewer: clear the old decision's reviewer fields
                     # (set before a rerun). review_decision_score_id stays on purpose: the
-                    # Phase 4 Langfuse sync needs it to ignore a decision it already applied.
+                    # Langfuse sync needs it to recognise a decision it already applied.
                     reviewed_by=None,
                     reviewed_at=None,
                     review_note=None,

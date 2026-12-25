@@ -85,6 +85,8 @@ documents = Table(
     Column("reviewed_at", DateTime(timezone=True)),
     Column("review_note", Text),
     Column("langfuse_trace_id", Text),
+    # When this summary's trace was put in the Langfuse review queue. Null: not (yet) there.
+    Column("review_queued_at", DateTime(timezone=True)),
     Column("review_decision_score_id", Text),
     Column(
         "is_published",

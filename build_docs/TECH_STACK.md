@@ -71,7 +71,7 @@ Last updated: 2026-12-25
 |---|---|---|
 | structlog | Structured JSON logs on stdout | Proposed |
 | **Langfuse, self-hosted** (Docker Compose) | **Traces**: for each PDF, every step and model call with its prompt, output, tokens, cost, time and scores. **Human review**: annotation queue. **Evaluation**: dataset and experiment runs with pass/fail. Runs on our machine; nothing leaves it. | **Decided** |
-| Langfuse Python SDK (built on OpenTelemetry) + Langfuse public API | Sends traces and scores; manages the eval dataset and experiment runs; adds held summaries to the review queue and reads review decisions back | **In use** for traces (SDK 5.3.0, Task 4.1); the rest follows |
+| Langfuse Python SDK (built on OpenTelemetry) + Langfuse public API | Sends traces and scores; manages the eval dataset and experiment runs; adds held summaries to the review queue and reads review decisions back | **In use** for traces, check scores, the review queue and review decisions (SDK 5.3.0, Tasks 4.1 and 4.2); the eval dataset and experiments follow |
 | OpenTelemetry (`opentelemetry-api`, `-sdk`, `-exporter-otlp-proto-http`) | What the Langfuse SDK is built on. Used directly for a private provider (so only our spans are sent) and to log failed sends. Model calls use Langfuse's own attributes, not the GenAI conventions. | **In use** (Task 4.1) |
 
 **Langfuse's footprint.** Its official Docker Compose setup runs 7 services: web, worker, AI Gateway, ClickHouse, MinIO (file storage), Redis and its own Postgres. We run six: the AI Gateway is removed, because the app does not use it. That's about 1 GB of images, and Langfuse recommends 16 GB of memory for a machine running it. On this 31 GB machine, Langfuse plus the 18 GB `qwen3.8:27b` model is tight. The default local model is small for that reason: `lfm3-vl:2b-q4_K_M` is about 1.5 GB (the earlier default, `bonsai-2:9b`, was about 6 GB).
@@ -171,7 +171,7 @@ docker compose down -v --remove-orphans   # remove everything, including data
 docker compose run --rm test          # ruff, mypy and pytest, with only Docker
 ```
 
-- **Langfuse** opens at `http://localhost:3000` (or `LANGFUSE_WEB_PORT`). Its organisation, `pdf-summaries` project, API keys and admin login are created on first start; `init` prints the admin login once. Then run `pdfsum langfuse setup` (Task 4.2 adds it as a compose service) to create the review queue. Give each reviewer a Langfuse login.
+- **Langfuse** opens at `http://localhost:3000` (or `LANGFUSE_WEB_PORT`). Its organisation, `pdf-summaries` project, API keys and admin login are created on first start; `init` prints the admin login once. The `langfuse-setup` service then creates the review queue (`pdfsum langfuse setup`). Give each reviewer a Langfuse login.
 - **Ollama** runs in the compose project (`ollama/ollama:0.40.25`, CPU only), and from Task 1.7 `ollama-init` pulls `OLLAMA_SUMMARY_MODEL` and `OLLAMA_JUDGE_MODEL` (default `lfm3-vl:2b-q4_K_M`), only when missing. Until then, pull a model by hand with `docker compose exec ollama ollama pull lfm3-vl:2b-q4_K_M`. For a Claude-only setup, set `COMPOSE_PROFILES=` and `LLM_PROVIDER=anthropic` in `.env`.
 - **Inside compose** the services reach each other by name: `postgres`, `ollama:11434` and `langfuse-web:3000`.
 - Run `pdfsum` commands with `docker compose run --rm <service> pdfsum ...` once the worker service exists (Task 1.7). Daily development uses `uv` on the host (see "Development environment").

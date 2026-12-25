@@ -15,21 +15,23 @@ global one, and other libraries' spans would be sent to Langfuse.
 """
 
 import base64
+import itertools
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 from uuid import UUID
 
 import structlog
 from langfuse import Langfuse, LangfuseGeneration, LangfuseSpan, propagate_attributes
 from langfuse import __version__ as langfuse_version
-from langfuse.api import AnnotationQueueObjectType
+from langfuse.api import AnnotationQueueObjectType, ScoreSource
 from langfuse.span_filter import is_langfuse_span
 from opentelemetry import context as otel_context
 from opentelemetry.context import Context
@@ -41,7 +43,8 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
 from pdfsum.config import Settings
 from pdfsum.llm.base import LLMResult
-from pdfsum.review.service import Decision
+from pdfsum.review.service import REVIEW_SCORE
+from pdfsum.tracing.langfuse_setup import NO_RETRY, PAGE, find_queue
 from pdfsum.tracing.tracer import (
     NOOP_HANDLE,
     GenerationHandle,
@@ -56,7 +59,6 @@ from pdfsum.tracing.tracer import (
 log = structlog.get_logger()
 
 DOCUMENT_TRACE = "summarise-document"
-REVIEW_SCORE = "review_decision"
 
 EXPORT_TIMEOUT_SECONDS = 5
 """One background send, its retries included; also each read of the Langfuse API."""
@@ -66,7 +68,8 @@ Docker allows between SIGTERM and SIGKILL."""
 
 TRACE_ID_LENGTH = 32
 OBSERVATION_ID_LENGTH = 16
-_PAGE = 100
+SINCE_PAGES = 5
+"""``review_decisions_since`` is for the log only, so it does not read a long history."""
 _OUTCOME_TAGS: dict[Outcome, str] = {"failed": "failed", "held": "held-for-review"}
 _OUTCOME_LEVELS: dict[Outcome, Literal["ERROR", "WARNING"]] = {
     "failed": "ERROR",
@@ -279,6 +282,8 @@ class _Trace(_Span):
 
 
 class LangfuseTracer:
+    enabled = True
+
     def __init__(
         self, client: Langfuse, *, review_queue: str, wait_seconds: float = WAIT_SECONDS
     ) -> None:
@@ -356,7 +361,13 @@ class LangfuseTracer:
         )
 
     def score(
-        self, *, trace_id: str, name: str, value: float | str | bool, comment: str | None = None
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str | bool,
+        comment: str | None = None,
+        score_id: str | None = None,
     ) -> None:
         with _guard("score"):  # only queued here; the SDK sends it in the background
             if isinstance(value, str):
@@ -366,6 +377,7 @@ class LangfuseTracer:
                     value=value,
                     data_type="CATEGORICAL",
                     comment=comment,
+                    score_id=score_id,
                 )
             else:
                 self._client.create_score(
@@ -374,57 +386,101 @@ class LangfuseTracer:
                     value=value,
                     data_type="BOOLEAN" if isinstance(value, bool) else "NUMERIC",
                     comment=comment,
+                    score_id=score_id,
                 )
 
-    def add_to_review_queue(self, trace_id: str) -> None:
-        def add() -> None:
+    def add_to_review_queue(self, trace_id: str) -> bool:
+        def add(queue_id: str) -> bool:
             self._client.api.annotation_queues.create_queue_item(
-                self._find_queue(),
+                queue_id,
                 object_id=trace_id,
                 object_type=AnnotationQueueObjectType.TRACE,
-                request_options={"max_retries": 0},
+                request_options=NO_RETRY,
             )
+            return True
 
-        self._bounded("add_to_review_queue", add)
+        return self._bounded("add_to_review_queue", lambda: self._with_queue(add)) or False
 
-    def _find_queue(self) -> str:
-        page = 1
-        while self._queue_id is None:
-            queues = self._client.api.annotation_queues.list_queues(
-                page=page, limit=_PAGE, request_options={"max_retries": 0}
-            )
-            for queue in queues.data:
-                if queue.name == self._review_queue:
-                    self._queue_id = queue.id
-            if self._queue_id is None and page >= queues.meta.total_pages:
-                raise LookupError(f"Langfuse has no annotation queue named {self._review_queue!r}")
-            page += 1
-        return self._queue_id
+    def queued_traces(self, since: datetime) -> set[str] | None:
+        def read(queue_id: str) -> set[str]:
+            found: set[str] = set()
+            queues = self._client.api.annotation_queues
+            for page in self._numbers():
+                items = queues.list_queue_items(
+                    queue_id, page=page, limit=PAGE, request_options=NO_RETRY
+                )
+                for item in items.data:
+                    if item.object_type == AnnotationQueueObjectType.TRACE:
+                        found.add(item.object_id)
+                # Newest first, so older pages hold only older items.
+                if page >= items.meta.total_pages or items.data[-1].created_at < since:
+                    break
+            return found
+
+        return self._bounded("queued_traces", lambda: self._with_queue(read))
+
+    def _with_queue[R](self, call: Callable[[str], R]) -> R:
+        """Call with the queue's id. It is looked up once, and again after any failure: the
+        queue may have been made, or deleted and made again, since."""
+        try:
+            if self._queue_id is None:
+                queue = find_queue(self._client.api, self._review_queue)
+                if queue is None:
+                    raise LookupError(
+                        f"Langfuse has no annotation queue named {self._review_queue!r}; "
+                        "run `pdfsum langfuse setup`"
+                    )
+                self._queue_id = queue.id
+            return call(self._queue_id)
+        except Exception:
+            self._queue_id = None
+            raise
+
+    def _numbers(self) -> Iterator[int]:
+        """1, 2, 3 ... until the caller has given up waiting, then an error."""
+        deadline = time.monotonic() + self._wait_seconds
+        for number in itertools.count(1):
+            if time.monotonic() > deadline:
+                raise TimeoutError("too many pages to read in time")
+            yield number
+
+    def review_decisions(self, trace_ids: Sequence[str]) -> list[ReviewScore] | None:
+        ids = ",".join(trace_ids)
+        return self._bounded("review_decisions", lambda: self._read_scores(trace_id=ids))
 
     def review_decisions_since(self, since: datetime) -> list[ReviewScore]:
-        return self._bounded("review_decisions_since", lambda: self._read_decisions(since)) or []
+        return (
+            self._bounded(
+                "review_decisions_since",
+                lambda: self._read_scores(since=since, max_pages=SINCE_PAGES),
+            )
+            or []
+        )
 
-    def _read_decisions(self, since: datetime) -> list[ReviewScore]:
+    def _read_scores(
+        self,
+        *,
+        trace_id: str | None = None,
+        since: datetime | None = None,
+        max_pages: int | None = None,
+    ) -> list[ReviewScore]:
         found: list[ReviewScore] = []
         cursor: str | None = None
-        while True:
+        for number in self._numbers():
             page = self._client.api.scores.get_many(
                 name=REVIEW_SCORE,
                 fields="details,subject,annotation",
+                trace_id=trace_id,
                 from_timestamp=since,
-                limit=_PAGE,
+                limit=PAGE,
                 cursor=cursor,
-                request_options={"max_retries": 0},
+                request_options=NO_RETRY,
             )
-            for score in page.data:
-                decision = _decision(score)
-                if decision is None:
-                    log.warning("review_score_ignored", score_id=score.id, value=score.value)
-                else:
-                    found.append(decision)
+            found += [_review_score(score) for score in page.data]
             cursor = page.meta.cursor
-            if not cursor:
-                return sorted(found, key=lambda s: s.created_at)
+            if not cursor or number == max_pages:
+                break
+        return found
 
     def flush(self) -> None:
         self._bounded("flush", lambda: self._client.flush())
@@ -449,22 +505,24 @@ class LangfuseTracer:
         return done[0] if done else None
 
 
-def _decision(score: Any) -> ReviewScore | None:
-    """None if the score is not a decision on a trace."""
+def _review_score(score: Any) -> ReviewScore:
     subject = score.subject
     kind = getattr(subject, "kind", None)
-    trace_id = (
-        subject.id if kind == "trace" else subject.trace_id if kind == "observation" else None
-    )
-    if trace_id is None or score.value not in get_args(Decision):
-        return None
+    trace_id = subject.id if kind == "trace" else getattr(subject, "trace_id", None)
     return ReviewScore(
         score_id=score.id,
-        trace_id=trace_id,
-        value=score.value,
+        trace_id=trace_id or "",
+        name=score.name,
+        value=str(score.value),
         author=score.author_user_id or "",
         comment=score.comment,
-        created_at=score.timestamp,
+        # Editing a score in the web page keeps its id and ``timestamp`` and moves
+        # ``updated_at``. Scores from the API are stored in batches some 15 s later, in any
+        # order, so for them only the sender's time says which one is newer.
+        decided_at=(
+            score.updated_at if score.source == ScoreSource.ANNOTATION else score.timestamp
+        ),
+        updated_at=score.updated_at,
     )
 
 
@@ -532,7 +590,7 @@ class _ReportingExporter(SpanExporter):
 # --- set-up ---
 
 
-def _make_client(settings: Settings) -> Langfuse:
+def make_client(settings: Settings) -> Langfuse:
     public_key = settings.langfuse_public_key
     secret_key = settings.langfuse_secret_key.get_secret_value()
     host = settings.langfuse_host.rstrip("/")
@@ -578,7 +636,7 @@ def make_tracer(settings: Settings) -> Tracer:
         )
         return NoopTracer()
     try:
-        client = _make_client(settings)
+        client = make_client(settings)
     except Exception as exc:
         _unavailable("start", exc)
         return NoopTracer()

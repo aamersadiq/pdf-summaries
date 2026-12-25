@@ -35,7 +35,10 @@ def test_noop_tracer_accepts_all_calls() -> None:
         trace.attach_pdf(Path("x.pdf"))
         trace.finish("published", output={"a": 1})
     tracer.score(trace_id="t", name="format", value=True, comment="c")
-    tracer.add_to_review_queue("t")
+    assert tracer.enabled is False
+    assert tracer.add_to_review_queue("t") is False
+    assert tracer.queued_traces(datetime.now(UTC)) is None
+    assert tracer.review_decisions(["t"]) is None
     assert tracer.review_decisions_since(datetime.now(UTC)) == []
     tracer.flush()
     tracer.shutdown()

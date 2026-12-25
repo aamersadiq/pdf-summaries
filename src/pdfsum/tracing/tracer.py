@@ -8,6 +8,7 @@ Parents are explicit: a child is started from its parent's handle, never from a 
 So a section call made in the summariser's thread pool still lands under ``summarise``.
 """
 
+from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from decimal import Decimal
@@ -16,22 +17,27 @@ from typing import Any, Literal, NamedTuple, Protocol
 from uuid import UUID
 
 from pdfsum.llm.base import LLMResult
-from pdfsum.review.service import Decision
 
 Outcome = Literal["published", "held", "duplicate", "failed", "claim_lost"]
 """How an attempt ended. ``failed`` and ``held`` also tag the trace."""
 
 
 class ReviewScore(NamedTuple):
-    """One reviewer decision (a ``review_decision`` score) read back from Langfuse."""
+    """One score read back from Langfuse, as it is there: nothing in it has been checked."""
 
     score_id: str
     trace_id: str
-    value: Decision
+    """Empty when the score is not on a trace or on a step of one."""
+    name: str
+    value: str
     author: str
     """The Langfuse user id of the reviewer; empty for a score sent through the API."""
     comment: str | None
-    created_at: datetime
+    decided_at: datetime
+    """When the reviewer chose this value: the last edit of a score made in the web page, or the
+    time the sender gave to a score sent through the API."""
+    updated_at: datetime
+    """When Langfuse last stored the score. With the id, it names one version of a score."""
 
 
 class GenerationHandle(Protocol):
@@ -92,6 +98,11 @@ class TraceHandle(SpanHandle, Protocol):
 
 
 class Tracer(Protocol):
+    @property
+    def enabled(self) -> bool:
+        """False when there is no Langfuse to send to or read from."""
+        ...
+
     def document_trace(
         self,
         *,
@@ -110,17 +121,35 @@ class Tracer(Protocol):
         ...
 
     def score(
-        self, *, trace_id: str, name: str, value: float | str | bool, comment: str | None = None
-    ) -> None: ...
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str | bool,
+        comment: str | None = None,
+        score_id: str | None = None,
+    ) -> None:
+        """Send a score in the background. Langfuse makes up the id if there is none."""
+        ...
 
-    def add_to_review_queue(self, trace_id: str) -> None: ...
+    def add_to_review_queue(self, trace_id: str) -> bool:
+        """True once Langfuse has confirmed it. After False the item may still be there (its
+        answer was lost), and Langfuse accepts doubles: ask ``queued_traces`` before a retry."""
+        ...
+
+    def queued_traces(self, since: datetime) -> set[str] | None:
+        """Traces put in the review queue at or after ``since``, reviewed ones too.
+        None when they could not all be read."""
+        ...
+
+    def review_decisions(self, trace_ids: Sequence[str]) -> list[ReviewScore] | None:
+        """Every ``review_decision`` score on these traces, in no particular order.
+        None when they could not all be read, because the newest might be missing."""
+        ...
 
     def review_decisions_since(self, since: datetime) -> list[ReviewScore]:
-        """Decisions with a score time at or after ``since``, oldest first.
-
-        Empty also when Langfuse could not be read, so move ``since`` forward only to the time
-        of a decision you received, never to "now".
-        """
+        """``review_decision`` scores on any trace from ``since`` on, for information only: at
+        most a few pages, and empty when Langfuse could not be read."""
         ...
 
     def flush(self) -> None:
@@ -177,6 +206,8 @@ NOOP_HANDLE = NoopHandle()
 class NoopTracer:
     """Sends nothing."""
 
+    enabled: bool = False
+
     def document_trace(
         self,
         *,
@@ -193,11 +224,23 @@ class NoopTracer:
         return nullcontext(NOOP_HANDLE)
 
     def score(
-        self, *, trace_id: str, name: str, value: float | str | bool, comment: str | None = None
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        value: float | str | bool,
+        comment: str | None = None,
+        score_id: str | None = None,
     ) -> None:
         return None
 
-    def add_to_review_queue(self, trace_id: str) -> None:
+    def add_to_review_queue(self, trace_id: str) -> bool:
+        return False
+
+    def queued_traces(self, since: datetime) -> set[str] | None:
+        return None
+
+    def review_decisions(self, trace_ids: Sequence[str]) -> list[ReviewScore] | None:
         return None
 
     def review_decisions_since(self, since: datetime) -> list[ReviewScore]:

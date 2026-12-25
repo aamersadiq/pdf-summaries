@@ -3,7 +3,7 @@
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
 Last updated: 2026-12-25
-Status: approved with the design. **Built so far:** tracing (§2) and the automatic checks (§3.2). **Still to come:** check scores in Langfuse, the review queue and decision sync (§4), the online judge (§3.3) and the test set (§3.4). Decisions made with the user are marked *(user)*.
+Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, and human review (§4). **Still to come:** the online judge (§3.3) and the test set (§3.4). Decisions made with the user are marked *(user)*.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
@@ -57,7 +57,7 @@ The process flow below marks where each kind of check happens and what each step
    - **numbers:** every number is in the PDF;
    - **tone:** no advice or opinion words.
 7. **Save and move** (spans `save`, `move`). The summary is stored and the PDF moves to `processed/`.
-8. **Publish or hold.** If every check passed, the summary is published. If any failed, it is held, the trace is tagged `held-for-review` and added to the Langfuse review queue.
+8. **Publish or hold.** If every check passed, the summary is published. If any failed, it is held, the trace is tagged `held-for-review` and added to the Langfuse review queue once it is saved, filed and its trace has ended.
 9. **Human judge** (pink, score `review_decision`). The reviewer sees the PDF, the summary and why it was held, then chooses:
    - approve: published;
    - reject: stays unpublished;
@@ -333,35 +333,45 @@ The judge is itself a model and can be wrong. Langfuse can compare scores, so ev
 
 Langfuse itself needs no manual set-up. Its first start, from `.env` (made by `docker compose run --rm init`), creates the organisation, the `pdf-summaries` project with its API keys (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`) and an admin login. The `LANGFUSE_INIT_*` values only take effect on the first start with an empty Langfuse database.
 
-`pdfsum langfuse setup` creates the following, and is safe to run again:
+The compose service `langfuse-setup` runs `pdfsum langfuse setup` on every `up`. It creates the following unless they exist, and is safe to run again:
 - the score config `review_decision`: categorical, with the options `approve`, `reject` and `rerun`;
-- the annotation queue `Summary review`, using that score config.
+- the annotation queue `Summary review` (`LANGFUSE_REVIEW_QUEUE`), using that score config.
+
+**If the set-up fails,** the worker still starts. The service tries for a minute, logs `langfuse_setup_failed` and exits 0; run by hand, the command exits 1. While the queue is missing, the worker logs it at each sync and held summaries wait; they are queued once it exists. A score config or queue that has our name but is not usable is reported, not replaced.
 
 Each reviewer gets a Langfuse login and is assigned to the queue.
 
 ### 4.2 Flow
 
-1. **A summary is held,** because a Layer 1 check failed or the judge scored it 3 or below. The worker sets `review_state=pending_review` and adds the document's latest `summarise-document` trace to the queue through the Langfuse API.
-   - A summary made by the fake summariser (`LLM_PROVIDER=fake`) is also held, with review reason `fake_summary`, so it is never published (user decision, 2026-12-24). It is a stand-in, not a model's work.
+1. **A summary is held,** because a Layer 1 check failed (later also: because the judge scored it 3 or below). The worker saves it as `pending_review`, moves the file, ends the trace, adds that trace to the queue through the Langfuse API and records the time in `review_queued_at`.
+   - A summary made by the fake summariser (`LLM_PROVIDER=fake`) is also held, with review reason `fake_summary`. It can be rejected or rerun but never approved, in Langfuse or with the CLI (user decision, 2026-12-24). It is a stand-in, not a model's work.
 2. **The reviewer opens the queue** and sees:
    - the summary;
    - the path of the source PDF (`pdf_path`, §2.2);
-   - the failed check scores and judge comments explaining why it was held;
+   - the check scores, with what was wrong in the comment;
    - every model call.
-3. **They pick** `approve`, `reject` or `rerun`, add a comment if needed, and move to the next item.
-4. **The worker syncs** every `REVIEW_SYNC_SECONDS` (60):
-   1. It reads new `review_decision` scores from the Langfuse API.
-   2. For each one, it applies the decision only if the document is still `pending_review`, and stores `review_decision_score_id`, so each decision is applied once.
-   3. It writes `review_state`, `reviewed_by` (the Langfuse user), `reviewed_at` and `review_note` (the comment).
-   4. **approve:** published. **reject:** stays unpublished. **rerun:** status back to `pending`, and a fresh summary gets a new trace in the same session.
+3. **They write a comment if needed, then pick** `approve`, `reject` or `rerun`, and move to the next item. Langfuse saves the choice at the click, so the worker may apply it before the item is completed. A comment written after that is not copied.
+4. **The worker syncs** every `REVIEW_SYNC_SECONDS` (60), between documents and while idle. A long document delays it until that document is done.
+   1. It reads every `review_decision` score on the traces of the summaries that are held now (50 traces per request, all pages). With nothing held, it asks nothing.
+   2. For each trace it takes the newest valid decision. A changed decision counts from the time of the change.
+   3. It applies that decision only if the document is still `pending_review` **and** the trace is still the document's current one. Both are checked under the row lock, so a decision made on an older summary can never publish a newer one.
+   4. It writes `review_state`, `reviewed_by`, `reviewed_at` (the time of the decision), `review_note` (the comment) and `review_decision_score_id`.
+   5. **approve:** published. **reject:** stays unpublished. **rerun:** status back to `pending`, and a fresh summary gets a new trace in the same session.
+   6. It adds held summaries that are not in the queue yet. Langfuse accepts the same trace twice, so before adding it looks through the queue's items for one whose answer was lost.
+
+**`reviewed_by`** is `Langfuse user <id>`, or `Langfuse API` for a score sent through the API. The project's API keys may not read member names (HTTP 403); Langfuse shows the name beside the score.
 
 ### 4.3 Backup and edge cases
 
-- **CLI (built in Phase 3, before Langfuse review):** `pdfsum review list | show <id> | approve | reject | rerun <id> [--note] [--by]` works directly on Postgres. `list` shows held summaries and the checks that failed; `show` prints the summary, the reasons and the latest check results; a decision that is not applied (the document is not `pending_review`) exits non-zero. Until Phase 4, this is the only way to review. Langfuse review, the queue and the decision sync come in Phase 4.
-- **CLI backup (Phase 4):** the same commands stay as a backup. A CLI decision is also posted to Langfuse as a `review_decision` score, so both places agree.
-- **Two decisions on one item:** the latest one wins. Changes after the first one are logged.
-- **A decision on a document no longer waiting for review** (for example one already re-run) is logged and ignored.
-- **Langfuse down:** nothing gets published, and held summaries wait. `pdfsum status` shows how many are waiting and how old the oldest is.
+- **CLI backup:** `pdfsum review list | show <id> | approve | reject | rerun <id> [--note] [--by]` works directly on Postgres, also when Langfuse is down. `list` shows held summaries and the checks that failed; `show` prints the summary, the reasons and the latest check results; a decision that is not applied exits non-zero.
+- **A CLI decision is also posted to Langfuse** as a `review_decision` score, after the database commit, so both places agree. Its id starts with `pdfsum-cli-` and the sync never applies it. If the post fails, it is logged and the command still succeeds. The item stays open in the queue; complete it there by hand.
+- **Decisions made while the worker was down** are applied at the next sync, however old. The request names the held traces and no time, so no clock can hide one.
+- **Two decisions on one item:** the newest one wins and the others are logged (`review_score_ignored`, reason `superseded`). Once one has been applied, later ones are ignored (`already_decided`).
+- **Values that count:** exactly `approve`, `reject` or `rerun`, on a score named `review_decision`. Anything else is logged and ignored.
+- **A decision on an old trace** (for example of a document already re-run) is ignored (`unknown_trace`).
+- **How ignored decisions are found:** while something is held, the sync also reads recent `review_decision` scores on any trace, from a day before the oldest held summary started, at most 500. This read is only for the log. Each is logged once per worker start. With nothing held, a late change is not read, so not logged; it is still in Langfuse.
+- **A held summary without a trace** (tracing was off or failed) cannot be queued. It is logged once (`review_not_queued`) and `pdfsum review list` shows it.
+- **Langfuse down:** nothing gets published, and held summaries wait.
 
 ---
 
@@ -380,7 +390,9 @@ Every score in Langfuse is also stored in Postgres (`eval_results`), except `rev
 | `gate_passed` | boolean | true/false | eval experiment run | Programmatic (the gate rule in code, `pdfsum eval run`) |
 | `review_decision` | categorical | approve / reject / rerun | document trace | Human judge (reviewer, Langfuse UI or CLI) |
 
-Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds.
+Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds. A check that passed has no comment.
+
+The worker posts the three check scores in the background right after the save commits. A fake summary, or one whose checks crashed, has none. A score lost in an outage is not sent again; Postgres has it. Langfuse shows a score sent through the API about 15 to 20 seconds later.
 
 ---
 
@@ -393,7 +405,7 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 | `LANGFUSE_WEB_PORT` | 3000 | Published port for the Langfuse web page (compose only) |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | generated by `init` | Project API keys. Langfuse creates the project with these same keys on first start. |
 | `LANGFUSE_REVIEW_QUEUE` | `Summary review` | Annotation queue name |
-| `REVIEW_SYNC_SECONDS` | 60 | How often decisions are read back |
+| `REVIEW_SYNC_SECONDS` | 60 | How often decisions are read back and held summaries that are not in the queue are added (at least 1) |
 | `JUDGE_MODEL` | `claude-opus-5-5` | Judge in production |
 | `OLLAMA_JUDGE_MODEL` | `lfm3-vl:2b-q4_K_M` | Judge locally |
 | `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share |
@@ -411,12 +423,14 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 | Langfuse down, failing or hanging while processing | Documents carry on at full speed; traces for that time are lost from Langfuse, but the calls are kept in `llm_calls`; `langfuse_unavailable` logged |
 | Langfuse keys missing | `tracing_off` logged once at start; no traces; documents carry on |
 | Worker killed mid-document | That trace has no root span; the next attempt gets a new trace |
-| Langfuse down while reviewing | Held summaries stay held; the CLI backup works |
+| Langfuse down while reviewing | Held summaries stay held; the CLI backup works; each sync gives up at its first failed call |
+| Adding to the queue fails, or its answer is lost | `review_queued_at` stays empty; the next sync looks in the queue and adds it only if it is not there |
+| Review queue missing | Logged at each sync; held summaries are queued once it exists |
 | Langfuse down during `eval run` | The run finishes; results go to Postgres and the report; a warning says Langfuse wasn't updated |
 | Judge call fails (online) | Retried later; the document is unaffected |
 | Judge call fails (eval run) | That case is marked `error`; the run fails the gate (it can't pass with missing cases) |
 | Scanned PDF | Numbers check `unverifiable`; always judged |
-| Reviewer approves then changes their mind | Latest decision wins; both are kept in Langfuse and logged |
+| Reviewer approves then changes their mind | The latest decision wins until one is applied; later changes are ignored and logged. There is no command yet to take back a published summary |
 
 ---
 
@@ -425,8 +439,14 @@ Every score's comment carries the details: unmatched numbers, flagged words, uns
 Settled in Task 4.1 (SDK 5.3.0, server 4.101.0):
 
 - **PDF attachments:** accepted by the API, but the upload address is unreachable with today's configuration. The trace carries `pdf_path` instead (§2.2).
-- **Adding to a queue:** find the queue by name with `GET /api/public/annotation-queues`, then `POST /api/public/annotation-queues/{id}/items` with the trace ID. Listing was run against the server; adding an item has only been tested against a stand-in, because the queue does not exist until Task 4.2.
-- **Listing scores since a time:** `GET /api/public/v3/scores` with `name=review_decision` and `fromTimestamp`, page by page with a cursor. Run against the server. The filter uses the score's own time, and the author is a Langfuse user ID, not a name. Task 4.2 must check whether editing a decision changes that time.
+
+Settled in Task 4.2 (same versions, run against the server unless noted):
+
+- **Queues:** names are unique (a second one gets HTTP 400). The API cannot delete or change a queue. Items can be added twice, for a trace that does not exist too, and can be deleted. They are listed newest first, with no filter by trace.
+- **Editing a score** keeps its id and its `timestamp` and moves `updatedAt`. Sending the same id through the API does the same. For the web page this was read in the server's code, not clicked. The web page also reuses a reviewer's earlier score on the same trace, so there is normally one per trace.
+- **Listing scores:** `GET /api/public/v3/scores` takes up to 100 a page and a comma-separated `traceId` (50 tried). `fromTimestamp` filters on `timestamp`, which the sender sets.
+- **Delay:** scores sent through the API are stored in batches about 15 to 20 s later. Within a batch `updatedAt` does not show which came first, so for those the sender's time decides.
+- **Names of reviewers:** the member list needs an organisation key; project keys get HTTP 403.
 
 Still open:
 

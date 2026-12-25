@@ -160,6 +160,30 @@ services:
         required: false
       langfuse-web:
         condition: service_healthy
+      # Makes `up --wait` accept that this one-shot job has ended. Not required, so the worker
+      # starts even if the job is killed (`up --wait` then still exits 1): without a queue, held
+      # summaries wait in Postgres.
+      langfuse-setup:
+        condition: service_completed_successfully
+        required: false
+
+  # Creates the `review_decision` score and the review queue in Langfuse, unless they exist.
+  # It tries for a minute, then logs an error and still exits 0: a Langfuse problem must not
+  # keep the worker from starting. To try again: `docker compose run --rm langfuse-setup`.
+  langfuse-setup:
+    <<: *app-image
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
+    restart: "no"
+    command: ["langfuse", "setup", "--retry-seconds", "60", "--exit-zero"]
+    environment:
+      LANGFUSE_ENABLED:
+      LANGFUSE_HOST:
+      LANGFUSE_PUBLIC_KEY:
+      LANGFUSE_SECRET_KEY:
+      LANGFUSE_REVIEW_QUEUE:
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
 
   # `docker compose run --rm init`: writes .env with random secrets. Run it once.
   init:

@@ -7,20 +7,26 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from types import FrameType
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 import typer
 from sqlalchemy import Engine, Row, select
 
-from pdfsum.config import get_settings
+from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
-from pdfsum.review.service import Decision, apply_decision
+from pdfsum.review.service import (
+    CLI_SCORE_PREFIX,
+    FAKE_MODEL,
+    REVIEW_SCORE,
+    Decision,
+    apply_decision,
+)
 from pdfsum.tracing.tracer import Tracer
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
@@ -263,25 +269,57 @@ def review_show(document_id: _DocId) -> None:
 
 def _decide(decision: Decision, document_id: UUID, note: str | None, by: str | None) -> None:
     configure_logging()
+    settings = get_settings()
     reviewer = by or getpass.getuser()
-    engine = make_engine(get_settings().database_url.get_secret_value())
+    engine = make_engine(settings.database_url.get_secret_value())
     try:
         with engine.begin() as conn:
             applied = apply_decision(
                 conn, document_id, decision, reviewer, note, None, datetime.now(UTC)
             )
-            state = None if applied else repo.find_by_id(conn, document_id)
+            row = repo.find_by_id(conn, document_id)
     finally:
         engine.dispose()
     if not applied:
-        if state is None:
-            typer.echo("No document has that id.", err=True)
-        else:
-            typer.echo(
-                f"Not applied: the document is {state.review_state}, not pending_review.", err=True
-            )
+        typer.echo(_why_not_applied(row, decision), err=True)
         raise typer.Exit(1)
     typer.echo(f"{document_id}: {decision} applied by {reviewer}.")
+    if row is not None and row.langfuse_trace_id is not None:
+        _post_decision(settings, row.langfuse_trace_id, decision, note)
+
+
+def _why_not_applied(row: Row[Any] | None, decision: Decision) -> str:
+    if row is None:
+        return "No document has that id."
+    if row.review_state != ReviewState.pending_review:
+        return f"Not applied: the document is {row.review_state}, not pending_review."
+    if decision == "approve" and row.model == FAKE_MODEL:
+        return (
+            "Not applied: this is a placeholder from the fake summariser (LLM_PROVIDER=fake), "
+            "which is never published. Reject it, or rerun it with a real model."
+        )
+    return "Not applied: the document changed in the meantime. Look at it again."
+
+
+def _post_decision(settings: Settings, trace_id: str, decision: Decision, note: str | None) -> None:
+    """Show the decision in Langfuse too. Postgres already has it, so a failure is only logged."""
+    # Imported here: loading the Langfuse SDK is slow, and `review list` does not need it.
+    from pdfsum.tracing.langfuse_tracer import make_tracer
+
+    try:
+        tracer = make_tracer(settings)
+        try:
+            tracer.score(
+                trace_id=trace_id,
+                name=REVIEW_SCORE,
+                value=decision,
+                comment=note,
+                score_id=f"{CLI_SCORE_PREFIX}{uuid4().hex}",
+            )
+        finally:
+            tracer.shutdown()
+    except Exception as exc:
+        structlog.get_logger().warning("review_score_not_posted", error=f"{type(exc).__name__}")
 
 
 @review_app.command()
@@ -300,6 +338,71 @@ def reject(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
 def rerun(document_id: _DocId, note: _Note = None, by: _By = None) -> None:
     """Summarise the document again. The worker picks it up on its next scan."""
     _decide("rerun", document_id, note, by)
+
+
+langfuse_app = typer.Typer(help="Manage the Langfuse project.", no_args_is_help=True)
+app.add_typer(langfuse_app, name="langfuse")
+
+_SETUP_PAUSE_SECONDS = 3.0
+
+
+@langfuse_app.callback()
+def langfuse_main() -> None:
+    """Manage the Langfuse project."""
+
+
+@langfuse_app.command("setup")
+def langfuse_setup(
+    retry_seconds: Annotated[
+        float, typer.Option(min=0, help="Keep trying for this long if it fails.")
+    ] = 0,
+    exit_zero: Annotated[
+        bool, typer.Option("--exit-zero", help="Log a failure, but exit 0 (used by compose).")
+    ] = False,
+) -> None:
+    """Create the review_decision score and the review queue. Safe to run again."""
+    configure_logging()
+    settings = get_settings()
+    if not settings.langfuse_enabled:
+        typer.echo("Langfuse is off (LANGFUSE_ENABLED=false): nothing to set up.")
+        return
+    problem = _set_up_langfuse(settings, retry_seconds)
+    if problem is None:
+        return
+    structlog.get_logger().error("langfuse_setup_failed", error=problem)
+    typer.echo(
+        f"Langfuse is not set up for review: {problem}\n"
+        "Held summaries wait. Fix this, then run `pdfsum langfuse setup`.",
+        err=True,
+    )
+    if not exit_zero:
+        raise typer.Exit(1)
+
+
+def _set_up_langfuse(settings: Settings, retry_seconds: float) -> str | None:
+    """Try until it works or ``retry_seconds`` have passed. Returns what went wrong last."""
+    from pdfsum.tracing import langfuse_setup as review_setup
+
+    if not settings.langfuse_public_key or not settings.langfuse_secret_key.get_secret_value():
+        return "LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY is empty."
+    deadline = time.monotonic() + retry_seconds
+    while True:
+        try:
+            new_config, new_queue = review_setup.connect_and_set_up(settings)
+        except review_setup.SetupError as exc:
+            return str(exc)  # trying again cannot help
+        except Exception as exc:
+            problem = f"{type(exc).__name__}: {exc}"
+        else:
+            typer.echo(f"Score {REVIEW_SCORE}: {'created' if new_config else 'already there'}.")
+            typer.echo(
+                f"Queue {settings.langfuse_review_queue}: "
+                f"{'created' if new_queue else 'already there'}."
+            )
+            return None
+        if time.monotonic() + _SETUP_PAUSE_SECONDS >= deadline:
+            return problem
+        time.sleep(_SETUP_PAUSE_SECONDS)
 
 
 if __name__ == "__main__":  # `python -m pdfsum.cli`, as the VS Code launch configs run it

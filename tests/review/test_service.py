@@ -1,6 +1,6 @@
 """The review service: decisions on held summaries, and the check results rows."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -100,6 +100,45 @@ def test_same_score_id_applied_once(db: Engine) -> None:
         c.execute(text("update documents set review_state = 'pending_review'"))
         assert apply_decision(c, doc_id, "approve", "bob", None, "s1", NOW) is False
         assert apply_decision(c, doc_id, "approve", "bob", None, "s2", NOW) is True
+    assert _row(db, doc_id)["review_state"] == "approved"
+
+
+def test_a_decision_for_another_trace_is_refused(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        c.execute(text("update documents set langfuse_trace_id = 'new'"))
+        for trace in ("old", ""):
+            assert not apply_decision(
+                c, doc_id, "approve", "ann", None, "s1", NOW, expected_trace_id=trace
+            )
+    assert _row(db, doc_id)["is_published"] is False
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "approve", "ann", None, "s1", NOW, expected_trace_id="new")
+    assert _row(db, doc_id)["is_published"] is True
+
+
+def test_fake_output_can_be_rejected_but_never_approved(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        c.execute(text("update documents set model = 'fake'"))
+        assert apply_decision(c, doc_id, "approve", "ann", None, None, NOW) is False
+    assert _row(db, doc_id)["review_state"] == "pending_review"
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "reject", "ann", None, None, NOW) is True
+
+
+def test_the_same_score_edited_after_it_was_applied_counts_again_if_held_again(db: Engine) -> None:
+    """Langfuse keeps a score's id when it is edited, so the id alone is not enough."""
+    doc_id = _held(db)
+    later = NOW + timedelta(minutes=1)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "reject", "ann", None, "s1", NOW)
+        hold_for_review(c, doc_id, REASONS)
+        assert apply_decision(c, doc_id, "reject", "ann", None, "s1", NOW) is False
+        # Older than the decision already taken: made before this hold.
+        before = NOW - timedelta(minutes=1)
+        assert apply_decision(c, doc_id, "approve", "ann", None, "s0", before) is False
+        assert apply_decision(c, doc_id, "approve", "ann", None, "s1", later) is True
     assert _row(db, doc_id)["review_state"] == "approved"
 
 

@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_review_queue: str = "Summary review"
-    review_sync_seconds: int = 60
+    review_sync_seconds: int = Field(default=60, ge=1)
 
     @field_validator("asx_id_pattern")
     @classmethod

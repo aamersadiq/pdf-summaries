@@ -23,6 +23,7 @@ def test_defaults_match_env_example() -> None:
     assert s.ollama_max_pages_per_request == 5
     assert s.heartbeat_file == Path("/tmp/pdfsum-worker.heartbeat")
     assert s.langfuse_review_queue == "Summary review"
+    assert s.review_sync_seconds == 60
     assert s.prompts_dir == Path("prompts")
     assert s.prices_file == Path("config/prices.yaml")
     assert s.tone_denylist_file == Path("config/tone_denylist.txt")
@@ -104,3 +105,8 @@ def test_env_max_pages_zero_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("MAX_PAGES", "0")
     with pytest.raises(ValueError, match="max_pages"):
         Settings(_env_file=None)
+
+
+def test_review_sync_seconds_must_be_at_least_one() -> None:
+    with pytest.raises(ValueError, match="review_sync_seconds"):
+        Settings(_env_file=None, review_sync_seconds=0)

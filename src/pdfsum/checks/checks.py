@@ -245,6 +245,21 @@ def run_checks(
     ]
 
 
+def describe(result: CheckResult) -> str | None:
+    """What a check found, in words for the reviewer (the score's comment). None on a pass."""
+    if result.status == "unverifiable":
+        return "The PDF has no text to check the numbers against."
+    if result.status == "pass":
+        return None
+    if result.name == "numbers":
+        figures = ", ".join(f"{m['text']} ({m['where']})" for m in result.details["missing"])
+        return f"Not found in the PDF: {figures}"
+    if result.name == "tone":
+        words = ", ".join(result.details["words"])
+        return f"Advice or opinion words that the PDF does not use: {words}"
+    return " ".join(result.details["problems"])
+
+
 def needs_review(results: list[CheckResult]) -> bool:
     """A summary is held for review only if some check failed."""
     return any(result.status == "fail" for result in results)

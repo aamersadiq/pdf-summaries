@@ -19,7 +19,13 @@ import structlog
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from pdfsum.checks.checks import CheckResult, load_denylist, needs_review, run_checks
+from pdfsum.checks.checks import (
+    CheckResult,
+    describe,
+    load_denylist,
+    needs_review,
+    run_checks,
+)
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
@@ -40,6 +46,8 @@ from pdfsum.pipeline.reconcile import (
     retry_moves,
 )
 from pdfsum.pipeline.register import register_file
+from pdfsum.review.service import FAKE_MODEL
+from pdfsum.review.sync import ReviewSync
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord, summarise_document
 from pdfsum.tracing.tracer import NOOP_HANDLE, NoopTracer, SpanHandle, TraceHandle, Tracer
@@ -50,7 +58,6 @@ FILE_MISSING = "file_missing"
 TOO_MANY_PAGES = "too_many_pages"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
-FAKE_MODEL = "fake"
 FAKE_REASONS: list[dict[str, Any]] = [
     {
         "check": "fake_summary",
@@ -243,6 +250,8 @@ class Worker:
         self._prices: Prices = summarise.prices if isinstance(summarise, LLMSummariser) else {}
         # Set by run_forever (SIGINT/SIGTERM): the tick ends after the current document.
         self.stop = threading.Event()
+        self._reviews = ReviewSync(engine, self.tracer, self._beat_unless_stopping)
+        self._next_sync: float | None = None  # None: at the first chance
 
     # --- the loop ---
 
@@ -282,6 +291,7 @@ class Worker:
             while not stop.is_set() and (left := deadline - time.monotonic()) > 0:
                 if not stop.wait(min(left, _BEAT_SECONDS)):
                     self._beat()
+                    self._sync_reviews()
         self.tracer.flush()
         log.info("worker_stopped")
 
@@ -307,10 +317,12 @@ class Worker:
             handled.add(claimed.id)
             self._process(claimed)
             self._beat()
+            self._sync_reviews()
         # Files of rows that finished without being moved: a failed move, or a row that
         # claim_next failed (no announcement ID, lock expired at the attempt cap).
         with self.engine.connect() as conn:
             retry_moves(conn, self.settings)
+        self._sync_reviews()
         return len(handled)
 
     def process_file(self, path: Path) -> ProcessResult:
@@ -338,6 +350,21 @@ class Worker:
         except OSError as exc:
             log.warning("heartbeat_failed", file=str(path), error=str(exc))
 
+    def _beat_unless_stopping(self) -> bool:
+        self._beat()
+        return not self.stop.is_set()
+
+    def _sync_reviews(self) -> None:
+        """Exchange reviews with Langfuse, if ``REVIEW_SYNC_SECONDS`` have passed since the
+        last time. It runs between documents and while idle; it never raises, and one pass is
+        limited in time (see ``ReviewSync``)."""
+        if not self.tracer.enabled or self.stop.is_set():
+            return
+        if self._next_sync is not None and self._clock() < self._next_sync:
+            return
+        self._reviews.run()
+        self._next_sync = self._clock() + self.settings.review_sync_seconds
+
     # --- steps ---
 
     def _discover(self) -> None:
@@ -364,7 +391,14 @@ class Worker:
                 log.exception("register_failed", file=str(path))
 
     def _process(self, claimed: Claimed) -> None:
-        """One attempt, inside its trace. The tracer never raises and never waits long."""
+        """One attempt, inside its trace. The tracer never raises and never waits long.
+
+        A held summary joins the review queue afterwards: saved, filed and with its trace ended.
+        """
+        self._process_traced(claimed)
+        self._reviews.queue(claimed.id)
+
+    def _process_traced(self, claimed: Claimed) -> None:
         with (
             structlog.contextvars.bound_contextvars(
                 document_id=str(claimed.id), attempt=claimed.attempts
@@ -685,9 +719,25 @@ class Worker:
         else:
             held = saved.review_state is ReviewState.pending_review
             trace.finish("held" if held else "published", output=saved.summary_json)
+            self._post_scores(trace.trace_id, saved.check_results)
         with trace.span("move") as step, self.engine.connect() as conn:
             moved = complete_move(conn, claimed.id, path, dest) if target != path else path
             self._trace_move(trace, step, moved)
+
+    def _post_scores(self, trace_id: str | None, results: list[CheckResult]) -> None:
+        """One score per check, on the trace. Postgres has the results already."""
+        if trace_id is None:
+            return
+        try:
+            for result in results:
+                self.tracer.score(
+                    trace_id=trace_id,
+                    name=result.name,
+                    value=(result.status if result.name == "numbers" else result.status == "pass"),
+                    comment=describe(result),
+                )
+        except Exception as exc:
+            log.warning("scores_not_posted", stage="save", error=f"{type(exc).__name__}: {exc}")
 
     @staticmethod
     def _trace_move(trace: TraceHandle, step: SpanHandle, moved: Path | None) -> None:

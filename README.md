@@ -58,7 +58,26 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 
 ## Reviewing held summaries
 
-A summary that fails a check (format, numbers or tone) is saved but not published. Review it with the CLI (inside the worker container, or with `uv run pdfsum`):
+A summary that fails a check (format, numbers or tone) is saved but not published until a person approves it.
+
+### In Langfuse
+
+`docker compose up` creates the review queue (the `langfuse-setup` service). To review:
+
+1. Open Langfuse, go to the annotation queues and open **Summary review**.
+2. Each item is one held summary: the summary (the trace's output), the failed checks (scores, with what was wrong in the comment), every model call, and the path of the PDF (`pdf_path`). Open the PDF from `data/processed/`.
+3. **Write a comment first, if you want one**, then choose `approve`, `reject` or `rerun` under `review_decision`. The choice counts as soon as you click it; it does not wait for you to finish the item.
+4. The worker applies it at its next sync, within about a minute (`REVIEW_SYNC_SECONDS`), or after the document it is working on. `approve` publishes the summary, `reject` keeps it unpublished, `rerun` summarises the PDF again.
+
+You can change your mind until the worker has applied the choice; the last one counts. After that, changes in Langfuse are ignored (and logged).
+
+`reviewed_by` in the database is `Langfuse user <id>`: the project's API keys may not read names. Langfuse itself shows the name beside the score.
+
+If the queue is missing (the log says `Langfuse has no annotation queue named ...`), run `docker compose run --rm langfuse-setup`. Summaries held in the meantime are added once the queue exists.
+
+### With the CLI (the backup)
+
+It works without Langfuse, inside the worker container or with `uv run pdfsum`. The decision is also shown in Langfuse as a score.
 
 ```
 pdfsum review list                          # held summaries and the checks that failed
@@ -68,7 +87,9 @@ pdfsum review reject <id>                   # keep it unpublished
 pdfsum review rerun <id>                    # summarise it again from processed/
 ```
 
-`--by` names the reviewer (default: your OS user). Review in Langfuse comes later.
+`--by` names the reviewer (default: your OS user).
+
+A placeholder from the fake summariser (`LLM_PROVIDER=fake`) cannot be approved, here or in Langfuse. Reject it, or rerun it with a real model.
 
 ## Check the code
 

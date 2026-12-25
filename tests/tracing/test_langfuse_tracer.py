@@ -225,7 +225,9 @@ def _use_everything(tracer: Tracer) -> None:
         trace.generation("single", model="m", prompt="p").fail("e", "E")
         trace.finish("held", output={"a": 1})
     tracer.score(trace_id="a" * 32, name="format", value=True)
-    tracer.add_to_review_queue("a" * 32)
+    assert tracer.add_to_review_queue("a" * 32) is False
+    assert tracer.queued_traces(datetime.now(UTC)) is None
+    assert tracer.review_decisions(["a" * 32]) is None
     assert tracer.review_decisions_since(datetime.now(UTC)) == []
     tracer.flush()
     tracer.shutdown()
@@ -237,6 +239,7 @@ def test_every_method_survives_a_broken_sdk() -> None:
         _use_everything(LangfuseTracer(client, review_queue="q"))
     ops = {e["op"] for e in logs if e["event"] == "langfuse_unavailable"}
     assert {"document_trace", "score", "add_to_review_queue", "review_decisions_since"} <= ops
+    assert {"review_decisions", "queued_traces"} <= ops
     assert {"flush", "shutdown"} <= ops
     assert all(e["log_level"] == "warning" for e in logs)
 
@@ -292,28 +295,46 @@ def test_a_hanging_sdk_call_is_cut_off() -> None:
 
 # --- scores and the queue ---
 
+NOW = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+
 
 class FakeApi:
+    """Two pages of queues; items and scores as the test sets them."""
+
     def __init__(self) -> None:
         self.items: list[tuple[str, str, str]] = []
+        self.queues = {1: ["Other"], 2: ["Summary review"]}
         self.queue_lists = 0
+        self.item_pages: list[list[Any]] = []
+        self.item_calls = 0
         self.score_pages: list[Any] = []
         self.score_calls: list[dict[str, Any]] = []
+        self.add_error: Exception | None = None
         self.annotation_queues = SimpleNamespace(
-            list_queues=self._list_queues, create_queue_item=self._create_item
+            list_queues=self._list_queues,
+            create_queue_item=self._create_item,
+            list_queue_items=self._list_items,
         )
         self.scores = SimpleNamespace(get_many=self._scores)
 
     def _list_queues(self, *, page: int, **_k: Any) -> Any:
         self.queue_lists += 1
-        names = {1: ["Other"], 2: ["Summary review"]}[page]
         return SimpleNamespace(
-            data=[SimpleNamespace(id=f"id-{n}", name=n) for n in names],
+            data=[SimpleNamespace(id=f"id-{n}", name=n) for n in self.queues[page]],
             meta=SimpleNamespace(total_pages=2),
         )
 
     def _create_item(self, queue_id: str, *, object_id: str, object_type: str, **_k: Any) -> None:
+        if self.add_error:
+            raise self.add_error
         self.items.append((queue_id, object_id, str(object_type)))
+
+    def _list_items(self, queue_id: str, *, page: int, **_k: Any) -> Any:
+        self.item_calls += 1
+        return SimpleNamespace(
+            data=self.item_pages[page - 1],
+            meta=SimpleNamespace(total_pages=len(self.item_pages)),
+        )
 
     def _scores(self, **kw: Any) -> Any:
         self.score_calls.append(kw)
@@ -328,8 +349,8 @@ def _with_api(api: FakeApi, queue: str = "Summary review") -> LangfuseTracer:
 def test_add_to_review_queue_finds_the_queue_by_name_once() -> None:
     api = FakeApi()
     tracer = _with_api(api)
-    tracer.add_to_review_queue("t1")
-    tracer.add_to_review_queue("t2")
+    assert tracer.add_to_review_queue("t1") is True
+    assert tracer.add_to_review_queue("t2") is True
     assert api.items == [
         ("id-Summary review", "t1", "TRACE"),
         ("id-Summary review", "t2", "TRACE"),
@@ -337,63 +358,115 @@ def test_add_to_review_queue_finds_the_queue_by_name_once() -> None:
     assert api.queue_lists == 2  # two pages, read once
 
 
-def test_a_missing_queue_is_reported() -> None:
+def test_a_missing_queue_is_reported_and_used_once_it_appears() -> None:
     api = FakeApi()
+    tracer = _with_api(api, "Later")
     with capture_logs() as logs:
-        _with_api(api, "Nope").add_to_review_queue("t1")
+        assert tracer.add_to_review_queue("t1") is False
     assert api.items == []
     (entry,) = logs
-    assert entry["op"] == "add_to_review_queue" and "Nope" in entry["error"]
+    assert entry["op"] == "add_to_review_queue"
+    assert "Later" in entry["error"] and "pdfsum langfuse setup" in entry["error"]
+    api.queues[1].append("Later")
+    assert tracer.add_to_review_queue("t1") is True
 
 
-def _score(sid: str, value: str, at: datetime, **kw: Any) -> Any:
+def test_a_queue_that_was_replaced_is_looked_up_again() -> None:
+    api = FakeApi()
+    tracer = _with_api(api)
+    assert tracer.add_to_review_queue("t1") is True
+    api.add_error = RuntimeError("404 queue not found")
+    with capture_logs():
+        assert tracer.add_to_review_queue("t2") is False
+    api.add_error = None
+    assert tracer.add_to_review_queue("t2") is True
+    assert api.queue_lists == 4
+
+
+def _item(trace: str, minutes: int, kind: str = "TRACE") -> Any:
+    return SimpleNamespace(
+        object_id=trace, object_type=kind, created_at=NOW + timedelta(minutes=minutes)
+    )
+
+
+def test_queued_traces_reads_back_to_the_given_time() -> None:
+    api = FakeApi()
+    api.item_pages = [  # newest first, as Langfuse lists them
+        [_item("t4", 4), _item("s", 3, "SESSION")],
+        [_item("t2", 2), _item("t0", -1)],
+        [_item("t-old", -2)],
+    ]
+    assert _with_api(api).queued_traces(NOW) == {"t4", "t2", "t0"}
+    assert api.item_calls == 2
+
+
+def _score(sid: str, value: Any, minutes: int = 0, **kw: Any) -> Any:
+    at = NOW + timedelta(minutes=minutes)
     return SimpleNamespace(
         id=sid,
+        name=kw.get("name", "review_decision"),
         value=value,
         timestamp=at,
+        updated_at=at + timedelta(seconds=9),
+        source=kw.get("source", "API"),
         comment=kw.get("comment"),
         author_user_id=kw.get("author"),
         subject=kw.get("subject", SimpleNamespace(kind="trace", id=f"trace-{sid}")),
     )
 
 
-def test_review_decisions_are_paged_filtered_and_sorted() -> None:
-    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+def _page(*scores: Any, cursor: str | None = None) -> Any:
+    return SimpleNamespace(data=list(scores), meta=SimpleNamespace(cursor=cursor))
+
+
+def test_review_decisions_reads_every_page_and_judges_nothing() -> None:
     api = FakeApi()
+    session = SimpleNamespace(kind="session", id="s")
+    observation = SimpleNamespace(kind="observation", id="ob", trace_id="trace-o")
     api.score_pages = [
-        SimpleNamespace(
-            data=[
-                _score("b", "reject", now + timedelta(minutes=2), author="u1", comment="no"),
-                _score("x", "maybe", now),
-            ],
-            meta=SimpleNamespace(cursor="next"),
-        ),
-        SimpleNamespace(
-            data=[
-                _score("a", "approve", now),
-                _score("s", "approve", now, subject=SimpleNamespace(kind="session", id="s")),
-                _score(
-                    "o",
-                    "rerun",
-                    now + timedelta(minutes=1),
-                    subject=SimpleNamespace(kind="observation", id="ob", trace_id="trace-o"),
-                ),
-            ],
-            meta=SimpleNamespace(cursor=None),
-        ),
+        _page(_score("b", "reject", 2, author="u1", comment="no"), _score("x", 1.0), cursor="n"),
+        _page(_score("s", "approve", subject=session), _score("o", "rerun", subject=observation)),
     ]
-    with capture_logs() as logs:
-        found = _with_api(api).review_decisions_since(now)
+    found = _with_api(api).review_decisions(["t1", "t2"])
+    assert found is not None
     assert [(s.score_id, s.trace_id, s.value) for s in found] == [
-        ("a", "trace-a", "approve"),
-        ("o", "trace-o", "rerun"),
         ("b", "trace-b", "reject"),
+        ("x", "trace-x", "1.0"),
+        ("s", "", "approve"),
+        ("o", "trace-o", "rerun"),
     ]
-    assert (found[2].author, found[2].comment) == ("u1", "no") and found[0].author == ""
-    assert [c["cursor"] for c in api.score_calls] == [None, "next"]
-    assert all(c["name"] == "review_decision" for c in api.score_calls)
-    assert api.score_calls[0]["from_timestamp"] == now
-    assert [e["score_id"] for e in logs if e["event"] == "review_score_ignored"] == ["x", "s"]
+    assert (found[0].author, found[0].comment, found[0].name) == ("u1", "no", "review_decision")
+    assert [c["cursor"] for c in api.score_calls] == [None, "n"]
+    for call in api.score_calls:
+        assert (call["name"], call["trace_id"]) == ("review_decision", "t1,t2")
+        assert call["from_timestamp"] is None  # no clock can hide a decision
+
+
+@pytest.mark.parametrize(("source", "moved"), [("API", 0), ("ANNOTATION", 9)])
+def test_an_edit_in_the_web_page_moves_the_time_of_the_decision(source: str, moved: int) -> None:
+    api = FakeApi()
+    api.score_pages = [_page(_score("a", "approve", source=source))]
+    (score,) = _with_api(api).review_decisions(["t"]) or []
+    assert score.decided_at == NOW + timedelta(seconds=moved)
+    assert score.updated_at == NOW + timedelta(seconds=9)
+
+
+def test_a_read_that_breaks_half_way_gives_nothing() -> None:
+    """Half the scores could miss the newest decision, so they must not be used."""
+    api = FakeApi()
+    api.score_pages = [_page(_score("a", "approve"), cursor="n")]  # page two raises
+    with capture_logs() as logs:
+        assert _with_api(api).review_decisions(["t"]) is None
+    assert [e["op"] for e in logs] == ["review_decisions"]
+
+
+def test_review_decisions_since_is_limited_in_pages() -> None:
+    api = FakeApi()
+    api.score_pages = [_page(_score(str(n), "approve"), cursor="n") for n in range(50)]
+    found = _with_api(api).review_decisions_since(NOW)
+    assert len(found) == len(api.score_calls) == langfuse_tracer.SINCE_PAGES
+    assert api.score_calls[0]["from_timestamp"] == NOW
+    assert api.score_calls[0]["trace_id"] is None
 
 
 @pytest.mark.parametrize(
@@ -403,7 +476,16 @@ def test_review_decisions_are_paged_filtered_and_sorted() -> None:
 def test_score_types(value: Any, sent: Any, data_type: str) -> None:
     calls: list[dict[str, Any]] = []
     client: Any = SimpleNamespace(create_score=lambda **kw: calls.append(kw))
-    LangfuseTracer(client, review_queue="q").score(trace_id="t", name="n", value=value, comment="c")
+    LangfuseTracer(client, review_queue="q").score(
+        trace_id="t", name="n", value=value, comment="c", score_id="s"
+    )
     assert calls == [
-        {"trace_id": "t", "name": "n", "value": sent, "data_type": data_type, "comment": "c"}
+        {
+            "trace_id": "t",
+            "name": "n",
+            "value": sent,
+            "data_type": data_type,
+            "comment": "c",
+            "score_id": "s",
+        }
     ]

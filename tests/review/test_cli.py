@@ -2,10 +2,11 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 from tests.fixtures.pdfs import make_text_pdf
 from tests.pipeline.helpers import all_rows, names
 from typer.testing import CliRunner
@@ -16,9 +17,11 @@ from pdfsum.config import Settings
 from pdfsum.llm.base import LLMResult, Usage
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
-from pdfsum.pipeline.worker import LLMSummariser, Worker
-from pdfsum.review.service import apply_decision
+from pdfsum.pipeline.worker import LLMSummariser, Worker, fake_summarise
+from pdfsum.review.service import CLI_SCORE_PREFIX, apply_decision
 from pdfsum.summarise.schema import Summary
+from pdfsum.tracing import langfuse_tracer
+from pdfsum.tracing.tracer import NoopTracer, Tracer
 
 pytestmark = pytest.mark.integration
 
@@ -150,3 +153,63 @@ def test_rerun_clears_reviewer_fields_but_keeps_score_id(db: Engine, cli_env: Se
     assert row["review_state"] == "not_needed" and row["is_published"] is True
     assert (row["reviewed_by"], row["review_note"], row["reviewed_at"]) == (None, None, None)
     assert row["review_decision_score_id"] == "score-1"
+
+
+def test_approving_fake_output_is_refused_with_a_reason(db: Engine, cli_env: Settings) -> None:
+    make_text_pdf(cli_env.input_dir / "BHP_02791234.pdf", [SOURCE])
+    worker = Worker(cli_env, db, fake_summarise)
+    worker.tick()
+    assert worker.tick() == 1
+    doc_id = str(all_rows(db)[0]["id"])
+    out = runner.invoke(app, ["review", "approve", doc_id])
+    assert out.exit_code == 1 and "fake" in out.output and "never published" in out.output
+    assert all_rows(db)[0]["is_published"] is False
+    assert runner.invoke(app, ["review", "rerun", doc_id]).exit_code == 0
+
+
+class _Scores(NoopTracer):
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.seen: list[dict[str, Any]] = []
+        self.closed = False
+
+    def score(self, **kw: Any) -> None:
+        self.seen.append(kw)
+        if self.fail:
+            raise RuntimeError("langfuse is down")
+
+    def shutdown(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("decision", ["approve", "reject", "rerun"])
+def test_cli_decision_posts_score(
+    db: Engine, cli_env: Settings, monkeypatch: pytest.MonkeyPatch, decision: str, fail: bool
+) -> None:
+    _, doc_id = _hold_one(cli_env, db, FakeLLMClient([_result(BAD)]))
+    tracer = _Scores(fail)
+
+    def make(_settings: Settings) -> Tracer:
+        assert all_rows(db)[0]["review_state"] != "pending_review"  # committed already
+        return tracer
+
+    monkeypatch.setattr(langfuse_tracer, "make_tracer", make)
+    command = ["review", decision, str(doc_id), "--note", "why"]
+    with db.begin() as c:
+        c.execute(text("update documents set langfuse_trace_id = 'trace'"))
+
+    out = runner.invoke(app, command)
+
+    assert out.exit_code == 0, out.output
+    (sent,) = tracer.seen
+    assert sent.pop("score_id").startswith(CLI_SCORE_PREFIX)
+    assert sent == {
+        "trace_id": "trace",
+        "name": "review_decision",
+        "value": decision,
+        "comment": "why",
+    }
+    assert tracer.closed
+    assert runner.invoke(app, command).exit_code == 1  # not applied, so nothing is posted
+    assert len(tracer.seen) == 1

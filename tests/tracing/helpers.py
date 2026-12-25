@@ -57,6 +57,10 @@ class Recorder:
             span_exporter=self.exporter,
             should_export_span=is_langfuse_span,
         )
+        # Scores would be sent to the closed port, with retries that make every flush slow.
+        self.scores: list[dict[str, Any]] = []
+        client: Any = self.client
+        client.create_score = lambda **kw: self.scores.append(kw)
         self.tracer = LangfuseTracer(
             self.client, review_queue="Summary review", wait_seconds=wait_seconds
         )
