@@ -21,7 +21,7 @@ Last updated: 2026-12-25
 | 2. Summarisation | **Done; Gate 2 approved** by the user (2026-12-24) | Gate 2: real summaries look right |
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
-| 5. Evaluation | **In progress** (5.1 done, 5.2 next) | Gate 5: first Claude eval run |
+| 5. Evaluation | **In progress** (5.1 and 5.2 done, 5.3 next) | Gate 5: first Claude eval run |
 | 6. Release readiness | Not started | Gate 6: ready to run for real |
 
 ## Stage history
