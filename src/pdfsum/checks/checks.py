@@ -113,14 +113,20 @@ class _SourceValues(NamedTuple):
 
     values: set[Decimal]
     """Every reading of every figure (a bare "m" may be metres or millions)."""
+    cps: set[Decimal]
+    """Figures written with cps, cpu or the cent sign, as they stand: 14 for "14.0 cps"."""
     bare_cents: set[Decimal]
-    """Numbers without any mark, from pages that name a cents unit: "Dividend (cps) 14.0"."""
+    """Numbers without any mark, from pages that name a cents unit: "Dividend (cents) 14.0"."""
 
     def readings(self, figure: Figure) -> list[tuple[Decimal, set[Decimal]]]:
-        """What to look for, and where. A figure in cents may also be a bare number of cents."""
+        """The values a summary's figure may have, each with the source values to look in."""
         found_as = [(figure.value, self.values)]
+        if figure.plain is not None:
+            found_as += [(figure.plain, self.values), (figure.plain, self.cps)]
         if figure.in_cents:
             found_as.append((figure.value * 100, self.bare_cents))
+            if figure.bracketed:  # "14.0 cents (13.0 cents)": last period's, or a loss
+                found_as += [(-value, pool) for value, pool in found_as]
         return found_as
 
 
@@ -130,13 +136,17 @@ def _page_values(text: str) -> _SourceValues:
     for figure in figures:
         values.add(figure.value)
         values.update(figure.other)
-    bare = {figure.value for figure in figures if figure.bare}
-    return _SourceValues(values, bare if names_cents_unit(text) else set())
+    return _SourceValues(
+        values,
+        {figure.plain for figure in figures if figure.in_cents and figure.plain is not None},
+        {figure.value for figure in figures if figure.bare} if names_cents_unit(text) else set(),
+    )
 
 
 def _join(pages: Sequence[_SourceValues]) -> _SourceValues:
     return _SourceValues(
         set().union(*(page.values for page in pages)),
+        set().union(*(page.cps for page in pages)),
         set().union(*(page.bare_cents for page in pages)),
     )
 

@@ -76,7 +76,7 @@ _FIGURE = re.compile(
     (?:
         (?P<scale>{_SCALE})
       | (?P<pct>\s?%|\s?per\s?cent\b|\s?percent\b)
-      | (?P<cents>c\b|\s?(?:cents?|cps|cpu)\b|\s?¢(?!\w))
+      | (?P<cents>c\b|\s?cents?\b|(?P<cps>\s?(?:cps|cpu)\b|\s?¢(?!\w)))
     )?
     (?P<close>\s*\)(?P<scale2>{_SCALE})?)?
     """,
@@ -91,18 +91,23 @@ _SINGLE_LETTER_SCALES = {"k", "m", "b"}
 # A page that names a cents unit: a table often has it in the heading, "Dividend (cps) 14.0".
 # A lone "c" is too common to count, and "per cent" is not a cents unit.
 _CENTS_UNIT = re.compile(r"(?<![^\W\d_])(?:cents|cps|cpu)\b|¢", re.IGNORECASE)
-# Marks that `_FIGURE` leaves outside its match, but that still show a number is not bare. The
-# spacing is looser than in `_FIGURE`, and the unit may be on the other end of a range.
-_UNIT_AFTER = rf"(?:\s*|-)(?:%|per\s*cent\b|percent\b|(?:{_SCALE_WORDS}|[kmb])\b)"
-_RANGE = r"(?:[-\u2013\u2014]|\s+(?:[-\u2013\u2014]|to)\s+)"
+# Marks that `_FIGURE` leaves outside its match, but that still show a number is not bare: extra
+# spaces (never a line break: what follows is another row), a currency after the number, or a
+# unit on the other end of a range.
+_GAP = r"[ \t]"
+_UNIT_AFTER = (
+    rf"(?:{_GAP}*|-)(?:%|per{_GAP}*cent\b|percent\b|(?:{_SCALE_WORDS}|trillion|[kmb])\b"
+    rf"|(?-i:(?:{_CODES})\b)|(?:[a-z]+{_GAP}+)?dollars?\b)"
+)
+_RANGE = rf"(?:[-\u2013\u2014]|{_GAP}+(?:[-\u2013\u2014]|to|and){_GAP}+)"
 _NOT_BARE_AFTER = re.compile(
     rf"{_UNIT_AFTER}|{_RANGE}(?:{_NUMBER}){_UNIT_AFTER}"
     r"|(?!(?:c|cents?|cps|cpu)\b)[^\W\d_]",  # a unit written onto the number: "14kt"
     re.IGNORECASE,
 )
-_CURRENCY_BEFORE = re.compile(rf"{_CURRENCY}\s*", re.IGNORECASE)
+_CURRENCY_BEFORE = re.compile(rf"{_CURRENCY}{_GAP}*", re.IGNORECASE)
 _CURRENCY_RANGE_BEFORE = re.compile(
-    rf"{_CURRENCY}\s*(?:{_NUMBER})(?:{_SCALE})?{_RANGE}", re.IGNORECASE
+    rf"{_CURRENCY}{_GAP}*(?:{_NUMBER})(?:{_SCALE})?{_RANGE}", re.IGNORECASE
 )
 
 
@@ -112,7 +117,11 @@ class Figure(NamedTuple):
     start: int  # where it starts in the text
     other: tuple[Decimal, ...] = ()  # other readings, when "m" could mean metres or millions
     in_cents: bool = False  # written in cents, with no currency mark
+    bracketed: bool = False  # negative only because of its brackets: "(3.4)", "(3.4 cents)"
     bare: bool = False  # no currency mark, scale, percent or cents unit
+    # The number as it stands, when it has no mark or only cps, cpu or the cent sign: "14.0 cps"
+    # is 0.14, and 14 here, because a summary and a table may give the unit once or not at all.
+    plain: Decimal | None = None
 
 
 def _canonical(value: Decimal) -> Decimal:
@@ -164,20 +173,30 @@ def extract_figures(text: str) -> list[Figure]:
     figures: list[Figure] = []
     for match in _FIGURE.finditer(cleaned):
         number = match.group("num")
+        cps = bool(match.group("cps"))
         currency = bool(match.group("cur1") or match.group("cur2"))
-        scale_text = match.group("scale") or match.group("scale2")
+        scale_text = match.group("scale") or (None if cps else match.group("scale2"))
         scale_end = match.end("scale") if match.group("scale") else match.end("scale2")
         cents = match.group("cents")
         percent = match.group("pct")
         # Accounting style only: the bracket must hold just the number, "(3.4)". A bracket that
         # starts with a currency mark or a word is an aside, "(XOF 14.25 billion)".
         brackets = bool(match.group("open") and match.group("close") and not match.group("cur2"))
+        if cps and currency:  # "in AUD (14.0 cps)" is an aside too
+            brackets = False
         negative = bool(match.group("neg")) or brackets
         marked = bool(currency or scale_text or cents or percent)
-        plain = not (marked or brackets or negative)
-        if plain and re.fullmatch(r"\d{4}", number) and _MIN_YEAR <= int(number) <= _MAX_YEAR:
+        # With cps, only a minus sign makes the plain number negative: "14.0 cps (13.0 cps)".
+        minus = bool(match.group("neg")) or (brackets and not cps)
+        has_plain = cps and not currency or not marked
+        if (
+            has_plain
+            and not minus
+            and re.fullmatch(r"\d{4}", number)
+            and _MIN_YEAR <= int(number) <= _MAX_YEAR
+        ):
             continue
-        value = Decimal(number.replace(",", ""))
+        value = written = Decimal(number.replace(",", ""))
         multiplier, other = _scale_of(cleaned, scale_text, scale_end, currency)
         others: list[Decimal] = []
         if multiplier:
@@ -185,7 +204,7 @@ def extract_figures(text: str) -> list[Figure]:
         elif cents and not currency:
             value /= _HUNDRED
         if other is not None:
-            others.append(Decimal(number.replace(",", "")) * other)
+            others.append(written * other)
         sign = -1 if negative else 1
         figures.append(
             Figure(
@@ -194,9 +213,11 @@ def extract_figures(text: str) -> list[Figure]:
                 match.start("num"),
                 tuple(_canonical(o * sign) for o in others),
                 in_cents=bool(cents) and not currency,
+                bracketed=brackets and not match.group("neg"),
                 bare=not marked
                 and match.start() not in after_currency
                 and not _NOT_BARE_AFTER.match(cleaned, match.end()),
+                plain=_canonical(-written if minus else written) if has_plain else None,
             )
         )
     return figures

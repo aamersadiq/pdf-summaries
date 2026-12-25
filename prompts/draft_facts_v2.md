@@ -17,6 +17,7 @@ The block between the `----- BEGIN LIMITS -----` and `----- END LIMITS -----` li
 - `figures`: only the numbers and dates a reader needs for that point. Usually one or two, three at most; a date counts as one. Copy each exactly as the PDF writes it, with its currency, unit or scale (for example `$25.0m`, `12%`, `1.8 g/t`). Do not round or convert. Empty if the fact has no number.
 - Do not list last period's figure, the constant-currency version, or the margin next to the amount, unless that is itself the news. Give a change as the amount and the percentage.
 - The sentence must not contain a number that is not in `figures`, and this includes dates. If a number is not worth listing, leave it out of the sentence too. A summary is marked as missing the fact if any one of its figures is absent, so each extra figure makes a good summary look wrong.
+- A period label such as `FY26` is not a figure. It may be in the sentence; do not list it in `figures`.
 - Take each figure from the right row, column and period of a table. When the PDF restates an earlier figure, use the current one.
 - `id`: a short unique name in lower case, such as `amount` or `issue-price`.
 

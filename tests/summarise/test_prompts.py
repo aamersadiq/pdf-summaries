@@ -41,6 +41,7 @@ def test_draft_prompt_v2_asks_for_small_facts() -> None:
         "Most important first",
         "max_must_include",
         "invented",
+        "A period label such as `FY26` is not a figure",
     ):
         assert phrase in text, phrase
 
