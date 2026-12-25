@@ -24,7 +24,7 @@ from pdfsum.evals.commands import (
     stop,
 )
 from pdfsum.evals.gate import GATE_PROVIDER
-from pdfsum.evals.interrupt import sigterm_like_ctrl_c
+from pdfsum.evals.interrupt import HOW_TO_STOP, sigterm_like_ctrl_c
 from pdfsum.evals.report import REPORTS_DIR, verdict
 from pdfsum.evals.run import EvalRun, problems_before, run_eval, usual_calls
 from pdfsum.evals.thresholds import Thresholds, ThresholdsError, load_thresholds
@@ -126,6 +126,7 @@ def run(
         if problems:
             raise stop("\n".join([*problems, "Nothing was run. Correct this first."]))
         _announce(settings, models, cases, thresholds, limit)
+        typer.echo(HOW_TO_STOP)
 
         # Imported here: loading the Langfuse SDK is slow, and the healthcheck runs every 15 s.
         from pdfsum.tracing.langfuse_tracer import make_tracer

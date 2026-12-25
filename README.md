@@ -44,6 +44,8 @@ Why `--profile "*"`: `down -v` only removes the volumes of services in the profi
 
 If the dev container is running, plain `docker compose down` stops everything else but leaves the dev container and the network (it says "Resource is still in use"). Add `--remove-orphans` to stop the dev container as well.
 
+`docker compose stop` and `docker compose down` do not stop an `eval run` or `draft-facts` in progress. Stop that first: [The test set](#the-test-set), step 5.
+
 ## The worker
 
 The `worker` service runs `pdfsum run`. Other commands run in the same image:
@@ -137,7 +139,18 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker compose run --rm eval run --provider anthropic   # paid, Claude
    ```
 
-   It prints the models and the usual number of calls first. A paid run makes no more calls once US$20 is spent; `--max-cost-usd 5` sets another limit. Calls already under way still finish, so it can end a little above that. Stopping it (Ctrl+C or `docker compose stop`) keeps the record of the calls that ended; the run then shows as unfinished. The result, with the reasons, is in `evals/reports/<run>.md`. The exit code is 0 for passed and 1 for anything else. To pass, at least 30 cases need a checked answer key; the limits are in `config/eval_thresholds.yaml`.
+   It prints the models and the usual number of calls first. A paid run makes no more calls once US$20 is spent; `--max-cost-usd 5` sets another limit. Calls already under way still finish, so it can end a little above that. The result, with the reasons, is in `evals/reports/<run>.md`. The exit code is 0 for passed and 1 for anything else. To pass, at least 30 cases need a checked answer key; the limits are in `config/eval_thresholds.yaml`.
+
+   **To stop a run** (or `draft-facts`), press Ctrl+C in its window. From another window, find its container and stop it by name:
+
+   ```powershell
+   docker ps --filter "name=pdfsum-eval-run"
+   docker stop <name>
+   ```
+
+   The calls that ended stay recorded, and the run shows as unfinished.
+
+   > **Warning:** `docker compose stop` and `docker compose down` do not stop a run in progress. They stop the database under it while it goes on calling the model, so the cost of its current case is not recorded. Stop the run first.
 
 6. **Accept a run** that passed. Later runs are compared with it:
 

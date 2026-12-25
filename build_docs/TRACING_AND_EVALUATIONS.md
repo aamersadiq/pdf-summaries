@@ -325,7 +325,9 @@ must_not_include:          # known traps
 
 **Cost record.** Every call is an `llm_calls` row with the `test_case_id` and `eval_run_id`, written as soon as its case ends. If that fails, the run says so with the tokens and cost, stops, and fails.
 
-**Stopping it by hand.** Ctrl+C and `docker compose stop` or `down` (SIGTERM) do the same, for `eval run` and `eval draft-facts`: the calls of the current case that have ended are saved, and the run shows as unfinished. A call that is under way at that moment gets no row in `llm_calls`, although it may be paid for.
+**Stopping it by hand.** Press Ctrl+C in its window, or find its container with `docker ps --filter "name=pdfsum-eval-run"` and run `docker stop <name>` (SIGTERM). Both do the same, for `eval run` and `eval draft-facts`, which print how to stop them at the start: the calls of the current case that have ended are saved, and the run shows as unfinished. A call that is under way at that moment gets no row in `llm_calls`, although it may be paid for.
+
+`docker compose stop` and `docker compose down` **do not stop a run in progress**: Compose leaves the one-off containers of `docker compose run` alone. They do stop Postgres, so the run goes on calling the model until its next save fails, and that case's cost is only shown on its screen and in its log. Stop the run first.
 
 **How coverage is graded.** The judge sees only the summary and the facts, not the PDF. A fact is present only if the summary gives its meaning and all its listed figures. The judge's answer is checked, not trusted: an unknown id, or a fact marked both present and missing, is a schema error; a fact it doesn't mention counts as missing. Code works out `coverage` as present ÷ number of `must_include` facts.
 
@@ -342,7 +344,7 @@ must_not_include:          # known traps
 | Cases run | every case of the manifest |
 | Provider | anthropic, for summaries and judge: **only Claude runs can pass** |
 
-A measure with nothing to measure counts as a fail, never as a pass. The limits file is read strictly: a missing, misspelt, repeated, wrongly typed or out-of-range limit stops the command. The manifest may list each PDF (by SHA-256) only once. A local run ends as "TRIAL RUN (cannot pass: only Claude runs count)", with all measures shown.
+A measure with nothing to measure counts as a fail, never as a pass. The limits file is read strictly: a missing, misspelt, repeated, wrongly typed or out-of-range limit, or a YAML merge (`<<`), stops the command. The manifest may list each PDF (by SHA-256) only once. A local run ends as "TRIAL RUN (cannot pass: only Claude runs count)", with all measures shown.
 
 **Comparing with the last accepted run.** Only on cases that both runs measured, with a checked answer key and the same PDF and facts (by hash), and only if the judge model and judge prompt version are the same. Otherwise the comparison is left out and the report says why. Cases that counted in the accepted run and were not compared this time are named in the report and on screen, each with the reason: removed from the test set, PDF changed, answer key changed or gone, no longer reviewed, or not fully measured. This does not fail the run; look at the list before accepting it, because a run can also get better by losing its hard cases. "Every measure" includes the lowest faithfulness: as it is a whole number, one mark lower on the worst shared case fails.
 
@@ -484,7 +486,8 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | Review queue missing | Logged at each sync; held summaries are queued once it exists |
 | Langfuse down, failing or hanging during `eval run` | The run finishes with the same result, at most about 12 s later; results go to Postgres and the report; `langfuse_unavailable` is logged |
 | Spending limit reached, or a cost that cannot be recorded, during `eval run` | No more calls are made; the run is recorded as failed and incomplete |
-| `eval run` interrupted (Ctrl+C, `docker compose stop`) | The calls that ended are saved; the run shows as unfinished and can never be accepted |
+| `eval run` interrupted (Ctrl+C, `docker stop <container>`) | The calls that ended are saved; the run shows as unfinished and can never be accepted |
+| `docker compose stop` or `down` during `eval run` or `draft-facts` | The run is not stopped, but its database is: it stops at its next save, and the cost of that case is not in `llm_calls` (`COST NOT RECORDED` is printed). Stop the run first (§3.4) |
 | The result of `eval run` cannot be saved | The same, and the run says so |
 | Judge call fails (online) | Retried later; the document is unaffected |
 | Judge call fails (eval run) | That case is marked `error`; the run fails the gate (it can't pass with missing cases) |

@@ -247,14 +247,23 @@ BASE = (ROOT / "config" / "eval_thresholds.yaml").read_text(encoding="utf-8")
         BASE.replace("  avg_coverage: 0.02", "  avg_coverage: 0.02\n  avg_coverage: 1"),
         BASE + "\navg_faithfulness: 1\n",
         BASE + "\n'avg_faithfulness': 1\n",
+        BASE.replace("avg_coverage: 0.85", "<<: {avg_coverage: 0.85, avg_coverage: 0.0}"),
+        BASE.replace("avg_coverage: 0.85", "<<: {avg_coverage: 0.85}"),
+        BASE + "\n[1, 2]: 3\n",
+        BASE + "\n? {a: 1}\n: 3\n",
+        BASE.replace("max_cost_usd: 20", "max_cost_usd: " + "9" * 5000),
+        BASE.replace("max_cost_usd: 20", "max_cost_usd: " + "9" * 400),
+        BASE.replace("max_cost_usd: 20", "max_cost_usd: !!timestamp x"),
+        BASE.replace("max_cost_usd: 20", "max_cost_usd: " + "[" * 5000),
     ],
 )
 def test_a_wrong_thresholds_file_is_refused(tmp_path: Path, text: str) -> None:
     assert text != BASE  # the change was made
     path = tmp_path / "t.yaml"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ThresholdsError, match=r"t\.yaml"):
+    with pytest.raises(ThresholdsError, match=r"t\.yaml") as info:
         load_thresholds(path)
+    assert len(str(info.value)) < 1500  # to be read by a person
 
 
 def test_a_missing_thresholds_file_is_refused(tmp_path: Path) -> None:

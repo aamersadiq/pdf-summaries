@@ -1,7 +1,9 @@
 """Stopping a paid command without losing the record of what it has paid for.
 
-``docker compose stop`` and ``down`` send SIGTERM and kill the process 10 seconds later. The
-commands treat it like Ctrl+C: ``KeyboardInterrupt`` in the main thread.
+The commands run in a one-off container (``docker compose run --rm eval ...``). Ctrl+C in its window
+arrives as SIGINT. ``docker stop <container>`` sends SIGTERM, and kills the process 10 seconds
+later; it is treated like Ctrl+C: ``KeyboardInterrupt`` in the main thread. ``docker compose stop``
+and ``down`` do not reach a one-off container.
 """
 
 import signal
@@ -10,6 +12,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import FrameType
 from typing import Any
+
+HOW_TO_STOP = (
+    "To stop it, press Ctrl+C: the calls that ended stay recorded. "
+    "`docker compose stop` does not stop it."
+)
+"""Printed by the commands before their first call."""
 
 
 @contextmanager

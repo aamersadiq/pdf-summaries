@@ -46,28 +46,35 @@ class Thresholds(_Strict):
 
 
 class _StrictLoader(yaml.SafeLoader):
-    """Safe YAML without repeated keys and without numbers that read as something else."""
+    """Safe YAML without repeated keys, merges and numbers that read as something else."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen = set()
         for key, _ in node.value:
-            if key.value in seen:
-                raise yaml.constructor.ConstructorError(
-                    None, None, f"{key.value!r} is there more than once", key.start_mark
-                )
-            if isinstance(key, yaml.ScalarNode):
-                seen.add(key.value)
+            problem = None
+            if not isinstance(key, yaml.ScalarNode):
+                problem = "a limit's name must be a word"
+            elif key.value == "<<":  # it could bring in a limit a second time
+                problem = "'<<' (a YAML merge) is not allowed here"
+            elif key.value in seen:
+                problem = f"{key.value!r} is there more than once"
+            if problem is not None:
+                raise yaml.constructor.ConstructorError(None, None, problem, key.start_mark)
+            seen.add(key.value)
         return super().construct_mapping(node, deep=deep)
 
     def plain_number(self, node: yaml.ScalarNode) -> int | float:
         if not _PLAIN_NUMBER.fullmatch(node.value):
             raise yaml.constructor.ConstructorError(
-                None, None, f"{node.value!r} is not a plain number like 30 or 0.85", node.start_mark
+                None,
+                None,
+                f"{node.value[:40]!r} is not a plain number like 30 or 0.85",
+                node.start_mark,
             )
         return float(node.value) if "." in node.value else int(node.value)
 
 
-_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?")
+_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,8})(\.[0-9]{1,15})?")
 for _kind in ("int", "float"):
     _StrictLoader.add_constructor(f"tag:yaml.org,2002:{_kind}", _StrictLoader.plain_number)
 
@@ -76,11 +83,13 @@ def load_thresholds(path: Path) -> Thresholds:
     try:
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
         return Thresholds.model_validate(data)
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise ThresholdsError(f"{path} cannot be read: {exc}") from exc
     except ValidationError as exc:
         problems = "; ".join(
             f"{'.'.join(str(part) for part in e['loc']) or 'the file'}: {e['msg']}"
             for e in exc.errors()
         )
         raise ThresholdsError(f"{path}: {problems}") from exc
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ThresholdsError(f"{path} cannot be read: {exc}") from exc
+    except Exception as exc:  # PyYAML lets several of its own errors out on odd input
+        raise ThresholdsError(f"{path} is not usable YAML ({type(exc).__name__}).") from exc

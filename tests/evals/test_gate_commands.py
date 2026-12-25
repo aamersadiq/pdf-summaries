@@ -331,3 +331,20 @@ def test_a_reviewed_case_that_dropped_out_is_named_on_screen(
     result = _eval("run", "--provider", "anthropic")
     assert result.exit_code == 0, result.output  # nothing fails, so it has to be said
     assert "- results-002: it no longer has an answer key" in result.output
+
+
+@pytest.mark.integration
+def test_the_commands_say_how_to_stop_them(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the first call: `docker compose stop`, the obvious guess, does not stop them."""
+    models = h.good_models(1, provider="ollama")
+    _use(monkeypatch, models)
+    before = _eval("run").output.split("Run v1-")[0]
+    assert "press Ctrl+C" in before and "`docker compose stop` does not stop it" in before
+
+    (project / "evals" / "cases" / "results-001" / "facts.yaml").unlink()
+    client = h.ScriptedModels([], [h.bad_answer()] * 2, provider="ollama").judge
+    monkeypatch.setattr("pdfsum.evals.commands.make_llm_client", lambda *_: (client, h.OPUS))
+    before = _eval("draft-facts").output.split("results-001: failed")[0]
+    assert "press Ctrl+C" in before and "`docker compose stop` does not stop it" in before

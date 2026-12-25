@@ -190,7 +190,8 @@ services:
 
   # `docker compose run --rm eval <command>`: the offline test set (`pdfsum eval ...`: add,
   # draft-facts, sync-dataset, run, runs, accept). One-shot and behind a profile, so a plain
-  # `up` never starts it.
+  # `up` never starts it, and `stop` and `down` do not stop a run in progress: use Ctrl+C, or
+  # `docker stop <its container>`.
   # ./evals is the manifest and answer keys (in git); the dataset folder holds the PDFs.
   eval:
     <<: *app-image
