@@ -222,3 +222,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `presentation-002` (renewal options, the accounting explanation and the IC3SW capex range removed). Reviewed: 21 of 33.
 - 2026-12-26: **User approved** the answer key `exploration-002` (facts 2, 3, 5 and 7 shortened). Reviewed: 22 of 33.
 - 2026-12-26: **User approved** the answer key `exploration-005` (geology, sample count and grant removed, facts 3, 5 and 8 shortened, old "not found" note deleted). Reviewed: 23 of 33.
+- 2026-12-26: **User approved** the answer key `exploration-001` (fact 3 shortened, sample counts, old core and "no new results" removed, first must-not line reworded because the PDF is unclear). Reviewed: 24 of 33.
