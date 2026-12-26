@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build (Phase 4)**
+**Current stage: Build (Phase 5)**
 
 Last updated: 2026-12-26
 
@@ -21,7 +21,7 @@ Last updated: 2026-12-26
 | 2. Summarisation | **Done; Gate 2 approved** by the user (2026-12-24) | Gate 2: real summaries look right |
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
-| 5. Evaluation | **In progress** (5.1–5.4 built, reviewed and rolled out; Gate 5 open: 33 test PDFs in, all 33 answer keys drafted, none checked by a person; no Claude eval run yet) | Gate 5: first Claude eval run |
+| 5. Evaluation | **In progress** (5.1–5.6 built, reviewed and rolled out; Gate 5 open: 33 test PDFs in, all 33 answer keys approved by the user; no Claude eval run yet) | Gate 5: first Claude eval run |
 | 6. Release readiness | Not started | Gate 6: ready to run for real |
 
 ## Stage history
