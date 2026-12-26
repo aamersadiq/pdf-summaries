@@ -358,6 +358,7 @@ def test_eval_service_is_one_shot_and_opt_in() -> None:
     assert service["command"] == ["--help"]
     assert service["volumes"] == EVAL_MOUNTS
     assert "ports" not in service
+    assert service["init"] is True  # a stop in the first seconds is heard too
     assert _environment(service) == _environment(_services()["worker"])
     assert service["depends_on"] == {
         "postgres": {"condition": "service_healthy"},

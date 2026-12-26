@@ -34,7 +34,7 @@ from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
 from pdfsum.db.evals import save_check_results
-from pdfsum.db.llm_calls import record_calls
+from pdfsum.db.llm_calls import record_calls, unrecorded
 from pdfsum.db.schema import DocStatus, ReviewState
 from pdfsum.evals.online import Judge, judge_next, should_judge
 from pdfsum.limits import LOCK_RENEW_SECONDS
@@ -741,7 +741,9 @@ class Worker:
                     conn, claimed.id, calls, self.settings.prompt_version, self._prices
                 )
         except Exception:
-            log.exception("llm_calls_not_recorded", stage="record", calls=len(calls))
+            log.exception(
+                "llm_calls_not_recorded", stage="record", **unrecorded(calls, self._prices)
+            )
             return
         log.info(
             "llm_calls_recorded",
@@ -977,7 +979,11 @@ class Worker:
                     except Exception:
                         # Refused, not unreachable (then the commit fails too): the document must
                         # not stay locked for it.
-                        log.exception("llm_calls_not_recorded", stage="record", calls=len(calls))
+                        log.exception(
+                            "llm_calls_not_recorded",
+                            stage="record",
+                            **unrecorded(calls, self._prices),
+                        )
         except LostClaim:
             raise
         except Exception as exc:
@@ -990,6 +996,10 @@ class Worker:
                 reason=error,
                 error=_db_error(exc),
             )
+            if calls:
+                log.error(
+                    "llm_calls_not_recorded", stage="record", **unrecorded(calls, self._prices)
+                )
             raise
         trace.finish(outcome, error=error)
         if stopped:

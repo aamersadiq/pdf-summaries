@@ -307,3 +307,30 @@ def test_reconcile_registers_an_identical_file_newer_than_the_target(
     )
     _reconcile(db, folders)
     assert src.exists()  # left for the scan, which records it
+
+
+@pytest.mark.parametrize("status", ["success", "failed"])
+@pytest.mark.parametrize("found_in", ["processed", "failed"])
+def test_reconcile_files_a_found_pdf_by_the_row_s_status(
+    db: Engine, folders: Settings, status: str, found_in: str
+) -> None:
+    """The row names a file in input/ that is gone. The PDF is in one of the two final folders,
+    and it must never go back to input/, where it would be registered again."""
+    doc_id = uuid.uuid4()
+    name = f"{doc_id}_a.pdf"
+    found = (folders.processed_dir if found_in == "processed" else folders.failed_dir) / name
+    found.write_bytes(b"pdf")
+    _add(
+        db,
+        id=doc_id,
+        status=status,
+        asx_announcement_id="02791234",
+        file_path=str(folders.input_dir / "a.pdf"),
+        content_sha256=sha256_file(found),
+    )
+    assert _reconcile(db, folders) == 1
+    right = (folders.processed_dir if status == "success" else folders.failed_dir) / name
+    assert doc_row(db, doc_id)["file_path"] == str(right)
+    assert right.read_bytes() == b"pdf" and names(folders.input_dir) == []
+    assert len(names(folders.processed_dir)) + len(names(folders.failed_dir)) == 1
+    assert _reconcile(db, folders) == 0

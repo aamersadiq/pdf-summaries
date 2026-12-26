@@ -68,35 +68,43 @@ def _point_at(conn: Connection, document_id: UUID, path: Path) -> None:
 def complete_move(conn: Connection, document_id: UUID, src: Path, dest_dir: Path) -> Path | None:
     """Move ``src`` into ``dest_dir``. The row must already name the target.
 
-    Returns the new path, or None if the file stayed where it was. Then the row is pointed
-    back at ``src``, so it still says where the file really is, and the error is logged.
+    Returns the new path, also if another process has made this very move already, or None if
+    the file stayed where it was. Then the row is pointed back at ``src``, so it still says
+    where the file really is, and the error is logged.
     """
     target = target_path(src, dest_dir, document_id)
     try:
         return move_into(src, dest_dir, document_id)
-    except FileExistsError:
-        if _is_same_content(src, target):
+    except OSError as exc:
+        if _moved_already(src, target):
+            log.info("move_already_made", document_id=str(document_id), target=str(target))
+            return target
+        blocked = isinstance(exc, FileExistsError)
+        if blocked and _is_same_content(src, target):
             # The copy fallback finished but the process died before removing the source.
             src.unlink(missing_ok=True)
             log.info("move_finished", document_id=str(document_id), target=str(target))
             return target
         log.error(
-            "move_blocked",
+            "move_blocked" if blocked else "move_failed",
             document_id=str(document_id),
             source=str(src),
             target=str(target),
-            hint=_CLEAR_HINT,
-        )
-    except OSError as exc:
-        log.error(
-            "move_failed",
-            document_id=str(document_id),
-            source=str(src),
-            target=str(target),
-            error=str(exc),
+            **({"hint": _CLEAR_HINT} if blocked else {"error": str(exc)}),
         )
     _point_at(conn, document_id, src)
     return None
+
+
+def _moved_already(src: Path, target: Path) -> bool:
+    """True if ``src`` is gone and ``target``, whose name holds the document's id, is there.
+
+    A move removes its source last, so the target is then complete.
+    """
+    try:
+        return not src.exists() and target.is_file()
+    except OSError:
+        return False
 
 
 def _existed_before(src: Path, target: Path) -> bool:
@@ -241,8 +249,10 @@ def _repair_missing(conn: Connection, settings: Settings) -> int:
                 status=str(row.status),
             )
             continue
-        if row.status in repo.TERMINAL:
-            if complete_move(conn, row.id, found, recorded.parent) is not None:
+        # Where the file belongs, whatever folder the row names: that may be ``input/``.
+        dest = destination(settings, row.status)
+        if row.status in repo.TERMINAL and not _same_folder(found.parent, dest):
+            if move_recorded(conn, row.id, found, dest) is not None:
                 repaired += 1
         else:
             _point_at(conn, row.id, found)

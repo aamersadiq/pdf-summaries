@@ -6,7 +6,7 @@ Postgres is the record of every call (tokens, cost, latency, errors). Langfuse o
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any, NamedTuple
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import Connection, Engine, insert, select, update
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
@@ -46,6 +46,7 @@ def call_row(call: CallRecord, prompt_version: str, prices: Prices) -> dict[str,
         cost = cost_usd(model, usage, prices, provider=used.provider)
     first, last = call.page_range or (None, None)
     return {
+        "id": call.row_id or uuid4(),
         "kind": call.kind,
         "section_index": call.section_index,
         "page_range": None if first is None else f"{first}-{last}",
@@ -70,6 +71,26 @@ def spend(rows: Sequence[Mapping[str, Any]]) -> Spend:
         sum(row["output_tokens"] for row in rows),
         sum((row["cost_usd"] for row in rows), Decimal("0")),
     )
+
+
+def unrecorded(calls: Sequence[CallRecord], prices: Prices) -> dict[str, Any]:
+    """What calls without ``llm_calls`` rows used, as fields of the ``llm_calls_not_recorded`` log
+    line, so that the spend can still be found."""
+    lost = spend([call_row(call, "", prices) for call in calls])
+    return {
+        "calls": len(calls),
+        "input_tokens": lost.input_tokens,
+        "output_tokens": lost.output_tokens,
+        "cost_usd": str(lost.cost_usd),
+    }
+
+
+def is_recorded(conn: Connection, call: CallRecord) -> bool:
+    """Whether this very call (by its ``row_id``) has its row."""
+    if call.row_id is None:
+        return False
+    found = conn.execute(select(llm_calls.c.id).where(llm_calls.c.id == call.row_id)).first()
+    return found is not None
 
 
 def record_calls(

@@ -16,9 +16,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, NamedTuple
+from uuid import uuid4
 
 import structlog
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine, Row
 
 from pdfsum.config import Settings
 from pdfsum.db.evals import save_grade
@@ -31,7 +32,7 @@ from pdfsum.db.judging import (
     lock_claimed,
     try_again,
 )
-from pdfsum.db.llm_calls import record_calls
+from pdfsum.db.llm_calls import is_recorded, record_calls, unrecorded
 from pdfsum.db.schema import ReviewState
 from pdfsum.evals.judge import Faithfulness, judge_faithfulness
 from pdfsum.evals.judge_call import call_judge, shorten
@@ -182,7 +183,9 @@ class _Answer(NamedTuple):
     reason: str = ""
     permanent: bool = False
     call: CallRecord | None = None
-    """The model call, if one was made. A failed one may have been paid for too."""
+    """The model call, if one was made. A failed one may have been paid for too. Its ``row_id``
+    tells later whether a save whose answer was lost was applied: all of a save is one
+    transaction."""
     stopped: bool = False
     """The worker had to stop before the call, or cut it: this was no attempt."""
 
@@ -234,20 +237,19 @@ def _ask(
         prices=judge.prices,
         allow=allow,
     )
+    call = None if done.record is None else done.record._replace(row_id=uuid4())
     if done.result is not None:
-        return _Answer(grade=done.result.parsed, call=done.record)
+        return _Answer(grade=done.result.parsed, call=call)
     error = done.error
     if isinstance(error, _Stopping):
         return _Answer(stopped=True)
     if isinstance(error, CallStopped):
-        return _Answer(stopped=True, call=done.record)
+        return _Answer(stopped=True, call=call)
     if isinstance(error, PermanentLLMError):
-        return _Answer(reason=shorten(error.reason, _MAX_REASON), permanent=True, call=done.record)
+        return _Answer(reason=shorten(error.reason, _MAX_REASON), permanent=True, call=call)
     if not isinstance(error, TransientLLMError | SchemaError):
         log.error("judge_crashed", stage="judge", exc_info=error)
-    return _Answer(
-        reason=shorten(f"{type(error).__name__}: {error}", _MAX_REASON), call=done.record
-    )
+    return _Answer(reason=shorten(f"{type(error).__name__}: {error}", _MAX_REASON), call=call)
 
 
 # --- the database ---
@@ -257,6 +259,8 @@ class _Stored(NamedTuple):
     outcome: Literal["graded", "again", "not_graded", "summary_changed", "stopped"]
     reason: str = ""
     taken_down: bool = False
+    review_state: str | None = None
+    """What it was when the grade came. None if the document has changed."""
 
 
 def _judged_by(judge: Judge, settings: Settings) -> dict[str, Any]:
@@ -271,12 +275,28 @@ def _store_or_retry(
     engine: Engine, judge: Judge, settings: Settings, claim: JudgeClaim, answer: _Answer
 ) -> _Stored:
     """Store the answer; if that fails, once more, because the grade was paid for and may be a
-    low one. If the database refuses it again, the attempt has failed: never a pass."""
+    low one. If the database refuses it again, the attempt has failed: never a pass.
+
+    A save that seemed to fail may have been applied, with only its answer lost. So each later
+    write first looks for this attempt's call: if it is there, that save counts.
+    """
     score = answer.grade.faithfulness if answer.grade else None
     reason = answer.reason
+    tried: _Stored | None = None  # what the last save wrote, if it was applied
+
+    def was_applied(conn: Connection) -> bool:
+        # Call it under the lock of ``lock_claimed``, which waits for a save still under way.
+        return tried is not None and answer.call is not None and is_recorded(conn, answer.call)
+
     for _ in range(2):
         try:
-            return _store(engine, judge, settings, claim, answer)
+            with engine.begin() as conn:
+                row = lock_claimed(conn, claim)
+                if not was_applied(conn):
+                    tried = _write(conn, judge, settings, claim, answer, row)
+            assert tried is not None
+            _log_stored(tried, answer)
+            return tried
         except Exception as exc:
             log.exception("judge_result_not_saved", stage="judge", score=score)
             if answer.grade is not None:
@@ -285,68 +305,79 @@ def _store_or_retry(
     if answer.call is not None:  # the model was paid for, or may have been (a call cut short)
         try:
             with engine.begin() as conn:
-                record_calls(
-                    conn, claim.id, [answer.call], settings.judge_prompt_version, judge.prices
-                )
+                lock_claimed(conn, claim)
+                applied = was_applied(conn)
+                if not applied:
+                    record_calls(
+                        conn, claim.id, [answer.call], settings.judge_prompt_version, judge.prices
+                    )
+            if applied and tried is not None:
+                _log_stored(tried, answer)
+                return tried
         except Exception:
-            log.exception("llm_calls_not_recorded", stage="judge", calls=1)
+            log.exception(
+                "llm_calls_not_recorded", stage="judge", **unrecorded([answer.call], judge.prices)
+            )
     if answer.stopped:
         # The claim's lock runs out by itself; only then is the summary due again.
         return _Stored("stopped")
     try:
         failed = _Answer(reason=reason, permanent=answer.permanent)
-        return _store(engine, judge, settings, claim, failed)
+        with engine.begin() as conn:
+            stored = _write(conn, judge, settings, claim, failed, lock_claimed(conn, claim))
     except Exception:
         # The claim's lock runs out by itself, and the attempt has been counted.
         log.exception("judge_retry_not_saved", stage="judge")
         return _Stored("again", reason)
-
-
-def _store(
-    engine: Engine, judge: Judge, settings: Settings, claim: JudgeClaim, answer: _Answer
-) -> _Stored:
-    """The call, the grade, the hold and the end of the claim, in one transaction."""
-    with engine.begin() as conn:
-        row = lock_claimed(conn, claim)
-        if answer.call is not None:
-            record_calls(conn, claim.id, [answer.call], settings.judge_prompt_version, judge.prices)
-        if row is None:
-            stored = _Stored("summary_changed")
-        elif answer.stopped:
-            give_back(conn, claim)
-            stored = _Stored("stopped")
-        elif answer.grade is None:
-            if answer.permanent or claim.attempt >= settings.max_attempts:
-                save_grade(conn, claim.id, None, _not_graded(judge, settings, answer.reason))
-                close(conn, claim.id)
-                stored = _Stored("not_graded", answer.reason)
-            else:
-                delay = RETRY_DELAYS[min(claim.attempt, len(RETRY_DELAYS)) - 1]
-                try_again(conn, claim.id, delay)
-                stored = _Stored("again", answer.reason)
-        else:
-            score = answer.grade.faithfulness
-            low = score <= HOLD_AT
-            details = {
-                **answer.grade.model_dump(exclude={"faithfulness"}),
-                **_judged_by(judge, settings),
-            }
-            save_grade(
-                conn, claim.id, score, {"status": "fail" if low else "pass", **details}, not low
-            )
-            # A person who has approved or rejected this summary outranks the judge.
-            if low and row.review_state in (ReviewState.not_needed, ReviewState.pending_review):
-                reason = {"check": FAITHFULNESS, "detail": {"score": score, **details}}
-                hold_for_review(conn, claim.id, [*row.review_reasons, reason])
-            close(conn, claim.id)
-            stored = _Stored(
-                "graded", taken_down=low and row.review_state == ReviewState.not_needed
-            )
-    _log_stored(stored, answer, None if row is None else str(row.review_state))
+    _log_stored(stored, failed)
     return stored
 
 
-def _log_stored(stored: _Stored, answer: _Answer, review_state: str | None) -> None:
+def _write(
+    conn: Connection,
+    judge: Judge,
+    settings: Settings,
+    claim: JudgeClaim,
+    answer: _Answer,
+    row: Row[Any, Any] | None,
+) -> _Stored:
+    """The call, the grade, the hold and the end of the claim, in the caller's transaction.
+
+    ``row`` is what ``lock_claimed`` gave: None if the document has changed.
+    """
+    if answer.call is not None:
+        record_calls(conn, claim.id, [answer.call], settings.judge_prompt_version, judge.prices)
+    if row is None:
+        return _Stored("summary_changed")
+    review_state = str(row.review_state)
+    if answer.stopped:
+        give_back(conn, claim)
+        return _Stored("stopped", review_state=review_state)
+    if answer.grade is None:
+        if answer.permanent or claim.attempt >= settings.max_attempts:
+            save_grade(conn, claim.id, None, _not_graded(judge, settings, answer.reason))
+            close(conn, claim.id)
+            return _Stored("not_graded", answer.reason, review_state=review_state)
+        delay = RETRY_DELAYS[min(claim.attempt, len(RETRY_DELAYS)) - 1]
+        try_again(conn, claim.id, delay)
+        return _Stored("again", answer.reason, review_state=review_state)
+    score = answer.grade.faithfulness
+    low = score <= HOLD_AT
+    details = {
+        **answer.grade.model_dump(exclude={"faithfulness"}),
+        **_judged_by(judge, settings),
+    }
+    save_grade(conn, claim.id, score, {"status": "fail" if low else "pass", **details}, not low)
+    # A person who has approved or rejected this summary outranks the judge.
+    if low and row.review_state in (ReviewState.not_needed, ReviewState.pending_review):
+        reason = {"check": FAITHFULNESS, "detail": {"score": score, **details}}
+        hold_for_review(conn, claim.id, [*row.review_reasons, reason])
+    close(conn, claim.id)
+    taken_down = low and row.review_state == ReviewState.not_needed
+    return _Stored("graded", taken_down=taken_down, review_state=review_state)
+
+
+def _log_stored(stored: _Stored, answer: _Answer) -> None:
     if stored.outcome == "summary_changed":
         log.warning(
             "judge_grade_discarded",
@@ -363,12 +394,12 @@ def _log_stored(stored: _Stored, answer: _Answer, review_state: str | None) -> N
     elif answer.grade is not None:
         score = answer.grade.faithfulness
         log.info("summary_judged", stage="judge", score=score, taken_down=stored.taken_down)
-        if score <= HOLD_AT and review_state in (ReviewState.approved, ReviewState.rejected):
+        if score <= HOLD_AT and stored.review_state in (ReviewState.approved, ReviewState.rejected):
             log.warning(
                 "low_grade_after_review",
                 stage="judge",
                 score=score,
-                review_state=review_state,
+                review_state=stored.review_state,
                 hint="A person has decided on this summary, so the grade changes nothing.",
             )
 

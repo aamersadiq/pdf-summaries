@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Event
 from typing import Any, NamedTuple
+from uuid import UUID
 
 import structlog
 
@@ -59,6 +60,8 @@ class CallRecord(NamedTuple):
     trace_id: str | None = None
     observation_id: str | None = None
     failed_call: CallMeta | None = None
+    # The id of its ``llm_calls`` row, if it must be known before the row is written.
+    row_id: UUID | None = None
 
 
 class SummaryOutcome(NamedTuple):

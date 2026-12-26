@@ -2,8 +2,8 @@
 
 import random
 import threading
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, event, select, text
 from structlog.testing import capture_logs
 from tests.fixtures.pdfs import make_scanned_pdf, make_text_pdf
 from tests.pipeline.helpers import all_rows, events
@@ -1008,3 +1008,85 @@ def test_review_show_prints_the_grade_in_words(
     _judge_now(worker, db)
     out = CliRunner().invoke(app, command).output
     assert "faithfulness: not graded: refusal" in out
+
+
+# --- a save whose answer was lost ---
+
+
+@contextmanager
+def _lost_answers(engine: Engine, applied: list[bool]) -> Iterator[None]:
+    """The next commits that hold a new judge call fail for us. ``applied`` says, for each, if
+    the database made it all the same."""
+    calls_before = len(_judge_calls(engine))
+
+    def commit(conn: Any) -> None:
+        found = conn.exec_driver_sql("select count(*) from llm_calls where kind = 'judge'")
+        if applied and found.scalar_one() > calls_before:
+            conn.exec_driver_sql("commit" if applied.pop(0) else "rollback")
+            raise RuntimeError("the answer was lost")
+
+    event.listen(engine, "commit", commit)
+    try:
+        yield
+    finally:
+        event.remove(engine, "commit", commit)
+
+
+@integration
+@pytest.mark.parametrize("applied", [[True], [False], [False, True]])
+def test_a_grade_whose_save_was_applied_is_not_saved_twice(
+    db: Engine, real: Settings, applied: list[bool]
+) -> None:
+    _drop(real)
+    spy = Spy(db)
+    client = FakeLLMClient([LOW])
+    worker = _worker(real, db, client, tracer=spy)
+    _summarise(worker)
+    before = _one(db)["total_cost_usd"]
+    with _lost_answers(db, list(applied)), capture_logs() as logs:
+        _judge_now(worker, db)
+
+    row = _one(db)
+    assert (row["review_state"], row["judge_after"]) == ("pending_review", None)
+    assert [g.score for g in _grades(db)] == [2]
+    assert len(client.calls) == len(_judge_calls(db)) == 1
+    assert row["total_cost_usd"] - before == COST
+    assert [value for _, value, _ in spy.scores] == [2.0]
+    assert spy.items == [TRACE]  # taken down, so into the review queue at once
+    assert not events(logs, "judge_grade_discarded")
+    assert [e["taken_down"] for e in events(logs, "summary_judged")] == [True]
+
+
+@integration
+def test_a_failed_judge_call_whose_save_was_applied_is_recorded_once(
+    db: Engine, real: Settings
+) -> None:
+    _drop(real)
+    used = CallMeta(Usage(2000, 100, 0), JUDGE, "anthropic", 5)
+    worker = _worker(real, db, FakeLLMClient([SchemaError("x", "bad", call=used)]))
+    _summarise(worker)
+    with _lost_answers(db, [True]), capture_logs() as logs:
+        _judge_now(worker, db)
+    assert [c.outcome for c in _judge_calls(db)] == ["SchemaError"]
+    row = _one(db)
+    assert row["judge_after"] is not None and row["judge_attempts"] == 1
+    assert len(events(logs, "judge_attempt_failed")) == 1
+
+
+@integration
+def test_a_judge_call_that_cannot_be_recorded_leaves_its_spend_in_the_log(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop(real)
+    worker = _worker(real, db, FakeLLMClient([LOW]))
+    _summarise(worker)
+
+    def refused(*_a: Any) -> None:
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(online, "record_calls", refused)
+    with capture_logs() as logs:
+        _judge_now(worker, db)
+    (line,) = events(logs, "llm_calls_not_recorded")
+    assert (line["calls"], line["input_tokens"], line["output_tokens"]) == (1, 2000, 100)
+    assert line["cost_usd"] == str(COST)

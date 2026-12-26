@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +23,15 @@ from pdfsum.db import documents as repo
 from pdfsum.db import engine as engine_module
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import eval_results, llm_calls
+from pdfsum.llm.costs import cost_usd, load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline import worker as worker_module
+from pdfsum.pipeline.reconcile import complete_move
 from pdfsum.pipeline.worker import LLMSummariser, Worker
 
 pytestmark = pytest.mark.integration
 
+PRICES = load_prices(ROOT / "config" / "prices.yaml")
 STOPPING = pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
 
 
@@ -56,7 +60,7 @@ def setup(
     pdf = make_text_pdf(real.input_dir / "BHP_02791234.pdf", [SOURCE])
     with freezable(pg_url) as proxy:
         engine = make_engine(proxy.url, timeout_seconds=0.3)
-        worker = Worker(real, engine, LLMSummariser(real, FakeLLMClient([result()]), MODEL, {}))
+        worker = Worker(real, engine, LLMSummariser(real, FakeLLMClient([result()]), MODEL, PRICES))
         worker._discover()
         worker._discover()
         assert _one(db)["status"] == "pending"
@@ -127,6 +131,16 @@ def _calls(db: Engine) -> list[Any]:
 def _one(db: Engine) -> Any:
     (row,) = all_rows(db)
     return row
+
+
+def _assert_spend_logged(logs: Any) -> None:
+    """The model was paid, and the log says how much."""
+    (line,) = events(logs, "llm_calls_not_recorded")
+    used = result().usage
+    assert (line["calls"], line["input_tokens"]) == (1, used.input_tokens)
+    assert line["output_tokens"] == used.output_tokens > 0
+    assert line["cost_usd"] == str(cost_usd(MODEL, used, PRICES, provider="anthropic"))
+    assert Decimal(line["cost_usd"]) > 0
 
 
 def _assert_saved_once(s: Setup, real: Settings) -> None:
@@ -278,6 +292,7 @@ def test_a_database_that_stays_away_leaves_the_lock_to_run_out(
     assert setup.pdf.exists()
     (left,) = events(logs, "document_left_locked")
     assert left["document_id"] == str(row["id"])
+    _assert_spend_logged(logs)
 
 
 @pytest.mark.parametrize("change", ["attempts = 2", "status = 'failed'"])
@@ -333,4 +348,36 @@ def test_a_refused_call_row_still_ends_the_attempt(
     row = _one(setup.db)
     assert (row["status"], row["attempts"]) == ("pending", 1)
     assert row["last_error"] == "not_saved: NotNullViolation"
-    assert events(logs, "llm_calls_not_recorded")
+    _assert_spend_logged(logs)
+
+
+def test_a_pdf_that_another_process_filed_stays_where_it_is(
+    setup: Setup, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The save was applied but its answer was lost. Before this worker moves the PDF, another
+    process scans, sees an interrupted move and finishes it."""
+    other = Worker(real, setup.db, LLMSummariser(real, FakeLLMClient([]), MODEL, {}))
+    other._discover()  # the first scan only notes the file
+
+    def applied(n: int, conn: Any) -> None:
+        if n == 1:
+            conn.exec_driver_sql("commit; begin")
+            _freeze_for_a_moment(setup.proxy)
+
+    def second(*args: Any) -> Path | None:
+        other._discover()
+        assert not setup.pdf.exists()
+        return complete_move(*args)
+
+    monkeypatch.setattr(worker_module, "complete_move", second)
+    with _at_the_commit(setup.engine, applied), capture_logs() as logs:
+        setup.worker.tick()
+    assert events(logs, "save_was_applied")
+    assert not events(logs, "move_failed") and not events(logs, "move_blocked")
+    _assert_saved_once(setup, real)
+
+    other.startup()
+    other.tick()
+    other.tick()
+    _assert_saved_once(setup, real)
+    assert names(real.input_dir) == [] and names(real.failed_dir) == []
