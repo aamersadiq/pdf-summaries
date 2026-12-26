@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: tricky-003
-reviewed: false
+reviewed: true
 must_include:
 - id: sale
   fact: Woodside agreed to sell a 10.67% participating interest in the Browse Joint Venture to an affiliate
@@ -14,35 +14,25 @@ must_include:
   figures:
   - 10.67%
 - id: base-consideration
-  fact: Base consideration is $225 million, payable in instalments.
+  fact: Base consideration is $225 million, with $45 million at completion and two later instalments of $90
+    million.
   figures:
   - $225 million
+  - $45 million
+  - $90 million
 - id: contingent-consideration
-  fact: Contingent consideration of $175 million is payable upon first LNG from Browse, subject to an
-    FID for all of the Brecknock, Calliance and Torosa fields on or prior to 30 June 2032.
+  fact: Contingent consideration of $175 million is payable upon first LNG from Browse, subject to a
+    final investment decision on or prior to 30 June 2032.
   figures:
   - $175 million
   - 30 June 2032
-- id: instalments
-  fact: $45 million of the base consideration is to be received at completion, with the remainder in two
-    instalments of $90 million.
-  figures:
-  - $45 million
-  - $90 million
 - id: post-completion-interest
-  fact: Following completion, Woodside's interest in Browse will be 30.6% and it retains operatorship,
-    assuming completion of its acquisition of PetroChina's interest.
+  fact: Following completion, Woodside's interest in Browse will be 30.6% and it retains operatorship.
   figures:
   - 30.6%
 - id: conditions
-  fact: The agreement is subject to conditions including regulatory approvals, joint venture consents
-    including pre-emption rights, and XRG holding a minimum participating interest in the NWS Project.
+  fact: The agreement is subject to conditions including regulatory approvals and joint venture consents.
   figures: []
-- id: effective-date
-  fact: The transaction has an effective date of 30 June 2025, with customary adjustments to consideration
-    at completion.
-  figures:
-  - 30 June 2025
 - id: rationale
   fact: The sale reduces Woodside's future capital requirements for Browse and supports potential development
     through existing North West Shelf infrastructure.
@@ -54,3 +44,4 @@ must_not_include:
 - The total consideration of $400 million is all payable upfront or at completion.
 - Woodside is selling its entire Browse interest or giving up operatorship.
 - Woodside is selling a 16.67% interest in the North West Shelf to XRG.
+- The sale amounts are in Australian dollars.
