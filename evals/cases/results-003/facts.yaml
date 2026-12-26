@@ -6,17 +6,14 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: results-003
-reviewed: false
+reviewed: true
 must_include:
 - id: net-profit
   fact: Macquarie's 1H27 net profit after tax attributable to ordinary shareholders was $A2,478 million,
-    up 50% on 1H26.
+    up 50% on 1H26 and down 22% on 2H26.
   figures:
   - $A2,478 million
   - 50%
-- id: vs-2h26
-  fact: 1H27 net profit was down 22% on 2H26.
-  figures:
   - 22%
 - id: eps
   fact: Earnings per share were $A6.52, up 49% on 1H26.
@@ -30,11 +27,6 @@ must_include:
   - $A3.25
   - 35%
   - 50%
-- id: dividend-dates
-  fact: The dividend record date is 12 November 2026 and the payment date is 17 December 2026.
-  figures:
-  - 12 November 2026
-  - 17 December 2026
 - id: income
   fact: Net operating income was $A9,568 million, up 10% on 1H26.
   figures:
@@ -48,11 +40,19 @@ must_include:
   fact: Annualised return on equity was 13.8%.
   figures:
   - 13.8%
+- id: ceo-change
+  fact: CEO Shemara Wikramanayake is retiring, and Greg Ward is the CEO Designate.
+  figures: []
+- id: divisions
+  fact: Commodities and Global Markets' profit contribution rose 83% on 1H26, while Macquarie Capital's fell
+    61%.
+  figures:
+  - 83%
+  - 61%
 must_not_include:
 - The net profit rose compared with 2H26.
 - The interim dividend was $A4.20 per share or is higher than the 2H26 final dividend.
 - Macquarie Capital's net profit contribution increased.
-- Greg Ward is already CEO and delivered the result; Shemara Wikramanayake is retiring and Greg Ward is
-  CEO Designate.
+- Greg Ward was already CEO when the result was announced.
 - The dividend is fully franked.
 - The outlook gives a specific profit forecast.
