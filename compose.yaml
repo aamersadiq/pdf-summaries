@@ -140,9 +140,12 @@ services:
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     command: ["run"]
     restart: unless-stopped
-    # Longer than the worker needs after a stop: STOP_GRACE_SECONDS (90) for the current document,
-    # then up to 30 s to cut the call, give the document back and flush the traces. Change both
-    # together. It also holds for `docker compose run --rm worker process <file>`.
+    # A small first process that passes signals on. Without it Python is process 1, and Linux
+    # drops a SIGTERM that arrives before the program has set its handler, in the first seconds.
+    init: true
+    # stop_grace_period >= STOP_GRACE_SECONDS + DATABASE_TIMEOUT_SECONDS + 20: the first (90) is
+    # for the current document, the rest for cutting its call, giving it back and flushing the
+    # traces. Change them together. It also holds for `docker compose run --rm worker process <file>`.
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-120s}
     # Healthy only while the loop runs: the worker touches a heartbeat file on every loop,
     # and `pdfsum healthcheck` fails once it is older than two poll intervals. So

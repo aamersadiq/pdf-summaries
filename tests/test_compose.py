@@ -397,8 +397,14 @@ def test_a_stopped_eval_run_has_time_to_save() -> None:
     assert _services()["eval"]["stop_grace_period"] == "30s"
 
 
+def test_the_worker_hears_a_stop_from_its_first_second() -> None:
+    """R113. As process 1, Python would never get a SIGTERM that comes before its handler."""
+    assert _services()["worker"]["init"] is True
+
+
 def test_docker_waits_longer_than_a_stopped_worker_needs() -> None:
-    """R112. The app cannot read Compose's limit, so this keeps the two defaults in step."""
+    """R112: stop_grace_period >= STOP_GRACE_SECONDS + DATABASE_TIMEOUT_SECONDS + 20.
+    The app cannot read Compose's limit, so this keeps the defaults in step."""
     default = re.fullmatch(
         r"\$\{WORKER_STOP_GRACE_PERIOD:-(\d+)s\}", _services()["worker"]["stop_grace_period"]
     )
@@ -406,10 +412,12 @@ def test_docker_waits_longer_than_a_stopped_worker_needs() -> None:
     settings = Settings(_env_file=None)
     # After the grace: a connect that cannot be cut; the calls written and the document given back,
     # by a database that has just frozen (one answer waited for, two connects); then Langfuse.
-    answer = settings.database_timeout_seconds + ANSWER_MARGIN_SECONDS
-    after = CONNECT_TIMEOUT_SECONDS + answer + 2 * CONNECT_SECONDS + WAIT_SECONDS
-    assert after < 30  # what .env.example and the docs say to add
-    assert int(default.group(1)) >= settings.stop_grace_seconds + 30
+    after = CONNECT_TIMEOUT_SECONDS + ANSWER_MARGIN_SECONDS + 2 * CONNECT_SECONDS + WAIT_SECONDS
+    assert after <= 20
+    # A database that freezes during the save: no connect to a model, three to the database.
+    assert ANSWER_MARGIN_SECONDS + 3 * CONNECT_SECONDS + WAIT_SECONDS <= 20
+    needed = settings.stop_grace_seconds + settings.database_timeout_seconds + 20
+    assert int(default.group(1)) >= needed
 
 
 def test_the_time_to_stop_is_a_compose_only_key() -> None:
