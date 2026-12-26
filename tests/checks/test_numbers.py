@@ -699,3 +699,209 @@ def test_r100_known_limits_that_hold_a_correct_summary(point: str, page: str) ->
 @pytest.mark.parametrize("page", ["Costs $14", "Up 14%", "Drilled 14 m"])
 def test_r100_known_limit_cps_as_written_matches_any_number(page: str) -> None:
     assert _point_status("Dividend of 14.0 cps", page) == "pass"
+
+
+# --- ruling R106, rule 1: a line break before a scale word -----------------------------
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("About 203.7 million new shares", "with ~203.7 \nmillion New Shares to be issued"),
+        ("Up to US$1.75 million", "up to a maximum of US$1.75 \nmillion. Orion\u2019s obligation"),
+        ("Raises A$3 million", "COMMITMENTS FOR A$3 \nMILLION PLACEMENT"),
+        ("Sales of $5.5 billion", "increased 5.8% to $5.5\t\n  billion, reflecting"),
+        ("Raised $3.4 million", "raised $3.4 \nmn in May"),
+        ("Loss of $3.4 million", "a result of (3.4 \nmillion) for the half"),
+        ("Loss of $3.4 million", "a result of (3.4) \nmillion for the half"),
+    ],
+)
+def test_r106_a_scale_word_may_be_on_the_next_line(point: str, page: str) -> None:
+    assert _point_status(point, page) == "pass"
+    assert figures_not_in_source([point], [page]) == []
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Raised $5 million", "5 \nm"),
+        ("Raised $5 million", "US$5 \nm"),
+        ("Raised $5 billion", "5 \nb"),
+        ("Raised $5,000", "5 \nk"),
+        ("About 203.7 million new shares", "with ~203.7 \n\nmillion New Shares"),
+        ("About 203.7 million new shares", "with ~203.7 \n \nmillion New Shares"),
+        ("About 203.7 million new shares", "with ~203.7  million New Shares"),
+        ("About 203.7 million new shares", "with ~203.7 \nmillionaires"),
+        ("Up to US$1.76 million", "up to a maximum of US$1.75 \nmillion. Orion\u2019s"),
+        ("About 208.7 million new shares", "with ~203.7 \nmillion New Shares"),
+        ("Raised $17.5 million", "up 17.5% \nmillion"),
+        ("Raised $17.5 million", "down (17.5%) \nmillion"),
+        ("Raised $17.5 million", "a dividend of 17.5 cents \nmillion"),
+        ("Profit of $3.4 million", "a result of (3.4 \nmillion) for the half"),
+        ("Profit of $3.4 million", "a result of (3.4) \nmillion for the half"),
+    ],
+)
+def test_r106_limits_of_a_scale_word_on_the_next_line(point: str, page: str) -> None:
+    assert _point_status(point, page) == "fail"
+
+
+def test_r106_a_number_before_the_line_break_keeps_its_other_readings() -> None:
+    page = "Revenue ($000) 18,529 \nMillion Star project update"
+    assert _point_status("Revenue of $18.5 million", page) == "pass"
+    assert _point_status("Revenue of 18,529", page) == "pass"
+
+
+# --- ruling R106, rule 2: a percentage in brackets that is an aside --------------------
+
+_PALM_VALLEY = (
+    "the permit are Echelon Palm Valley Pty Ltd (35%) and Cue Palm Valley Pty Ltd (15%).  \nFor"
+)
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Echelon holds 35%", _PALM_VALLEY),
+        ("Cue holds 15%", _PALM_VALLEY),
+        ("EBRD holds 17.5%", "Reconstruction and Development (17.5%), which has indicated"),
+        ("EBRD holds 17.5%", "and Development (\u201cEBRD\u201d) (17.5%), which has \nindicated"),
+        ("Santos holds 65%", "with Santos QNT Pty Ltd (65%).  These \ntwo new areas"),
+        ("Cue holds 15%", "held by Cue (15 per cent); the rest"),
+        ("Cue holds 15%", "Losses fell last year. Cue (15%), a partner"),
+        ("Cue holds 15%", "Net loss\n \nPartners are Cue (15%), a partner"),
+    ],
+)
+def test_r106_a_percentage_aside_in_running_text_is_positive(point: str, page: str) -> None:
+    assert _point_status(point, page) == "pass"
+
+
+@pytest.mark.parametrize(
+    "percent, page",
+    [
+        ("36%", _PALM_VALLEY),
+        # Table cells.
+        ("5.0%", "Net margin (5.0%) 4.2%"),
+        ("17%", "Revenue 100 120 (17%)"),
+        ("17%", "Revenue 100 120 (17%), restated"),
+        ("5%", "EBITDA margin (5%)"),
+        ("5%", "EBITDA margin (5%) \nand revenue"),
+        ("5%", "EBITDA margin (5%) \nmillion ounces, and"),
+        ("5%", "EBITDA margin (5%) n/a"),
+        ("5%", "EBITDA margin (5%) nm 3%"),
+        ("5%", "EBITDA margin (5%) pp"),
+        ("5%", "EBITDA margin (5%) Up"),
+        ("5%", "EBITDA margin\n(5%), restated"),
+        ("5%", "EBITDA FY26 (5%), restated"),
+        ("5%", "EBITDA margin -(5%), restated"),
+        # A loss word: before it in the sentence, also across a line, or straight after it.
+        ("17%", "revenue fell (17%), while"),
+        ("17%", "Sales were lower \nin Australia (17%), while"),
+        ("17%", "sales volume (17%) lower than last year"),
+        # Percentages only.
+        ("$3.4 million", "the result (3.4m), which"),
+        ("3.4", "the result (3.4), which"),
+    ],
+)
+def test_r106_other_brackets_stay_negative_only(percent: str, page: str) -> None:
+    assert _point_status(f"Rose by {percent}", page) == "fail"
+
+
+@pytest.mark.parametrize(
+    "page", [_PALM_VALLEY, "revenue fell (35%), while", "EBITDA margin (35%) 4.2%"]
+)
+def test_r106_the_negative_reading_of_a_percentage_stays(page: str) -> None:
+    assert _point_status("Fell by 35%", page) == "pass"
+    assert _point_status("Change of -35%", page) == "pass"
+
+
+@pytest.mark.parametrize(
+    "page", ["Sales growth was (5%), compared with 3%", "Sales growth (5%), restated"]
+)
+def test_r106_known_limit_a_decline_without_a_loss_word_reads_as_an_aside(page: str) -> None:
+    assert _point_status("Sales grew 5%", page) == "pass"
+
+
+# --- ruling R106, rule 3: "cash used in" is a loss word --------------------------------
+
+_CASH_FLOWS = (
+    "Consolidated statement of cash flows Current quarter \n$A\u2019000 \n"
+    "Year to date \n(3.months) \n$A\u2019000 \n"
+    "1.9 Net cash from / (used in) operating \nactivities \n(406) (406) \n"
+)
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "Net cash used in operating activities was $406k.",
+        "Cash used for operations was $406k.",
+        "The company used in operating activities $406k.",
+        "Amounts used in investing activities were $406k.",
+        "Amounts used in financing activities were $406k.",
+    ],
+)
+def test_r106_cash_used_is_a_loss_word(point: str) -> None:
+    assert _point_status(point, _CASH_FLOWS) == "pass"
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "Net cash used in operating activities was $407k.",
+        "The quarter had a profit of $406k.",
+        "The company used $406k.",
+        "The $406k was used in drilling.",
+        "Net cash used in operating activities. A profit of $406k.",
+    ],
+)
+def test_r106_limits_of_cash_used(point: str) -> None:
+    assert _point_status(point, _CASH_FLOWS) == "fail"
+
+
+def test_r106_used_on_its_own_is_not_a_loss_word() -> None:
+    page = "Fuel use against the old set: (5%)"
+    assert _point_status("The 320 kW genset used 5% less", f"320 kW genset. {page}") == "fail"
+
+
+def test_r106_cash_used_in_a_key_figure_label() -> None:
+    figure = KeyFigure(label="Net cash used in operating activities", value="$406k", page=1)
+    summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
+    assert check_numbers(summary, _pages(_CASH_FLOWS)).status == "pass"
+
+
+# --- ruling R106, rule 4: a footnote mark between an amount and its scale word ---------
+
+_GUIDANCE = "(previous guidance $860 13\nmillion to $920 million). This guide continues"
+
+
+@pytest.mark.parametrize("amount", ["$860 million", "$860", "13 million", "$920 million"])
+@pytest.mark.parametrize("page", [_GUIDANCE, _GUIDANCE.replace("13\n", " 13 \n ")])
+def test_r106_a_footnote_mark_before_the_scale_word(amount: str, page: str) -> None:
+    assert _point_status(f"Guidance was {amount}", page) == "pass"
+    assert figures_not_in_source([amount], [page]) == []
+
+
+@pytest.mark.parametrize(
+    "amount, page",
+    [
+        ("$87.0 million", _GUIDANCE),
+        ("$870 million", _GUIDANCE),
+        ("$860 million", "guidance $860 13 million to"),
+        ("$860 million", "guidance $860 13\n\nmillion to"),
+        ("$860 million", "guidance $860 135\nmillion to"),
+        ("$860 million", "guidance $860 1.3\nmillion to"),
+        ("$860 million", "guidance $860\n13\nmillion to"),
+        ("$860 million", "guidance $860 13\nm to"),
+        ("$860 million", "guidance 860 13\nmillion to"),
+        ("$860 million", "guidance $860k 13\nmillion to"),
+        ("$860 million", "a result of $(860) 13\nmillion"),
+        ("$860 million", "a result of $(860 13\nmillion)"),
+        ("$860 million", "a cost ($860) 13\nmillion"),
+    ],
+)
+def test_r106_limits_of_a_footnote_mark(amount: str, page: str) -> None:
+    assert _point_status(f"Guidance was {amount}", page) == "fail"
+
+
+def test_r106_a_summary_is_still_read_strictly() -> None:
+    assert _point_status("Guidance was $860 13\nmillion", "Guidance $860 million, 9") == "fail"

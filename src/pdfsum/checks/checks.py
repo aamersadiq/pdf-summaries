@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from pdfsum.checks.numbers import Figure, extract_figures, names_cents_unit
+from pdfsum.checks.numbers import LOSS_WORDS, Figure, extract_figures, names_cents_unit
 from pdfsum.checks.table_units import table_values
 from pdfsum.config import Settings
 from pdfsum.pdf.tools import has_text_layer
@@ -101,11 +101,6 @@ def _check_sections(
             )
 
 
-_LOSS_WORDS = re.compile(
-    r"\b(?:loss(?:es)?|deficits?|decreas\w*|declin\w*|fell|fall(?:s|en|ing)?|down|negative"
-    r"|outflows?|lower)\b",
-    re.IGNORECASE,
-)
 _SENTENCE_END = re.compile(r"[.!?;](?=\s|$)|\n")
 
 
@@ -113,7 +108,7 @@ class _SourceValues(NamedTuple):
     """The figures of one page, or of several."""
 
     values: set[Decimal]
-    """Every reading of every figure (a bare "m" may be metres or millions)."""
+    """Every reading of every figure, `Figure.other` included."""
     cps: set[Decimal]
     """Figures written with cps, cpu or the cent sign, as they stand: 14 for "14.0 cps"."""
     bare_cents: set[Decimal]
@@ -207,7 +202,7 @@ def _is_found(figure: Figure, context: str, source: _SourceValues) -> bool:
     if any(value in pool for value, pool in readings):
         return True
     if any(value > 0 and -value in pool for value, pool in readings):
-        return bool(_LOSS_WORDS.search(context))
+        return bool(LOSS_WORDS.search(context))
     return False
 
 

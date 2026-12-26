@@ -66,6 +66,9 @@ _CODES = "|".join(sorted(_ISO_4217_CODES))
 _CURRENCY = rf"(?:A\$|AU\$|US\$|NZ\$|C\$|\$|\u20ac|\u00a3|(?-i:\b(?:{_CODES})\b))"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _SCALE = rf"\s?(?:{_SCALE_WORDS}|m|b|k)\b"
+# A scale word at the start of the next line, "203.7 \nmillion": never a single letter, and never
+# across a blank line.
+_SCALE_BELOW = rf"[ \t]*\n[ \t]*(?:{_SCALE_WORDS})\b"
 _FIGURE = re.compile(
     rf"""
     (?:(?<![\w.,])(?P<neg>[-\u2212]))?
@@ -75,10 +78,11 @@ _FIGURE = re.compile(
     (?<![\w.,])(?P<num>{_NUMBER})(?!\d)(?!(?:st|nd|rd|th)\b)
     (?:
         (?P<scale>{_SCALE})
+      | (?P<below>{_SCALE_BELOW})
       | (?P<pct>\s?%|\s?per\s?cent\b|\s?percent\b)
       | (?P<cents>c\b|\s?cents?\b|(?P<cps>\s?(?:cps|cpu)\b|\s?¢(?!\w)))
     )?
-    (?P<close>\s*\)(?P<scale2>{_SCALE})?)?
+    (?P<close>\s*\)(?:(?P<scale2>{_SCALE})|(?P<below2>{_SCALE_BELOW}))?)?
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -87,6 +91,24 @@ _UNIT_CUE = re.compile(
     r"\s*(?:@|g/t|%|ppm|downhole|deep|depth|RC\b|interval|metres?\b)", re.IGNORECASE
 )
 _SINGLE_LETTER_SCALES = {"k", "m", "b"}
+# A note mark between an amount and its scale word: "$860 13\nmillion".
+_NOTE_THEN_SCALE = re.compile(rf"[ \t]+\d{{1,2}}(?P<scale>{_SCALE_BELOW})", re.IGNORECASE)
+
+# Words that say a figure is a loss, a decline or money paid out. "Used" alone is not one.
+LOSS_WORDS = re.compile(
+    r"\b(?:loss(?:es)?|deficits?|decreas\w*|declin\w*|fell|fall(?:s|en|ing)?|down|negative"
+    r"|outflows?|lower|cash\s+used\s+(?:in|for)"
+    r"|used\s+in\s+(?:operating|investing|financing)\s+activities)\b",
+    re.IGNORECASE,
+)
+# What stands round a bracket in running text, on its line: a word before it, as in "Ltd (35%)" or
+# "(\u201cEBRD\u201d) (17.5%)", and a comma, full stop, semicolon or lower-case word after it. "n/a"
+# and "pp" are what a table cell may hold.
+_WORD_BEFORE = re.compile(
+    r"(?:^|(?<=[^\w.,]))[^\W\d_]+(?:['\u2019][^\W\d_]+)?[)\]\"'\u201d\u2019]*[ \t]*\Z"
+)
+_TEXT_AFTER = re.compile(r"[,.;]|[ \t]+(?!(?:n[/.]?[am]|pp|ppts?|pts?|bps|cps|x)\b)[a-z]+\b")
+_SENTENCE_BREAK = re.compile(r"[.!?;](?=\s)|\n[ \t]*\n")
 
 # A page that names a cents unit: a table often has it in the heading, "Dividend (cps) 14.0".
 # A lone "c" is too common to count, and "per cent" is not a cents unit.
@@ -115,7 +137,9 @@ class Figure(NamedTuple):
     text: str  # as written
     value: Decimal  # canonical
     start: int  # where it starts in the text
-    other: tuple[Decimal, ...] = ()  # other readings, when "m" could mean metres or millions
+    # Other readings, used on the source side only: "m" may be metres or millions, the scale word
+    # may be on the next line, and "(35%)" may be an aside.
+    other: tuple[Decimal, ...] = ()
     in_cents: bool = False  # written in cents, with no currency mark
     bracketed: bool = False  # negative only because of its brackets: "(3.4)", "(3.4 cents)"
     unscaled: bool = False  # no scale, percent, cents or other unit, but maybe a currency mark
@@ -177,6 +201,20 @@ def _precision(number: str, multiplier: Decimal | None) -> Decimal | None:
     return multiplier.scaleb(-len(decimals))
 
 
+def _is_aside(text: str, start: int, end: int) -> bool:
+    """Is the bracket from ``start`` to ``end`` part of a sentence that names no loss?
+
+    "Cue Pty Ltd (15%), which" is. A table cell, "Net margin (5.0%) 4.2%", and "revenue fell
+    (17%), while" are not. A sentence may run over a line break, but not over a blank line.
+    """
+    after = _TEXT_AFTER.match(text, end)
+    line_start = text.rfind("\n", 0, start) + 1
+    if not after or not _WORD_BEFORE.search(text[line_start:start]):
+        return False
+    sentence_start = max((m.end() for m in _SENTENCE_BREAK.finditer(text, 0, start)), default=0)
+    return not LOSS_WORDS.search(text, sentence_start, after.end())
+
+
 def names_cents_unit(text: str) -> bool:
     """Does the text name a cents unit (cents, cps, cpu or the cent sign)?"""
     return bool(_CENTS_UNIT.search(text))
@@ -225,9 +263,30 @@ def extract_figures(text: str) -> list[Figure]:
             value /= _HUNDRED
         if other is not None:
             others.append(written * other)
+        unmarked = not (scale_text or cents or percent)
+        below = match.group("below") or match.group("below2")
+        # Only an amount as it stands may skip a note mark, not "($860) 13" or "$(860 13".
+        if (
+            currency
+            and not match.group("close")
+            and (match.group("cur2") or not match.group("open"))
+        ):
+            note = _NOTE_THEN_SCALE.match(cleaned, match.end())
+            below = below or (note.group("scale") if note else None)
+        if below and unmarked:
+            others.append(written * _SCALES[below.strip().lower()])
         sign = -1 if negative else 1
-        unscaled = not (scale_text or cents or percent) and not _NOT_BARE_AFTER.match(
-            cleaned, match.end()
+        if (
+            percent
+            and brackets
+            and not match.group("neg")
+            and not below
+            and _is_aside(text, match.start("open"), match.end())
+        ):
+            others.append(-written)  # the sign below makes it positive
+        # A scale word on the next line may belong to that line, so the number may still be bare.
+        unscaled = unmarked and (
+            bool(match.group("below")) or not _NOT_BARE_AFTER.match(cleaned, match.end())
         )
         figures.append(
             Figure(
