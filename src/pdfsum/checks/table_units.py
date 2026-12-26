@@ -5,26 +5,29 @@
 """
 
 import re
+from collections import deque
 from collections.abc import Sequence
 from decimal import Decimal
 
-from pdfsum.checks.numbers import Figure
+from pdfsum.checks.numbers import _MONTH, Figure
 
 _DOLLAR = r"(?:A|AU|US|NZ|C)?\$(?:A|AU|US|NZ|C)?"
 _QUOTE = "['\u2018\u2019]"
 _DOLLARS = (
     r"of[ ](?:(?:Australian|US|United[ ]States|New[ ]Zealand|NZ|Canadian|Singapore)[ ])?dollars"
 )
-# Only the spellings seen in real announcements: "$m", "A$'000", "$US\u2019000", "US$ million".
-# "$4.0 m" and "$000,000" are amounts, and "(m)" is metres. The group's name gives the scale.
+_NOTE_MARK = "[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]*"  # raised digits
+# The usual spellings: "$m", "A$'000", "$US\u2019000", "US$ million". The text before may run into
+# the unit ("Consolidated$'000"), but not a number ("2026$'000", "2026A$'000"). "$4.0 m" and
+# "$000,000" are amounts, and "(m)" is metres. The group's name gives the scale.
 _MONEY_UNIT = re.compile(
     rf"""
-    (?<!\w)(?:
-        {_DOLLAR}(?:(?P<thousand>{_QUOTE}?000s?(?![.,]?\d)|[ ]?thousands?)
+    (?<!\d)(?<!\d[A-Z])(?<!\d[A-Z][A-Z])(?:
+        {_DOLLAR}(?:(?P<thousand>(?:[ ]?{_QUOTE})?000s?(?![.,]?\d)|[ ]?thousands?)
                    |(?P<million>m|[ ]?million)
                    |(?P<billion>bn?))
-      | in[ ](?:(?P<in_thousand>thousands)|(?P<in_million>millions))[ ]{_DOLLARS}
-    )(?!\w)\)?
+      | \bin[ ](?:(?P<in_thousand>thousands)|(?P<in_million>millions))[ ]{_DOLLARS}
+    ){_NOTE_MARK}(?!\w)\)?{_NOTE_MARK}
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -35,15 +38,21 @@ _SCALES = {
     "in_million": Decimal(1_000_000),
     "billion": Decimal(1_000_000_000),
 }
-# Another unit in brackets: the figures after it on the line are not in the money unit. "(c)"
-# is cents only after a word: at the start of a line it is an item, "(c) production".
+# Another unit in brackets: in a row, it ends the money unit; under a heading, its line is not in
+# the heading's unit. "(c)" is cents only after a word: "(c) production" is an item.
 _OTHER_UNIT = re.compile(
     rf"""
     \(\s*(?:cps|cpu|cents?|\u00a2|%|per[ ]cent|pp|bps|x|times|{_DOLLAR}|{_QUOTE}?000s?|no\.?|\#
            |m[23\u00b2\u00b3]?|km|ha|k?t|mt|k?oz|moz|g/t|ppm|days|months|years)\s*\)
-  | (?<=[a-z)%][ ])\(c\)
+  | (?:(?<=[a-z%][ ])|(?<=[a-z%]\)[ ]))\(c\)
     """,
     re.IGNORECASE | re.VERBOSE,
+)
+# A line with nothing but a cents unit is a heading of its own: "Cents", "(cps) (cps)".
+_CENTS_HEADING = re.compile(
+    r"(?:[\s().,]*(?:\b(?:cents|cps|cpu)\b(?: per (?:share|unit|security)\b)?|\u00a2))+"
+    r"[\s().,]*",
+    re.IGNORECASE,
 )
 
 # Item numbers, as in ASX's Appendix 5B. They look like amounts under a heading unit.
@@ -66,41 +75,69 @@ _ITEM_NUMBER = re.compile(
     re.IGNORECASE | re.MULTILINE | re.VERBOSE,
 )
 
+# Numbers that name a period or a note: "1Q27", "Jun-26", "52 weeks", "see note 3". They are never
+# money, and one after a unit does not make it a row's unit. The gap may cross a line only inside
+# brackets, "(3\nmonths)". Plural "notes 45 60" may be a row of amounts, "Convertible notes".
+_YEAR = r"[-\u2013/'\u2018\u2019]\d{2,4}\b"
+_SPAN = r"(?:weeks?|months?|mths?|years?|yrs?|quarters?|days?)\b"
+_NOTE = r"\d{1,2}[a-z]?\b(?![.,]\d)"
+_LABEL = re.compile(
+    rf"""
+    \b(?:\d{{1,2}}[QHM]\d{{2,4}}\b | [1-4][QH](?:{_YEAR}|\b) | [QH][1-4]{_YEAR} | FY{_YEAR})
+  | \b(?:\d{{1,2}}[- ])?{_MONTH}{_YEAR}
+  | (?<![\w.,])\d{{1,3}}(?:\.\d+)?{_GAP}*[-.]?{_GAP}*{_SPAN}
+  | \(\s*\d{{1,2}}[\s.-]*{_SPAN}
+  | \b(?:note|see{_GAP}+notes?){_GAP}+{_NOTE}(?:{_GAP}*(?:,|&|and\b){_GAP}*{_NOTE})*
+  | \bnotes{_GAP}+{_NOTE}(?:{_GAP}*(?:,|&|and\b){_GAP}*{_NOTE})+
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
 
 def table_values(text: str, figures: Sequence[Figure]) -> set[Decimal]:
     """The added readings of the ``figures`` found in one page's ``text``.
 
     A unit with a figure after it on its line belongs to that row: it covers the figures up to
     the next unit. A unit with none is a heading: it covers the later lines, up to the next line
-    with a money unit, but not item numbers ("5.1 Bank balances 15 9"). Never call this with
-    more than one page: a heading ends with its page.
+    with a money unit or with only a cents unit. It leaves out item numbers ("5.1 Bank balances
+    15 9") and lines with another unit in brackets. Never call this with more than one page: a
+    heading ends with its page. The ``figures`` must be in the order of the text.
     """
     values: set[Decimal] = set()
     heading: Decimal | None = None
+    labels = _positions(_LABEL, text)
+    items = _positions(_ITEM_NUMBER, text)
+    waiting = deque(figures)
     for line in re.finditer(r"[^\n]+", text):
         money = list(_MONEY_UNIT.finditer(text, line.start(), line.end()))
         others = list(_OTHER_UNIT.finditer(text, line.start(), line.end()))
-        row = [
-            figure
-            for figure in figures
-            if line.start() <= figure.start < line.end()
-            and not any(_is_part_of(unit, figure) for unit in money)
-        ]
-        items = list(_ITEM_NUMBER.finditer(text, line.start(), line.end()))
-        for figure in row:
-            before = [unit for unit in (*money, *others) if unit.end() <= figure.start]
-            unit = max(before, key=lambda mark: mark.start(), default=None)
-            if unit is None:
-                is_item = any(item.start() <= figure.start < item.end() for item in items)
-                scale = heading if figure.bare and not money and not is_item else None
-            else:
-                scale = _scale(unit) if figure.unscaled else None
-            if scale is not None:
-                values.add(figure.value * scale)
+        row: list[Figure] = []
+        while waiting and waiting[0].start < line.end():
+            figure = waiting.popleft()
+            if figure.start not in labels and not any(_is_part_of(unit, figure) for unit in money):
+                row.append(figure)
         if money:
+            for figure in row:
+                before = [unit for unit in (*money, *others) if unit.end() <= figure.start]
+                scale = _scale(max(before, key=lambda unit: unit.start())) if before else None
+                if scale is not None and figure.unscaled:
+                    values.add(figure.value * scale)
             last = money[-1]
             heading = None if any(figure.start >= last.end() for figure in row) else _scale(last)
+        elif _CENTS_HEADING.fullmatch(line.group()):
+            heading = None
+        elif heading is not None and not others:
+            values.update(
+                figure.value * heading
+                for figure in row
+                if figure.bare and figure.start not in items
+            )
     return values
+
+
+def _positions(pattern: re.Pattern[str], text: str) -> set[int]:
+    """Every position in the ``text`` that a match of the ``pattern`` covers."""
+    return {position for match in pattern.finditer(text) for position in range(*match.span())}
 
 
 def _is_part_of(unit: re.Match[str], figure: Figure) -> bool:

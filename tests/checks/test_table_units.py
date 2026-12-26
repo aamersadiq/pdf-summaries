@@ -3,10 +3,12 @@
 The table lines are copied from the text of real ASX PDFs, which are not in git.
 """
 
+from typing import Any
+
 import pytest
 
 from pdfsum.checks.checks import check_numbers, figures_not_in_source
-from pdfsum.checks.numbers import extract_figures
+from pdfsum.checks.numbers import Figure, extract_figures
 from pdfsum.checks.table_units import table_values
 from pdfsum.summarise.schema import KeyFigure, Summary
 
@@ -367,6 +369,135 @@ def test_a_row_unit_is_not_changed_by_the_item_rule() -> None:
     assert _passes("Revenue of $4.2m", "Revenue ($m) 4.2 Up on last year")
 
 
+# --- period labels, other units and spellings (ruling R103) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "$m 1Q27 1Q26",
+        "$m Q1 FY27 Q1 FY26",
+        "$m 1Q'27 1Q'26",
+        "$m Q1-27 Q1-26",
+        "$m 1Q 2Q",
+        "$m 1H\u201927 1H\u201926",
+        "$m 9M27 9M26",
+        "$m Jun-26 Jun-25",
+        "$m 30-Jun-26 30-Jun-25",
+        "$m June 2026 June 2025",
+        "$m 52 weeks 52 weeks",
+        "$m 26-week 26-week",
+        "$m (6 months) (12 months)",
+        "$m Year to date (3.months)",
+        "$m Year to date (3 \nmonths)",
+        "$m over 3 years",
+        "$m Note",
+        "$m Note 3",
+        "$m, see note 3",
+        "$m, see notes 3 and 4",
+        "$m, see notes 3",
+    ],
+)
+def test_a_period_or_note_after_the_unit_leaves_it_a_heading(heading: str) -> None:
+    page = f"Amounts in {heading}\nRevenue 120.3 110.2"
+    assert _passes("Revenue of $120.3 million", page)
+    for label in range(1, 53):
+        assert not _passes(f"Revenue of ${label}m", page)
+
+
+def test_a_period_after_the_second_unit_of_a_heading() -> None:
+    page = "Current quarter $A'000 Year to date (6 months)\nReceipts 120 230"
+    assert _passes("Receipts of $120k", page)
+    assert not _passes("Receipts of $6k", page)
+
+
+def test_a_figure_after_a_period_keeps_the_unit_on_its_row() -> None:
+    page = "Revenue ($m) 1Q27 120.3 note 4 110.2\nCustomers 51.4"
+    assert _passes("Revenue of $120.3m, from $110.2m", page)
+    assert not _passes("Revenue of $51.4m", page)
+
+
+@pytest.mark.parametrize(
+    "row", ["Convertible notes 45 60", "Declines -45", "Marketing 45", "Q1 45", "In June 2026 45"]
+)
+def test_an_amount_is_not_taken_for_a_period_or_note(row: str) -> None:
+    sign = "loss" if "-" in row else "amount"
+    assert _passes(f"An {sign} of $45m", f"Results $m\n{row}")
+
+
+@pytest.mark.parametrize("unit", ["($)", "(cps)", "(c)", "(%)"])
+def test_another_unit_anywhere_on_a_line_keeps_the_heading_off_it(unit: str) -> None:
+    page = f"Results $'000\n62.21 49.63 ARPU {unit}\n4,414 4,100 Subscribers"
+    assert not _passes("ARPU of $62,210", page)
+    assert _passes("An amount of $4,414,000", page)
+
+
+def test_values_printed_before_their_label() -> None:
+    page = "18,529 134,784 NPAT ($000s)\n62.21 49.63 ARPU ($)\n4,414 4,100 Subscribers"
+    assert not _passes("ARPU of $62,210", page)
+    assert not _passes("NPAT of $18.5 million", page)  # a known limit
+
+
+def test_an_item_letter_after_the_amounts_is_not_cents() -> None:
+    assert _passes("An outflow of $60k", "$A'000\n(60) (60) (c) production")
+    assert _passes("An inflow of $60k", "$A'000\n60 60 (c) production")
+
+
+@pytest.mark.parametrize(
+    "line", ["Cents", "cps", "(cents)", "Cents Cents", "(cps) (cps)", "\u00a2", "cents per share"]
+)
+def test_a_line_with_only_a_cents_unit_ends_a_heading(line: str) -> None:
+    assert not _passes("Profit of $14,200", f"$'000\nRevenue 100\n{line}\nBasic EPS 14.2")
+    # Real lines end in a space. Without it, "100\nCents" is 100 cents, as before.
+    page = f"$'000 \nRevenue 100 \n{line} \nBasic EPS 14.2 "
+    assert _passes("Revenue of $100k", page)
+    assert not _passes("Profit of $14,200", page)
+    assert _passes("Cash of $7k", f"{page}\n$'000\nCash 7")
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Revenue of $124.5 million", "Consolidated$'000\nRevenue 124,499 1"),
+        ("NPAT of $18.5 million", "NPAT $m\u00b9 18.5"),
+        ("NPAT of $18.5 million", "NPAT ($m)\u00b2 18.5"),
+        ("NPAT of $18.5 million", "NPAT ($m\u2074) 18.5"),
+        ("NPAT of $18,500", "NPAT $000\u00b9 18.5"),
+        ("NPAT of $18.5 million", "NPAT S$m 18.5"),
+        ("NPAT of $18.5 million", "NPAT HK$m 18.5"),
+        ("NPAT of $18,500", "NPAT $ '000 18.5"),
+        ("NPAT of $18,500", "NPAT A$ \u2019000 18.5"),
+    ],
+)
+def test_more_spellings_of_a_money_unit(point: str, page: str) -> None:
+    assert _passes(point, page)
+
+
+@pytest.mark.parametrize("unit", ["2026$'000", "2026A$'000", "2026US$'000", "$4.0 m", "$ 000"])
+def test_a_digit_before_the_unit_still_excludes_it(unit: str) -> None:
+    assert not _passes("Revenue of $124,499,000", f"Results {unit}\nRevenue 124,499")
+    assert not _passes("Revenue of $124,499 million", f"Results {unit}\nRevenue 124,499")
+
+
+def test_a_long_page_is_read_in_one_pass() -> None:
+    class Counted(list[Figure]):
+        reads = 0
+
+        def __getitem__(self, index: Any) -> Any:
+            Counted.reads += 1
+            return super().__getitem__(index)
+
+        def __iter__(self) -> Any:
+            for figure in super().__iter__():
+                Counted.reads += 1
+                yield figure
+
+    text = "Results $m\n" + "Revenue 89.2 105.0\n" * 500
+    figures = Counted(extract_figures(text))
+    assert table_values(text, figures) == {89_200_000, 105_000_000}
+    assert Counted.reads <= 5 * len(figures)
+
+
 # --- rule 4: which figures ---------------------------------------------------------------
 
 
@@ -481,8 +612,10 @@ def test_a_key_figure_counts_only_on_its_pages(page: int, status: str) -> None:
     [
         ("A loss of $15.0m", OFX),  # the "% change" column has no mark of its own
         ("Operating income of $3,000", XERO),  # a note number with a space before it
-        ("Paid $3,000", US1_P5),  # "(3.months)" under a heading unit
-        ("Paid $60k", "Results $m\nRent $'000\nRepayable within 60 days"),
+        ("Paid $7,000", "Results $'000\nPlaced under rule 7"),
+        ("Revenue of $4,414", "Results $'000\nSubscribers 4.414"),  # a count of customers
+        ("NPAT of $12m", "NPAT ($m)12 18.5"),  # a note mark of two digits
+        ("Cash of $89.2 thousand", "Results $m $'000\nCash 89.2 11.5"),  # the last unit counts
     ],
 )
 def test_known_limits_that_pass(point: str, page: str) -> None:
