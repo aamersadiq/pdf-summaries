@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build (Phase 5)**
+**Current stage: Build (Phase 6)**
 
 Last updated: 2026-12-26
 
@@ -21,8 +21,8 @@ Last updated: 2026-12-26
 | 2. Summarisation | **Done; Gate 2 approved** by the user (2026-12-24) | Gate 2: real summaries look right |
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
-| 5. Evaluation | **In progress** (5.1–5.8 built, reviewed and rolled out; Gate 5 open: 33 test PDFs in, all 33 answer keys approved by the user; first Claude eval run done 2026-12-26 and failed on headline length and the number check; the number check is fixed and a second run with prompt v2 failed by less; re-scored with the fixed check and a 95% format mark it **passed**; accepted by the user as the baseline on 2026-12-26, prompt v2 is the default. Waiting for the Gate 5 approval) | Gate 5: first Claude eval run |
-| 6. Release readiness | Not started | Gate 6: ready to run for real |
+| 5. Evaluation | Done; **Gate 5 approved 2026-12-26** (33 approved answer keys; baseline is the re-scored second Claude run with prompt v2) | Gate 5: first Claude eval run |
+| 6. Release readiness | **In progress** | Gate 6: ready to run for real |
 
 ## Stage history
 
@@ -52,3 +52,4 @@ Last updated: 2026-12-26
 - 2026-12-25: **Gate 3 approved by the user.** Phase 4 (Langfuse) started.
 - 2026-12-25: Phase 4 built (Tasks 4.1 and 4.2, both reviewed). **Gate 4 ready: waiting for the user's approval.** The user's approval of a held summary in Langfuse was applied and published within a minute.
 - 2026-12-25: **Gate 4 approved by the user.** Phase 5 (evaluation) started.
+- 2026-12-26: **Gate 5 approved by the user.** Phase 6 (release readiness) started.
