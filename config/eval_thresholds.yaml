@@ -14,7 +14,9 @@ avg_coverage: 0.85
 
 # The share of summaries that pass the automatic checks, 0 to 1. A PDF with no text to check
 # the numbers against is left out of the numbers rate.
-format_pass_rate: 1.0
+# Format is below 1 because its usual fault, a headline a few characters too long, is held for a
+# person in the live app, so it should not fail a whole run.
+format_pass_rate: 0.95
 numbers_pass_rate: 1.0
 
 # How often a summary may say something its answer key forbids.

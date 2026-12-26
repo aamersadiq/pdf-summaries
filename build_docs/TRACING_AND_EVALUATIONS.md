@@ -376,7 +376,8 @@ must_not_include:          # known traps
 | Average faithfulness | ≥ 4.5 |
 | Lowest faithfulness on any case | ≥ 3 |
 | Average coverage | ≥ 0.85 |
-| Format and numbers checks | 100% pass (`unverifiable` excluded). Tone is reported, not gated |
+| Format check | ≥ 95% pass *(user)*. A headline a few characters too long is held for a person in the live app, so it should not fail a whole run. The check itself is unchanged |
+| Numbers check | 100% pass (`unverifiable` excluded). Tone is reported, not gated |
 | `must_not_include` hits | 0 |
 | Against the last accepted run | no measure worse by more than 0.1 (coverage 0.02); exactly that much is allowed |
 | Reviewed cases | ≥ 30 (`min_reviewed_cases`), none with an error |

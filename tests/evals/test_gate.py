@@ -17,7 +17,7 @@ def _agg(**changes: Any) -> RunAggregate:
         "avg_faithfulness": 4.5,
         "min_faithfulness": 3,
         "avg_coverage": 0.85,
-        "format_pass_rate": 1.0,
+        "format_pass_rate": 0.95,
         "numbers_pass_rate": 1.0,
         "must_not_include_hits": 0,
         "errors": 0,
@@ -54,7 +54,7 @@ def test_the_thresholds_file_holds_the_agreed_limits() -> None:
     assert THRESHOLDS.min_reviewed_cases == 30
     assert (THRESHOLDS.avg_faithfulness, THRESHOLDS.min_faithfulness) == (4.5, 3)
     assert THRESHOLDS.avg_coverage == 0.85
-    assert (THRESHOLDS.format_pass_rate, THRESHOLDS.numbers_pass_rate) == (1.0, 1.0)
+    assert (THRESHOLDS.format_pass_rate, THRESHOLDS.numbers_pass_rate) == (0.95, 1.0)
     assert THRESHOLDS.max_must_not_include_hits == 0
     drop = THRESHOLDS.max_drop
     assert (drop.avg_faithfulness, drop.avg_coverage) == (0.1, 0.02)
@@ -82,9 +82,11 @@ def test_fails_any_numbers_fail() -> None:
     assert "umbers" in _reasons(agg)
 
 
-def test_fails_any_format_fail() -> None:
-    results = [_case(n) for n in range(1, 30)] + [_case(30, format="fail")]
-    assert "ormat" in _reasons(aggregate(results, provider="anthropic", cases_total=30))
+@pytest.mark.parametrize("failed, ok", [(1, True), (2, False)])
+def test_one_long_headline_in_33_does_not_fail_the_run(failed: int, ok: bool) -> None:
+    cases = [_case(n, format="fail" if n <= failed else "pass") for n in range(1, 34)]
+    reasons = _reasons(aggregate(cases, provider="anthropic", cases_total=33))
+    assert reasons == ("" if ok else "Format check is 93.94%; it must be at least 95%.")
 
 
 def test_tone_is_not_gated() -> None:
@@ -234,7 +236,7 @@ BASE = (ROOT / "config" / "eval_thresholds.yaml").read_text(encoding="utf-8")
         BASE.replace("avg_coverage: 0.85", "avg_coverage: no"),
         BASE.replace("avg_coverage: 0.85", "avg_coverage: 00.85"),
         BASE.replace("avg_coverage: 0.85", "avg_coverage: -0.1"),
-        BASE.replace("format_pass_rate: 1.0", "format_pass_rate: 1.1"),
+        BASE.replace("format_pass_rate: 0.95", "format_pass_rate: 1.1"),
         BASE.replace("avg_faithfulness: 4.5", "avg_faithfulness: 0.9"),
         BASE.replace("avg_faithfulness: 4.5", "avg_faithfulness: 5.1"),
         BASE.replace("min_faithfulness: 3 ", "min_faithfulness: 6 "),
