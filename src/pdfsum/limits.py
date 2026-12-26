@@ -16,3 +16,7 @@ SETTLE_SECONDS = 30
 on the move (so the judge waits, ``db/documents.py``) and its first add to the review queue may
 be under way (so the review sync waits, ``review/sync.py``). The judge must not start sooner
 than the sync, or a summary it takes down would not be queued at once."""
+
+DATABASE_TIMEOUT_SECONDS = 10.0
+"""The default of the setting with this name: the most one database statement may take
+(``db/engine.py``)."""

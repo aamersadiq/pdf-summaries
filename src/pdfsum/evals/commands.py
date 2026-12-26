@@ -36,8 +36,6 @@ eval_app = typer.Typer(
     help="The offline test set: build it, run it, accept a run.", no_args_is_help=True
 )
 
-_DB_CONNECT_SECONDS = 10
-
 
 class Provider(StrEnum):
     ollama = "ollama"
@@ -59,7 +57,8 @@ def open_books(settings: Settings) -> tuple[Prices, Engine]:
     """The price table, and the database the calls are recorded in (not connected yet)."""
     try:
         return load_prices(settings.prices_file), make_engine(
-            settings.database_url.get_secret_value(), connect_timeout=_DB_CONNECT_SECONDS
+            settings.database_url.get_secret_value(),
+            timeout_seconds=settings.database_timeout_seconds,
         )
     except (OSError, ValueError, SQLAlchemyError) as exc:
         # Not the error's text: it may hold the database URL.

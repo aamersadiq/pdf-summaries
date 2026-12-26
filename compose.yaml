@@ -27,6 +27,7 @@ x-app-environment: &app-environment
   FAILED_DIR: /data/failed
   ANTHROPIC_API_KEY:
   EVAL_DATASET_DIR: /data/eval
+  DATABASE_TIMEOUT_SECONDS:
   ASX_ID_PATTERN:
   POLL_INTERVAL_SECONDS:
   FILE_STABLE_SECONDS:
@@ -297,6 +298,7 @@ services:
       FAILED_DIR: /data/failed
       ANTHROPIC_API_KEY:
       EVAL_DATASET_DIR: /data/eval
+      DATABASE_TIMEOUT_SECONDS:
       ASX_ID_PATTERN:
       POLL_INTERVAL_SECONDS:
       FILE_STABLE_SECONDS:

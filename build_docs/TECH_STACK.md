@@ -2,7 +2,7 @@
 
 Every technology the project uses, and why. This is a living document: update it whenever a technology is added, swapped or upgraded.
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 **Decided** means agreed with the user. **Proposed** means it's Claude's call and can still change until the plan is approved.
 
@@ -51,7 +51,7 @@ Last updated: 2026-12-25
 | Tech | Use | Status |
 |---|---|---|
 | PostgreSQL 16+ | Documents, summaries, review state, the LLM call trace, evaluation results | Proposed |
-| psycopg 3 | PostgreSQL driver | Proposed |
+| psycopg 3 | PostgreSQL driver. Its `Connection.wait` (with a time limit, 3.3.10 or later) is what gives up on a database that never answers | Proposed |
 | SQLAlchemy 2 (Core) | Queries and table definitions | Proposed |
 | Alembic | Database migrations | Proposed |
 

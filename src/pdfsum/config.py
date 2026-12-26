@@ -6,7 +6,11 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from pdfsum.limits import CONNECT_TIMEOUT_SECONDS, LOCK_RENEW_SECONDS
+from pdfsum.limits import (
+    CONNECT_TIMEOUT_SECONDS,
+    DATABASE_TIMEOUT_SECONDS,
+    LOCK_RENEW_SECONDS,
+)
 
 
 class Settings(BaseSettings):
@@ -26,6 +30,9 @@ class Settings(BaseSettings):
 
     # Announcement ID (read from the filename)
     asx_id_pattern: str = r"(?<!\d)(\d{8})(?!\d)"
+
+    # The most one database statement may take, waits for a lock included (``db/engine.py``).
+    database_timeout_seconds: float = Field(default=DATABASE_TIMEOUT_SECONDS, ge=1)
 
     # Worker
     poll_interval_seconds: int = 30

@@ -71,6 +71,13 @@ def init_env(
         typer.echo("Admin password: unchanged, see LANGFUSE_INIT_USER_PASSWORD in .env")
 
 
+def _engine(settings: Settings) -> Engine:
+    return make_engine(
+        settings.database_url.get_secret_value(),
+        timeout_seconds=settings.database_timeout_seconds,
+    )
+
+
 def _worker() -> tuple[Tracer, Engine, Worker]:
     """Logging, settings, database, summariser and tracer, as every worker command needs them."""
     # Imported here: loading the Langfuse SDK is slow, and the healthcheck runs every 15 s.
@@ -83,7 +90,7 @@ def _worker() -> tuple[Tracer, Engine, Worker]:
     except ProviderNotReady as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
-    engine = make_engine(settings.database_url.get_secret_value())
+    engine = _engine(settings)
     tracer = make_tracer(settings)
     return tracer, engine, Worker(settings, engine, summarise, tracer, judge=make_judge(settings))
 
@@ -159,7 +166,7 @@ def process(
 def retry(document_id: Annotated[UUID, typer.Argument(help="The document's id.")]) -> None:
     """Try a failed document again. Its file is read from where it is (usually failed/)."""
     configure_logging()
-    engine = make_engine(get_settings().database_url.get_secret_value())
+    engine = _engine(get_settings())
     try:
         with engine.begin() as conn:
             row = repo.find_by_id(conn, document_id)
@@ -208,7 +215,7 @@ def status(
     """
     configure_logging()
     try:
-        engine = make_engine(get_settings().database_url.get_secret_value())
+        engine = _engine(get_settings())
         try:
             with engine.connect() as conn:
                 found = read_status(conn)
@@ -296,7 +303,7 @@ def _failed_checks(reasons: list[dict[str, Any]]) -> str:
 def review_list() -> None:
     """List the summaries waiting for a decision."""
     configure_logging()
-    engine = make_engine(get_settings().database_url.get_secret_value())
+    engine = _engine(get_settings())
     try:
         with engine.connect() as conn:
             rows = conn.execute(
@@ -326,7 +333,7 @@ def review_list() -> None:
 def review_show(document_id: _DocId) -> None:
     """Show a summary, why it was held and the latest result of each check."""
     configure_logging()
-    engine = make_engine(get_settings().database_url.get_secret_value())
+    engine = _engine(get_settings())
     try:
         with engine.connect() as conn:
             row = repo.find_by_id(conn, document_id)
@@ -405,7 +412,7 @@ def _decide(
         code = code.strip().lower()
     settings = get_settings()
     reviewer = by or getpass.getuser()
-    engine = make_engine(settings.database_url.get_secret_value())
+    engine = _engine(settings)
     try:
         with engine.begin() as conn:
             applied = apply_decision(
