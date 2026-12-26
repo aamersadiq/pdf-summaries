@@ -43,7 +43,7 @@ from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.deadline import Cutoff
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count, page_texts
-from pdfsum.pipeline.files import StabilityTracker, target_path
+from pdfsum.pipeline.files import StabilityTracker, sha256_file, target_path
 from pdfsum.pipeline.reconcile import (
     complete_move,
     finish_stranded_input,
@@ -68,6 +68,7 @@ from pdfsum.tracing.tracer import (
 log = structlog.get_logger()
 
 FILE_MISSING = "file_missing"
+FILE_CHANGED = "file_changed"
 TOO_MANY_PAGES = "too_many_pages"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
@@ -471,9 +472,13 @@ class Worker:
             try:
                 with self.engine.connect() as conn:
                     with conn.begin():
-                        known = repo.find_by_file_path(conn, path) is not None
-                    if known:
-                        continue  # a pending file waits in input/; no need to hash it again
+                        rows = repo.find_by_file_path(conn, path)
+                    if any(row.status not in repo.TERMINAL for row in rows):
+                        continue  # a pending file waits in input/; the claim checks its hash
+                    if rows:  # finished: is this its file (a failed move), or a different PDF?
+                        sha = sha256_file(path)
+                        if any(row.content_sha256 == sha for row in rows):
+                            continue  # ``retry_moves`` files it
                     if finish_stranded_input(conn, self.settings, path):
                         continue
                     register_file(conn, path, self.settings)
@@ -557,6 +562,10 @@ class Worker:
         log.info("document_claimed", stage="claim", file_path=str(path))
         self._trace_claim(claimed, trace)
         try:
+            if sha256_file(path) != claimed.content_sha256:
+                # Swapped after it was registered. The scan registers the PDF that is there now.
+                self._fail(claimed, trace, FILE_CHANGED, permanent=True)
+                return
             n_pages = page_count(path)
         except FileNotFoundError:
             self._fail(claimed, trace, FILE_MISSING, permanent=True)
@@ -618,7 +627,20 @@ class Worker:
         else:
             with trace.span("checks") as step:
                 saved = self._run_checks(self.summarise, path, n_pages, saved, step)
+        if self._was_swapped(claimed):  # the summary may be about the other PDF
+            self._record_calls(claimed, saved)
+            self._fail(claimed, trace, FILE_CHANGED, permanent=True)
+            return
         self._save_and_file(claimed, trace, path, n_pages, saved)
+
+    @staticmethod
+    def _was_swapped(claimed: Claimed) -> bool:
+        """True if another PDF is at the document's path now. A file that is gone or cannot be
+        read is not a swap; the move after the save deals with it."""
+        try:
+            return sha256_file(claimed.file_path) != claimed.content_sha256
+        except OSError:
+            return False
 
     def _run_checks(
         self,
@@ -807,7 +829,11 @@ class Worker:
             trace.finish("held" if held else "published", output=saved.summary_json)
             self._post_scores(trace.trace_id, saved.check_results)
         with trace.span("move") as step, self.engine.connect() as conn:
-            moved = complete_move(conn, claimed.id, path, dest) if target != path else path
+            moved = (
+                complete_move(conn, claimed.id, path, dest, claimed.content_sha256)
+                if target != path
+                else path
+            )
             self._trace_move(trace, step, moved)
 
     def _save(
@@ -1019,5 +1045,11 @@ class Worker:
                 trace.span("move") as step,
                 self.engine.connect() as conn,
             ):
-                moved = move_recorded(conn, claimed.id, claimed.file_path, self.settings.failed_dir)
+                moved = move_recorded(
+                    conn,
+                    claimed.id,
+                    claimed.file_path,
+                    self.settings.failed_dir,
+                    claimed.content_sha256,
+                )
                 self._trace_move(trace, step, moved)

@@ -24,6 +24,9 @@ worker starts, before the first scan, and repairs each such window
     left in place, with the row pointing at it. An operator removes the partial file, and
     the next tick finishes the move (see ARCHITECTURE.md §7 and the README).
 
+A file belongs to a row only if its SHA-256 is the row's. A different PDF that has the name of
+a finished row's lost file is a new document: the scan registers it.
+
 Every function takes a connection with no transaction open and commits its own.
 """
 
@@ -67,28 +70,41 @@ def _point_at(conn: Connection, document_id: UUID, path: Path) -> None:
         log.error("file_path_update_failed", document_id=str(document_id), exc_info=True)
 
 
-def complete_move(conn: Connection, document_id: UUID, src: Path, dest_dir: Path) -> Path | None:
+class _OtherContent(Exception):
+    """The file at a document's old path is not that document (internal)."""
+
+
+def complete_move(
+    conn: Connection, document_id: UUID, src: Path, dest_dir: Path, sha256: str
+) -> Path | None:
     """Move ``src`` into ``dest_dir``. The row must already name the target.
 
+    ``sha256`` is the row's: a file with other content is another document and is not touched.
     Returns the new path, also if another process has made this very move already, or None if
-    the file stayed where it was. Then the row is pointed back at ``src``, so it still says
-    where the file really is, and the error is logged.
+    the document was not moved (logged). If its file stayed at ``src``, the row is pointed back
+    at it. If its file is gone, the row keeps naming the target.
     """
     target = target_path(src, dest_dir, document_id)
     try:
+        if sha256_file(src) != sha256:
+            raise _OtherContent(f"another document is at {src}")
         return move_into(src, dest_dir, document_id)
-    except OSError as exc:
+    except (OSError, _OtherContent) as exc:
         blocked = isinstance(exc, FileExistsError)
-        if blocked and _is_same_content(src, target):
+        if blocked and _holds(target, sha256):
             # The copy fallback finished but the process died before removing the source.
             src.unlink(missing_ok=True)
             log.info("move_finished", document_id=str(document_id), target=str(target))
             return target
         # Asked last: the other process may have finished during the comparison. If it finishes
         # after this, the row names a file that is gone, and ``retry_moves`` corrects it.
-        if _moved_already(src, target):
+        gone = isinstance(exc, _OtherContent) or not src.exists()
+        if gone and _holds(target, sha256):
             log.info("move_already_made", document_id=str(document_id), target=str(target))
             return target
+        if gone:
+            log.error("document_file_missing", document_id=str(document_id), file_path=str(src))
+            return None
         log.error(
             "move_blocked" if blocked else "move_failed",
             document_id=str(document_id),
@@ -100,17 +116,6 @@ def complete_move(conn: Connection, document_id: UUID, src: Path, dest_dir: Path
     return None
 
 
-def _moved_already(src: Path, target: Path) -> bool:
-    """True if ``src`` is gone and ``target``, whose name holds the document's id, is there.
-
-    A move removes its source last, so the target is then complete.
-    """
-    try:
-        return not src.exists() and target.is_file()
-    except OSError:
-        return False
-
-
 def _existed_before(src: Path, target: Path) -> bool:
     """True if ``src`` was there before ``target`` was written (so it is the copy's source)."""
     try:
@@ -119,21 +124,17 @@ def _existed_before(src: Path, target: Path) -> bool:
         return False
 
 
-def _is_same_content(a: Path, b: Path) -> bool:
-    try:
-        return a.stat().st_size == b.stat().st_size and sha256_file(a) == sha256_file(b)
-    except OSError:
-        return False
-
-
 def _holds(path: Path, sha256: str) -> bool:
+    """True if ``path`` is there and has this content. A file that cannot be read does not."""
     try:
         return path.is_file() and sha256_file(path) == sha256
     except OSError:
         return False
 
 
-def move_recorded(conn: Connection, document_id: UUID, src: Path, dest_dir: Path) -> Path | None:
+def move_recorded(
+    conn: Connection, document_id: UUID, src: Path, dest_dir: Path, sha256: str
+) -> Path | None:
     """Record the target in the row, then move the file there (database first).
 
     A file already in ``dest_dir`` is left as it is (a retried file is not renamed twice).
@@ -146,7 +147,7 @@ def move_recorded(conn: Connection, document_id: UUID, src: Path, dest_dir: Path
         return None
     with conn.begin():
         repo.set_file_path(conn, document_id, target_path(src, dest_dir, document_id))
-    return complete_move(conn, document_id, src, dest_dir)
+    return complete_move(conn, document_id, src, dest_dir, sha256)
 
 
 def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | None = None) -> int:
@@ -155,10 +156,15 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
     This also files rows that ``claim_next`` failed (``missing_announcement_id``,
     ``lock_expired``), whose files were never moved.
 
+    A file belongs to a row only if its content is the row's. A different PDF under the same name
+    is a new document: the scan registers it, and here the row's own file counts as gone.
+
     A file that is gone from ``input/`` may have been moved by another process that was still
     copying when this row was pointed back. If the target holds the document, the row is set to
     it. If not, the file is missing: an error, logged once while its id is in ``missing``, which
-    the caller keeps between ticks. Without ``missing`` the caller reports missing files itself.
+    the caller keeps between ticks. If a different PDF has its old path, the row is set to the
+    target all the same, so no two rows keep naming one path. Without ``missing`` the caller
+    reports missing files itself.
     Returns the number of rows put right.
     """
     with conn.begin():
@@ -167,14 +173,25 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
     for row in rows:
         src = Path(row.file_path)
         dest = destination(settings, row.status)
-        if not src.exists():
+        try:
+            is_own = src.exists() and sha256_file(src) == row.content_sha256
+        except FileNotFoundError:  # moved this very moment
+            is_own = False
+        except OSError as exc:  # in use, a share hiccup: the next tick tries again
+            log.error("move_failed", document_id=str(row.id), source=str(src), error=str(exc))
+            continue
+        if not is_own:
             target = target_path(src, dest, row.id)
             if _holds(target, row.content_sha256):
                 with conn.begin():
                     repo.set_file_path(conn, row.id, target)
                 log.info("move_already_made", document_id=str(row.id), target=str(target))
                 moved += 1
-            elif missing is not None and row.id not in missing:
+                continue
+            if src.exists() and not target.exists():
+                with conn.begin():
+                    repo.set_file_path(conn, row.id, target)
+            if missing is not None and row.id not in missing:
                 missing.add(row.id)
                 log.error(
                     "document_file_missing",
@@ -185,7 +202,7 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
             continue
         if missing is not None:
             missing.discard(row.id)
-        if move_recorded(conn, row.id, src, dest) is not None:
+        if move_recorded(conn, row.id, src, dest, row.content_sha256) is not None:
             moved += 1
     return moved
 
@@ -218,11 +235,11 @@ def finish_stranded_input(
         target = Path(row.file_path)
         if not target.exists():
             log.warning("finishing_interrupted_move", document_id=str(row.id), source=str(path))
-            complete_move(conn, row.id, path, target.parent)
+            complete_move(conn, row.id, path, target.parent, sha)
             return True
     for row in rows:
         target = Path(row.file_path)
-        if startup and _is_same_content(path, target) and _existed_before(path, target):
+        if startup and _holds(target, sha) and _existed_before(path, target):
             path.unlink()
             log.warning(
                 "leftover_copy_removed",
@@ -233,8 +250,10 @@ def finish_stranded_input(
             return True
     for row in rows:
         target = Path(row.file_path)
-        if not _is_same_content(path, target):
-            if _moved_already(path, target):  # another process was copying, and is done now
+        if not _holds(target, sha):
+            if not path.exists() and _holds(
+                target, sha
+            ):  # another process was copying, and is done now
                 log.info("move_already_made", document_id=str(row.id), target=str(target))
                 return True
             log.error(
@@ -290,7 +309,7 @@ def _repair_missing(conn: Connection, settings: Settings, missing: set[UUID]) ->
         # Where the file belongs, whatever folder the row names: that may be ``input/``.
         dest = destination(settings, row.status)
         if row.status in repo.TERMINAL and not _same_folder(found.parent, dest):
-            if move_recorded(conn, row.id, found, dest) is not None:
+            if move_recorded(conn, row.id, found, dest, row.content_sha256) is not None:
                 repaired += 1
         else:
             _point_at(conn, row.id, found)
@@ -351,8 +370,8 @@ def _orphan(conn: Connection, path: Path, *, delete_stale: bool) -> None:
     if (
         delete_stale
         and row is not None
-        and Path(row.file_path).exists()
         and sha256_file(path) == row.content_sha256
+        and _holds(Path(row.file_path), row.content_sha256)
     ):
         # An old copy from a retry reset: the row's own file holds the same bytes.
         path.unlink()

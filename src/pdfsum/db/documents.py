@@ -24,8 +24,18 @@ _LIVE = (DocStatus.success, DocStatus.pending, DocStatus.processing)
 TERMINAL = (DocStatus.success, DocStatus.failed, DocStatus.duplicate)
 
 
-def find_by_file_path(conn: Connection, file_path: Path) -> Row[Any] | None:
-    return conn.execute(select(documents).where(documents.c.file_path == str(file_path))).first()
+def find_by_file_path(conn: Connection, file_path: Path) -> list[Row[Any]]:
+    """The rows that name this path, oldest first.
+
+    Two can: a finished row whose own file is gone, and the new document that took its path.
+    """
+    return list(
+        conn.execute(
+            select(documents)
+            .where(documents.c.file_path == str(file_path))
+            .order_by(documents.c.created_at, documents.c.id)
+        )
+    )
 
 
 def lock_content(conn: Connection, sha: str) -> None:

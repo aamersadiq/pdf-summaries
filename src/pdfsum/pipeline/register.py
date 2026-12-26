@@ -119,11 +119,12 @@ def _decide(
     # One worker at a time per content. This settles identical bytes dropped under
     # different IDs, which no unique index covers. Released when the transaction ends.
     repo.lock_content(conn, sha)
-    known = repo.find_by_file_path(conn, path)
-    if known is not None:
+    for known in repo.find_by_file_path(conn, path):
         # Already registered (a NEW or RETRY_RESET file stays in input/ and is seen
-        # again on the next scan). Do nothing: no row, no move.
-        return RegisterOutcome.ALREADY_REGISTERED, known.id, None, None
+        # again on the next scan). Do nothing: no row, no move. A finished row with other
+        # content is another document whose own file is gone: this file is new.
+        if known.status not in repo.TERMINAL or known.content_sha256 == sha:
+            return RegisterOutcome.ALREADY_REGISTERED, known.id, None, None
     new_id = uuid.uuid4()
 
     def put(

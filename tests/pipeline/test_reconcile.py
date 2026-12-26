@@ -1,6 +1,7 @@
 """Startup reconcile: every crash window between "row committed" and "file moved" is repaired."""
 
 import errno
+import hashlib
 import os
 import shutil
 import threading
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import Engine, insert
 from structlog.testing import capture_logs
+from tests.fixtures.pdfs import make_text_pdf
 from tests.pipeline.helpers import all_rows, doc_row, events, names
 
 from pdfsum.config import Settings
@@ -195,8 +197,20 @@ def test_reconcile_retries_a_failed_move_back_to_input(db: Engine, folders: Sett
     stuck.write_bytes(b"pdf")
     dup = folders.input_dir / "copy.pdf"
     dup.write_bytes(b"dup")
-    failed_id = _add(db, status="failed", file_path=str(stuck), last_error="no_announcement_id")
-    dup_id = _add(db, status="duplicate", original_name="copy.pdf", file_path=str(dup))
+    failed_id = _add(
+        db,
+        status="failed",
+        file_path=str(stuck),
+        last_error="no_announcement_id",
+        content_sha256=sha256_file(stuck),
+    )
+    dup_id = _add(
+        db,
+        status="duplicate",
+        original_name="copy.pdf",
+        file_path=str(dup),
+        content_sha256=sha256_file(dup),
+    )
 
     assert _reconcile(db, folders) == 2
 
@@ -211,7 +225,7 @@ def test_reconcile_logs_error_when_the_retried_move_fails_again(
 ) -> None:
     stuck = folders.input_dir / "report.pdf"
     stuck.write_bytes(b"pdf")
-    doc_id = _add(db, status="failed", file_path=str(stuck))
+    doc_id = _add(db, status="failed", file_path=str(stuck), content_sha256=sha256_file(stuck))
 
     def denied(*_a: object, **_k: object) -> Path:
         raise PermissionError(13, "denied")
@@ -393,7 +407,7 @@ def _slow_copy_elsewhere(
 
     def other() -> None:
         with db.connect() as conn:
-            complete_move(conn, doc_id, src, dest)
+            complete_move(conn, doc_id, src, dest, sha256_file(src))
 
     monkeypatch.setattr(os, "link", link)
     monkeypatch.setattr(shutil, "copyfileobj", slow)
@@ -422,7 +436,8 @@ def test_a_copy_under_way_in_another_process_ends_with_the_right_path(
         db.connect() as conn,
     ):
         if by == "worker":
-            assert complete_move(conn, doc_id, src, folders.processed_dir) is None
+            sha = sha256_file(src)
+            assert complete_move(conn, doc_id, src, folders.processed_dir, sha) is None
         else:
             assert finish_stranded_input(conn, folders, src)
         assert retry_moves(conn, folders, missing=set()) == 0  # the same tick: not done yet
@@ -443,18 +458,20 @@ def test_a_source_removed_while_it_is_compared(
     """The other process finishes at that very moment."""
     doc_id, src, target = _filed_row(db, folders, b"x" * 1000)
     target.write_bytes(b"x" * (500 if partial else 1000))
-    compare = reconcile_module._is_same_content
+    sha = sha256_file(src)
+    compare = reconcile_module._holds
 
-    def finished_meanwhile(a: Path, b: Path) -> bool:
-        same = compare(a, b) if partial else False
+    def finished_meanwhile(path: Path, sha256: str) -> bool:
+        same = compare(path, sha256) if partial else False
         target.write_bytes(b"x" * 1000)
         src.unlink(missing_ok=True)
-        return same if partial else compare(a, b)
+        monkeypatch.setattr(reconcile_module, "_holds", compare)
+        return same
 
-    monkeypatch.setattr(reconcile_module, "_is_same_content", finished_meanwhile)
+    monkeypatch.setattr(reconcile_module, "_holds", finished_meanwhile)
     with db.connect() as conn, capture_logs() as logs:
         if by == "worker":
-            assert complete_move(conn, doc_id, src, folders.processed_dir) == target
+            assert complete_move(conn, doc_id, src, folders.processed_dir, sha) == target
         else:
             assert finish_stranded_input(conn, folders, src)
     assert doc_row(db, doc_id)["file_path"] == str(target)
@@ -467,7 +484,15 @@ def test_a_truly_missing_file_is_reported_once(
 ) -> None:
     doc_id = uuid.uuid4()
     gone = folders.input_dir / "a.pdf"
-    _add(db, id=doc_id, status="success", asx_announcement_id="1", file_path=str(gone))
+    own = hashlib.sha256(b"pdf").hexdigest()
+    _add(
+        db,
+        id=doc_id,
+        status="success",
+        asx_announcement_id="1",
+        file_path=str(gone),
+        content_sha256=own,
+    )
     if at_target is not None:
         (folders.processed_dir / f"{doc_id}_a.pdf").write_bytes(at_target)
     missing: set[uuid.UUID] = set()
@@ -495,3 +520,136 @@ def test_a_missing_file_is_reported_once_at_start_and_not_by_the_ticks(
         worker.tick()
         worker.tick()
     assert len(events(logs, "document_file_missing")) == 1
+
+
+# --- a file belongs to a row only if its content is the row's ---
+
+NAME = "BHP_02791234.pdf"
+
+
+def _finished_row_at(
+    db: Engine, path: Path, content: bytes, *, asx_id: str | None, status: str = "success"
+) -> uuid.UUID:
+    return _add(
+        db,
+        status=status,
+        asx_announcement_id=asx_id,
+        original_name=path.name,
+        file_path=str(path),
+        content_sha256=hashlib.sha256(content).hexdigest(),
+    )
+
+
+@pytest.mark.parametrize("startup", [False, True], ids=["ticks", "with a start"])
+@pytest.mark.parametrize("filed", [False, True], ids=["old PDF lost", "old PDF filed"])
+@pytest.mark.parametrize("same_id", [False, True], ids=["free ID", "same ID"])
+def test_a_different_pdf_with_the_name_of_a_finished_row(
+    db: Engine, folders: Settings, filed: bool, same_id: bool, startup: bool
+) -> None:
+    """It is a new document, never filed under the old row."""
+    src = folders.input_dir / NAME
+    old = _finished_row_at(
+        db, src, b"old", asx_id="02791234" if same_id else None, status="success"
+    )
+    old_target = folders.processed_dir / f"{old}_{NAME}"
+    if filed:
+        old_target.write_bytes(b"old")
+    make_text_pdf(src, ["another announcement"])
+    new_sha = sha256_file(src)
+    worker = Worker(folders, db, fake_summarise)
+    with capture_logs() as logs:
+        if startup:
+            worker.startup()
+        for _ in range(3):
+            worker.tick()
+
+    (new,) = [r for r in all_rows(db) if r["id"] != old]
+    assert new["content_sha256"] == new_sha
+    assert sha256_file(Path(new["file_path"])) == new_sha
+    if same_id:  # the ID rules, as for any other PDF: the ID is taken
+        assert (new["status"], new["last_error"]) == (
+            "failed",
+            "announcement_id_conflict: 02791234",
+        )
+    else:
+        assert (new["status"], new["asx_announcement_id"]) == ("success", "02791234")
+    assert not src.exists()
+
+    assert not events(logs, "move_blocked")
+    assert len(events(logs, "document_file_missing")) == (0 if filed else 1)
+    if filed:
+        assert doc_row(db, old)["file_path"] == str(old_target)
+        assert old_target.read_bytes() == b"old"
+    else:
+        assert not old_target.exists()
+
+
+def test_two_rows_do_not_keep_the_same_path(db: Engine, folders: Settings) -> None:
+    """The new PDF has to wait in input/: the old row then names its own place."""
+    src = folders.input_dir / NAME
+    old = _finished_row_at(db, src, b"old", asx_id=None)
+    make_text_pdf(src, ["another announcement"])
+    with db.connect() as conn:
+        outcome, new = register_file(conn, src, folders)
+        assert outcome is RegisterOutcome.NEW
+        assert register_file(conn, src, folders) == (RegisterOutcome.ALREADY_REGISTERED, new)
+        with capture_logs() as logs:
+            assert retry_moves(conn, folders, missing=set()) == 0
+    assert len(events(logs, "document_file_missing")) == 1
+    assert doc_row(db, new)["file_path"] == str(src) and src.exists()
+    assert doc_row(db, old)["file_path"] == str(folders.processed_dir / f"{old}_{NAME}")
+
+
+def test_the_same_pdf_dropped_again_is_a_duplicate(db: Engine, folders: Settings) -> None:
+    src = make_text_pdf(folders.input_dir / NAME, ["an announcement"])
+    content = src.read_bytes()
+    worker = Worker(folders, db, fake_summarise)
+    worker.tick()
+    worker.tick()
+    src.write_bytes(content)
+    worker.tick()
+    worker.tick()
+    assert [r["status"] for r in all_rows(db)] == ["success", "duplicate"]
+    assert not src.exists() and len(names(folders.processed_dir)) == 2
+
+
+def test_complete_move_leaves_another_pdf_alone(db: Engine, folders: Settings) -> None:
+    doc_id, src, target = _filed_row(db, folders, b"own")
+    own = sha256_file(src)
+    src.write_bytes(b"swapped after the save")
+    with db.connect() as conn, capture_logs() as logs:
+        assert complete_move(conn, doc_id, src, folders.processed_dir, own) is None
+    assert src.exists() and not target.exists()
+    assert doc_row(db, doc_id)["file_path"] == str(target)  # not the other PDF's path
+    assert events(logs, "document_file_missing")
+
+
+def test_a_failed_copy_stays_when_the_file_in_input_is_another_one(
+    db: Engine, folders: Settings
+) -> None:
+    """(c) A retry reset, and then the PDF in input/ was swapped: the old copy is the only one."""
+    src = folders.input_dir / NAME
+    src.write_bytes(b"swapped")
+    doc_id = _finished_row_at(db, src, b"own", asx_id="02791234", status="pending")
+    copy = folders.failed_dir / f"{doc_id}_{NAME}"
+    copy.write_bytes(b"own")
+    with capture_logs() as logs:
+        _reconcile(db, folders)
+    assert copy.read_bytes() == b"own" and events(logs, "orphan_file")
+
+
+def test_an_unreadable_file_is_a_failed_move_not_a_missing_file(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = folders.input_dir / NAME
+    src.write_bytes(b"own")
+    doc_id = _finished_row_at(db, src, b"own", asx_id=None)
+
+    def locked(_path: Path) -> str:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(reconcile_module, "sha256_file", locked)
+    with db.connect() as conn, capture_logs() as logs:
+        assert retry_moves(conn, folders, missing=set()) == 0
+    assert events(logs, "move_failed") and not events(logs, "document_file_missing")
+    assert doc_row(db, doc_id)["file_path"] == str(src)

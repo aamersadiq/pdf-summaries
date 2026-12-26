@@ -24,6 +24,7 @@ from pdfsum.db.documents import Claimed
 from pdfsum.db.schema import ReviewState, documents
 from pdfsum.llm.base import PermanentLLMError, TransientLLMError
 from pdfsum.pipeline import worker as worker_module
+from pdfsum.pipeline.files import sha256_file
 from pdfsum.pipeline.register import register_file
 from pdfsum.pipeline.worker import SavedSummary, Worker, fake_summarise
 from pdfsum.tracing.tracer import TraceHandle
@@ -377,7 +378,7 @@ def test_row_failed_inside_claim_has_its_file_moved(db: Engine, folders: Setting
                 "insert into documents (original_name, file_path, content_sha256, status) "
                 "values (:n, :p, :s, 'pending')"
             ),
-            {"n": pdf.name, "p": str(pdf), "s": "1" * 64},
+            {"n": pdf.name, "p": str(pdf), "s": sha256_file(pdf)},
         )
     worker = Worker(folders, db, Scripted())
     worker.tick()
@@ -778,3 +779,41 @@ def test_model_named_fake_is_always_held_with_the_fake_reason(
     row = _only_row(db)
     assert row["review_state"] == "pending_review" and row["is_published"] is False
     assert [r["check"] for r in row["review_reasons"]] == ["fake_summary"]
+
+
+@pytest.mark.parametrize("when", ["before the claim", "during the summary"])
+def test_a_swapped_pdf_is_never_summarised_under_the_old_hash(
+    db: Engine, folders: Settings, when: str
+) -> None:
+    src = make_text_pdf(folders.input_dir / "BHP_02791234.pdf", ["first"])
+    with db.connect() as conn:
+        _, doc_id = register_file(conn, src, folders)
+
+    def swap() -> None:
+        make_text_pdf(src, ["second, another document"])
+
+    seen: list[str] = []
+
+    def summarise(claimed: Claimed, pdf_path: Path, n_pages: int) -> SavedSummary:
+        seen.append("called")
+        saved = fake_summarise(claimed, pdf_path, n_pages)
+        if when == "during the summary":
+            swap()
+        return saved
+
+    if when == "before the claim":
+        swap()
+    worker = Worker(folders, db, summarise)
+    worker.tick()
+    assert seen == ([] if when == "before the claim" else ["called"])
+    row = doc_row(db, doc_id)
+    assert (row["status"], row["last_error"], row["summary_json"]) == (
+        "failed",
+        "file_changed",
+        None,
+    )
+    worker.tick()  # the scan registers the PDF that is there now
+    assert not src.exists()
+    (new,) = [r for r in all_rows(db) if r["id"] != doc_id]
+    assert sha256_file(Path(new["file_path"])) == new["content_sha256"] != row["content_sha256"]
+    assert new["last_error"] == "announcement_id_conflict: 02791234"
