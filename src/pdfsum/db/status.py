@@ -1,0 +1,105 @@
+"""What ``pdfsum status`` shows. It only reads, and every time is compared by the database clock."""
+
+from datetime import timedelta
+from typing import NamedTuple
+from uuid import UUID
+
+from sqlalchemy import Connection, func, select
+
+from pdfsum.db.schema import DocStatus, ReviewState, documents
+
+RECENT = timedelta(hours=24)
+"""A failure younger than this is recent; a review waiting longer than this is late."""
+LISTED = 20
+"""The most documents shown in one list. The counts are always complete."""
+
+# Rows that failed before ``completed_at`` was set for a failure have only the older times.
+_FAILED_AT = func.coalesce(documents.c.completed_at, documents.c.started_at, documents.c.created_at)
+_HELD_AT = func.coalesce(documents.c.held_at, documents.c.completed_at, documents.c.created_at)
+
+
+class Failure(NamedTuple):
+    id: UUID
+    name: str
+    reason: str | None
+
+
+class Stuck(NamedTuple):
+    id: UUID
+    name: str
+    expired_for: timedelta
+
+
+class Status(NamedTuple):
+    counts: dict[DocStatus, int]
+    """Every status, those without a document too."""
+    waiting: int
+    """Summaries that wait for a person."""
+    oldest_wait: timedelta | None
+    failed_recently: int
+    failures: list[Failure]
+    """The newest ones, at most ``LISTED``."""
+    stuck: int
+    """Documents in ``processing`` whose lock has run out."""
+    stuck_documents: list[Stuck]
+    """Those stuck longest, at most ``LISTED``."""
+
+    @property
+    def needs_attention(self) -> bool:
+        """A document failed recently, or a review is late."""
+        late = self.oldest_wait is not None and self.oldest_wait > RECENT
+        return self.failed_recently > 0 or late
+
+
+def read_status(conn: Connection) -> Status:
+    """Everything in one read-only snapshot, so that the numbers fit together.
+
+    ``conn`` must have no transaction open.
+    """
+    conn = conn.execution_options(isolation_level="REPEATABLE READ", postgresql_readonly=True)
+    found = {
+        row.status: row.n
+        for row in conn.execute(
+            select(documents.c.status, func.count().label("n")).group_by(documents.c.status)
+        )
+    }
+    waiting = conn.execute(
+        select(func.count().label("n"), (func.now() - func.min(_HELD_AT)).label("oldest")).where(
+            documents.c.status == DocStatus.success,
+            documents.c.review_state == ReviewState.pending_review,
+        )
+    ).one()
+    failed = (documents.c.status == DocStatus.failed, _FAILED_AT > func.now() - RECENT)
+    failures = conn.execute(
+        select(documents.c.id, documents.c.original_name, documents.c.last_error)
+        .where(*failed)
+        .order_by(_FAILED_AT.desc(), documents.c.id)
+        .limit(LISTED)
+    ).all()
+    expired = (
+        documents.c.status == DocStatus.processing,
+        documents.c.locked_until < func.now(),
+    )
+    stuck = conn.execute(
+        select(
+            documents.c.id,
+            documents.c.original_name,
+            (func.now() - documents.c.locked_until).label("expired_for"),
+        )
+        .where(*expired)
+        .order_by(documents.c.locked_until, documents.c.id)
+        .limit(LISTED)
+    ).all()
+    return Status(
+        counts={status: found.get(status, 0) for status in DocStatus},
+        waiting=waiting.n,
+        oldest_wait=waiting.oldest,
+        failed_recently=conn.execute(
+            select(func.count()).select_from(documents).where(*failed)
+        ).scalar_one(),
+        failures=[Failure(*row) for row in failures],
+        stuck=conn.execute(
+            select(func.count()).select_from(documents).where(*expired)
+        ).scalar_one(),
+        stuck_documents=[Stuck(row.id, row.original_name, row.expired_for) for row in stuck],
+    )

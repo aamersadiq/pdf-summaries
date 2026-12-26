@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from pdfsum.checks.checks import load_denylist
 from pdfsum.cli import app
 from pdfsum.config import Settings
-from pdfsum.llm.base import LLMResult, Usage
+from pdfsum.llm.base import LLMResult, PermanentLLMError, Usage
 from pdfsum.llm.costs import load_prices
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.pipeline.worker import LLMSummariser, Worker, fake_summarise
@@ -247,3 +247,16 @@ def test_cli_decision_posts_score(
     assert tracer.closed
     assert runner.invoke(app, command).exit_code == 1  # not applied, so nothing is posted
     assert len(tracer.seen) == 1
+
+
+def test_show_keeps_the_checks_of_the_old_summary_after_a_failed_rerun(
+    db: Engine, cli_env: Settings
+) -> None:
+    """The row still holds the old summary; ``completed_at`` is the time of the failure."""
+    client = FakeLLMClient([_result(BAD), PermanentLLMError("refusal")])
+    worker, doc_id = _hold_one(cli_env, db, client)
+    assert runner.invoke(app, ["review", "rerun", str(doc_id)]).exit_code == 0
+    worker.tick()
+    assert all_rows(db)[0]["status"] == "failed"
+    checks = runner.invoke(app, ["review", "show", str(doc_id)]).output.split("Latest checks:")[1]
+    assert "numbers: fail" in checks

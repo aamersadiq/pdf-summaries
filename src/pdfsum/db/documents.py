@@ -8,7 +8,7 @@ from typing import Any, Literal, NamedTuple, cast
 from uuid import UUID
 
 import structlog
-from sqlalchemy import Connection, Row, case, desc, func, insert, literal, select, text, update
+from sqlalchemy import Connection, Row, case, desc, func, insert, select, text, true, update
 from sqlalchemy.exc import IntegrityError
 
 from pdfsum.db.schema import DocStatus, ReviewState, documents
@@ -147,7 +147,7 @@ class Claimed(NamedTuple):
 _FAIL_EXHAUSTED = text(
     """
     UPDATE documents
-    SET status = 'failed', last_error = :err, locked_until = NULL
+    SET status = 'failed', last_error = :err, locked_until = NULL, completed_at = now()
     WHERE status = 'processing' AND locked_until < now() AND attempts >= :max_attempts
     RETURNING id
     """
@@ -367,16 +367,13 @@ def record_failed_attempt(
     """Record a failed attempt. Returns the new status.
 
     ``failed`` if permanent or the attempts have reached ``max_attempts``, else ``pending``
-    (the row will be claimed again). Raises ``LostClaim`` if the row is not ``processing`` or
-    its ``attempts`` differ from ``claimed_attempts`` (it was reclaimed); the row is unchanged.
+    (the row will be claimed again). For ``failed``, ``completed_at`` is the time it failed. Raises
+    ``LostClaim`` if the row is not ``processing`` or its ``attempts`` differ from
+    ``claimed_attempts`` (it was reclaimed); the row is unchanged.
     """
-    new_status = (
-        literal(DocStatus.failed, documents.c.status.type)
-        if permanent
-        else case(
-            (documents.c.attempts >= max_attempts, DocStatus.failed.value),
-            else_=DocStatus.pending.value,
-        ).cast(documents.c.status.type)
+    final = true() if permanent else documents.c.attempts >= max_attempts
+    new_status = case((final, DocStatus.failed.value), else_=DocStatus.pending.value).cast(
+        documents.c.status.type
     )
     result = conn.execute(
         update(documents)
@@ -385,7 +382,12 @@ def record_failed_attempt(
             documents.c.status == DocStatus.processing,
             documents.c.attempts == claimed_attempts,
         )
-        .values(status=new_status, last_error=error, locked_until=None)
+        .values(
+            status=new_status,
+            last_error=error,
+            locked_until=None,
+            completed_at=case((final, func.now()), else_=None),
+        )
         .returning(documents.c.status)
     )
     row = result.first()

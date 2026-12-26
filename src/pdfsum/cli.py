@@ -2,7 +2,7 @@ import getpass
 import signal
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as package_version
 from pathlib import Path
 from types import FrameType
@@ -12,13 +12,16 @@ from uuid import UUID
 import structlog
 import typer
 from sqlalchemy import ColumnElement, Engine, Row, select
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
+from pdfsum.db.status import Status, read_status
 from pdfsum.evals import gate_commands  # noqa: F401 - adds run, runs and accept to eval_app
 from pdfsum.evals.commands import eval_app
+from pdfsum.evals.judge_call import shorten
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
@@ -186,6 +189,79 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
     return None
 
 
+_MAX_REASON = 200
+
+
+@app.command()
+def status(
+    exit_code: Annotated[
+        bool,
+        typer.Option(
+            "--exit-code",
+            help="Exit 1 if a document failed in the last 24 hours, or a review waits longer.",
+        ),
+    ] = False,
+) -> None:
+    """Show how many documents there are, what failed and what waits for a person.
+
+    Exits 2 if the database cannot be read.
+    """
+    configure_logging()
+    try:
+        engine = make_engine(get_settings().database_url.get_secret_value())
+        try:
+            with engine.connect() as conn:
+                found = read_status(conn)
+        finally:
+            engine.dispose()
+    except ProgrammingError as exc:
+        typer.echo("The database is not migrated. Run `docker compose run --rm migrate`.", err=True)
+        raise typer.Exit(2) from exc
+    except (SQLAlchemyError, ValueError) as exc:
+        # Not the error's text: it may hold the address or the password.
+        typer.echo(
+            f"The database cannot be reached ({type(exc).__name__}). Check that it is running "
+            "and that DATABASE_URL is right.",
+            err=True,
+        )
+        raise typer.Exit(2) from exc
+    _show_status(found)
+    if exit_code and found.needs_attention:
+        raise typer.Exit(1)
+
+
+def _show_status(found: Status) -> None:
+    typer.echo("Documents:")
+    for name, count in found.counts.items():
+        typer.echo(f"  {name:<11}{count}")
+    oldest = "" if found.oldest_wait is None else f" (the oldest for {_age(found.oldest_wait)})"
+    typer.echo(f"Waiting for review: {found.waiting}{oldest}")
+    typer.echo(f"Failed in the last 24 hours: {found.failed_recently}")
+    for failure in found.failures:
+        reason = shorten(failure.reason or "no reason recorded", _MAX_REASON)
+        typer.echo(f"  {failure.id}  {failure.name}  {reason}")
+    _show_more(found.failed_recently - len(found.failures))
+    typer.echo(f"Stuck in processing (the lock has run out): {found.stuck}")
+    for stuck in found.stuck_documents:
+        typer.echo(f"  {stuck.id}  {stuck.name}  {_age(stuck.expired_for)} ago")
+    _show_more(found.stuck - len(found.stuck_documents))
+
+
+def _show_more(count: int) -> None:
+    if count > 0:
+        typer.echo(f"  and {count} more")
+
+
+def _age(age: timedelta) -> str:
+    """``12 min``, ``3 h 20 min`` or ``2 days 5 h``."""
+    hours, rest = divmod(max(0, int(age.total_seconds())), 3600)
+    days, hours = divmod(hours, 24)
+    minutes = rest // 60
+    if days:
+        return f"{days} day{'s' if days > 1 else ''} {hours} h"
+    return f"{hours} h {minutes} min" if hours else f"{minutes} min"
+
+
 app.add_typer(eval_app, name="eval")
 
 review_app = typer.Typer(help="Review summaries held back by the checks.", no_args_is_help=True)
@@ -203,8 +279,11 @@ _By = Annotated[str | None, typer.Option("--by", help="Who decides. Default: the
 
 
 def _since(row: Row[Any] | None) -> list[ColumnElement[bool]]:
-    """Only results of the summary the row holds now: written with its save, or later."""
-    if row is None or row.completed_at is None:
+    """Only results of the summary the row holds now: written with its save, or later.
+
+    A failed row has no summary of its own, and its ``completed_at`` is the time it failed.
+    """
+    if row is None or row.completed_at is None or row.status == DocStatus.failed:
         return []
     return [eval_results.c.created_at >= row.completed_at]
 
