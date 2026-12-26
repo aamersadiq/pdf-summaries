@@ -3,6 +3,7 @@
 The table lines are copied from the text of real ASX PDFs, which are not in git.
 """
 
+import time
 from typing import Any
 
 import pytest
@@ -392,7 +393,14 @@ def test_a_row_unit_is_not_changed_by_the_item_rule() -> None:
         "$m Year to date (3 \nmonths)",
         "$m over 3 years",
         "$m Note",
-        "$m Note 3",
+        "$m (note 3)",
+        "$m (notes 3 and 4)",
+        "$m, refer to note 3",
+        "$m, refer note 3",
+        "$m 6 months 12 months",
+        "$m for 30 days",
+        "$m over 1 year",
+        "$m 12-month",
         "$m, see note 3",
         "$m, see notes 3 and 4",
         "$m, see notes 3",
@@ -403,6 +411,70 @@ def test_a_period_or_note_after_the_unit_leaves_it_a_heading(heading: str) -> No
     assert _passes("Revenue of $120.3 million", page)
     for label in range(1, 53):
         assert not _passes(f"Revenue of ${label}m", page)
+
+
+# Ordinary rows with a period or a note beside an amount in `$m` (ruling R104): the page, and the
+# amounts that must be found. When in doubt, a number is an amount.
+_AMOUNTS_BY_PERIODS = [
+    ("Revenue ($m) 120.3 year on year growth", ["120.3"]),
+    ("Revenue ($m) 120.3 year-on-year", ["120.3"]),
+    ("$m\nRevenue 120.3 Year ended 30 June", ["120.3"]),
+    ("$m\nReceipts 120 Year to date 230", ["120", "230"]),
+    ("$m\nReceipts 120 Quarter 2 45", ["120", "45"]),
+    ("$m\nReceipts 120 Quarter on quarter 45", ["120", "45"]),
+    ("Debt ($m) 45.2 Years to maturity 3.2", ["45.2"]),
+    ("Debt ($m) 45 Years to maturity 3.2", ["45"]),
+    ("$m\nRevenue 45 Month end 60", ["45", "60"]),
+    ("$m\nRevenue 45 Months ended 60", ["45", "60"]),
+    ("$m\nRevenue 45 Weeks 120.3", ["45", "120.3"]),
+    ("$m\nRevenue 45 year 60", ["45", "60"]),
+    ("$m\nRevenue 1,120 days 60", ["1,120", "60"]),
+    ("$m\nRevenue 45.2 weeks 60", ["45.2", "60"]),
+    ("$m\nRevenue 45 60 for 12 months", ["45", "60"]),
+    ("$m\nRevenue 45 52 weeks", ["45"]),
+    ("$m\nLease 12-month 45 60", ["45", "60"]),
+    ("$m\nLoans due in 1 year 45 60", ["45", "60"]),
+    ("$m\nRevenue 1Q27 45 1Q26 60", ["45", "60"]),
+    ("$m\nConvertible note 45 60", ["45", "60"]),
+    ("$m\nPromissory note 45 60", ["45", "60"]),
+    ("$m\nLoan notes 45 and 60", ["45", "60"]),
+    ("$m\nTax (note 3) 45 60", ["45", "60"]),
+    ("$m\nTax, see note 3 45 60", ["45", "60"]),
+    ("$m\nTax, refer to note 3, 45 60", ["45", "60"]),
+    ("$m\nNote 3 Tax 45 60", ["45", "60"]),
+]
+
+
+@pytest.mark.parametrize("page, amounts", _AMOUNTS_BY_PERIODS)
+def test_amounts_beside_periods_and_notes_are_found(page: str, amounts: list[str]) -> None:
+    for amount in amounts:
+        assert _passes(f"An amount of ${amount} million", page)
+
+
+def test_a_number_before_a_period_word_keeps_the_unit_on_its_row() -> None:
+    page = "Revenue ($m) 120.3 year on year growth\nCustomers 450 Staff 30"
+    assert not _passes("Revenue of $450 million", page)
+
+
+@pytest.mark.parametrize("line", ["Tax (note 3) 45", "Note 3 Tax 45", "Tax, see note 3 45"])
+def test_a_note_reference_is_not_money(line: str) -> None:
+    assert not _passes("An amount of $3 million", f"$m\n{line}")
+
+
+@pytest.mark.parametrize("start", ["Revenue 45", "Revenue (45", "Revenue (45.", "see note 45"])
+def test_a_long_gap_after_a_number_is_fast(start: str) -> None:
+    text = f"$m\n{start}{' ' * 20_000}x"
+    figures = extract_figures(text)
+    began = time.perf_counter()
+    table_values(text, figures)
+    assert time.perf_counter() - began < 1  # it takes milliseconds; a slow pattern, many seconds
+
+
+def test_known_limits_of_period_labels() -> None:
+    # A row's unit with a period and no amount acts as a heading.
+    assert _passes("Staff of $450m", "Undrawn ($m) for 12 months\nStaff 450")
+    # "ended" makes the 52 an amount, so the unit belongs to its row.
+    assert not _passes("Revenue of $120.3m", "$m 52 weeks ended 28 June 2026\nRevenue 120.3")
 
 
 def test_a_period_after_the_second_unit_of_a_heading() -> None:

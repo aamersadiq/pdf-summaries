@@ -76,21 +76,29 @@ _ITEM_NUMBER = re.compile(
 )
 
 # Numbers that name a period or a note: "1Q27", "Jun-26", "52 weeks", "see note 3". They are never
-# money, and one after a unit does not make it a row's unit. The gap may cross a line only inside
-# brackets, "(3\nmonths)". Plural "notes 45 60" may be a row of amounts, "Convertible notes".
+# money, and one after a unit does not make it a row's unit. When in doubt a number is an amount:
+# - before a period word it must be whole, and the word plural, joined by a hyphen or after a 1. In
+#   "120 Year to date", "45 Years to maturity" and "120 Quarter 2 45" it is an amount;
+# - a note must be a reference, unlike "Convertible note 45".
 _YEAR = r"[-\u2013/'\u2018\u2019]\d{2,4}\b"
-_SPAN = r"(?:weeks?|months?|mths?|years?|yrs?|quarters?|days?)\b"
+_PERIOD = r"(?:week|month|mth|year|yr|quarter|day)"
+_NOT_IN_LABEL = (
+    rf"(?!(?:{_GAP}+|-)(?:to|on|end|ended)\b)"
+    rf"(?!{_GAP}+\d(?!\d{{0,2}}(?:{_GAP}+|-){_PERIOD}s?\b))"  # but "52 weeks 52 weeks" is two
+)
 _NOTE = r"\d{1,2}[a-z]?\b(?![.,]\d)"
+_NOTES = rf"(?:note{_GAP}+{_NOTE}|notes{_GAP}+{_NOTE}(?:{_GAP}*(?:,|&|and\b){_GAP}*{_NOTE})*)"
 _LABEL = re.compile(
     rf"""
     \b(?:\d{{1,2}}[QHM]\d{{2,4}}\b | [1-4][QH](?:{_YEAR}|\b) | [QH][1-4]{_YEAR} | FY{_YEAR})
-  | \b(?:\d{{1,2}}[- ])?{_MONTH}{_YEAR}
-  | (?<![\w.,])\d{{1,3}}(?:\.\d+)?{_GAP}*[-.]?{_GAP}*{_SPAN}
-  | \(\s*\d{{1,2}}[\s.-]*{_SPAN}
-  | \b(?:note|see{_GAP}+notes?){_GAP}+{_NOTE}(?:{_GAP}*(?:,|&|and\b){_GAP}*{_NOTE})*
-  | \bnotes{_GAP}+{_NOTE}(?:{_GAP}*(?:,|&|and\b){_GAP}*{_NOTE})+
+  | \b(?:\d{{1,2}}-)?{_MONTH}{_YEAR}
+  | (?<![\w.,])(?:\d{{1,3}}(?:\.?{_GAP}*{_PERIOD}s|-{_PERIOD}s?)|1{_GAP}+{_PERIOD})\b{_NOT_IN_LABEL}
+  | \(\s*\d{{1,2}}\s*{_PERIOD}s\s*\)  # the only one that may cross a line: "(3\nmonths)"
+  | \b(?:see|refer(?:{_GAP}+to)?){_GAP}+{_NOTES}
+  | \({_GAP}*{_NOTES}{_GAP}*\)
+  | ^{_GAP}*note{_GAP}+{_NOTE}
     """,
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
 )
 
 
