@@ -210,7 +210,7 @@ These run inside the worker after every summary. They're plain code: fast, free 
 - A failure lists each problem as a readable sentence in `details["problems"]`; the list is empty on a pass.
 - The JSON schema and the `announcement_type` list are enforced when the model output is parsed, before this check.
 
-**Numbers in source** (`checks/numbers.py`, `check_numbers` in `checks/checks.py`)
+**Numbers in source** (`checks/numbers.py`, `checks/table_units.py`, `check_numbers` in `checks/checks.py`)
 1. Pull every number out of the headline, key points, section titles and points, and key figure values.
 2. Give each one a canonical value (an exact `Decimal`, trailing zeros dropped, so `25.0` = `25`):
    - `$25m` = `$25.0 million` = `A$25 million` = `25,000,000`; `$1.2bn` = `1,200 million`; `59.5m` = `59,500,000`.
@@ -227,6 +227,13 @@ These run inside the worker after every summary. They're plain code: fast, free 
 4. Do the same to the PDF's text (pypdf, page by page). `page_texts` first writes out the seven joined letters some PDFs use (one character for ff, fi, fl, ffi, ffl or st), so "five" is found. Nothing else is changed: `10²` stays `10²`.
 5. A headline, key point or section number must be found on any page. A key figure's number must be on the page cited, or the page either side (page ±1).
    - **Signs:** a negative source figure (a loss written `(3.4m)`) matches a positive summary figure only if the same sentence says loss, deficit, decrease, decline, fell, down, negative, outflow or lower (for a key figure, its label counts). So "Loss of $3.4m" passes but "Profit of $3.4m" fails, and "revenue fell 3.4%" passes against a source `-3.4%` but "revenue grew 3.4%" fails. A negative summary figure needs a negative source figure.
+   - **Money units in tables** (`checks/table_units.py`): a table often gives the scale once, `NPAT ($000s) 18,529`. The number times that scale (18,529,000) is an added reading of the source; every other reading stays.
+     - Units recognised: `$m`, `$b`, `$bn`, `$000`, `$000s`, `$'000` (any quote mark), `$ million`, `$ thousand(s)`, with or without brackets or a country (`A$m`, `$US'000`), and "in thousands/millions of (Australian, US, ...) dollars". `(m)`, `$4.0 m` and `$000,000` are not units.
+     - Row unit: if a figure follows the unit on its line, the unit covers only the figures after it, up to the next money unit or other bracketed unit such as `(cps)` or `(%)`. These figures may have a currency mark (`EBIT ($m) $237.6`). One digit written onto the unit, `($m)2`, is a note mark and is skipped.
+     - Heading unit: if no figure follows it on its line, it covers the numbers with no mark on later lines of the same page, up to the next line with a money unit. A row with its own bracketed unit, `EPS (cps) 11.0`, is left out.
+     - Numbers with a scale, percent, cents or other attached unit get no added reading. Signs work as above: `($m) (3.3)` matches "loss of $3.3m", not "profit of $3.3m".
+     - Only a summary figure with a scale word or a currency mark, and no percent or cents, may match an added reading.
+     - **Rounding, here only:** a summary figure with a scale word also matches when the added reading, rounded half up to the last digit the summary writes, equals it. It needs two significant digits, not counting the trailing zeros of a whole number. So `$18.5 million` and `$19 million` match 18,529 in `$000s`; `$18.6 million` and `$20 million` do not. `$2 million` matches only exactly 2,000. Numbers printed with their own scale are never rounded.
 6. Results:
    - **pass:** all numbers found.
    - **fail:** `details["missing"]` lists each number not found: `{"text": "$26m", "where": "headline" | "key_point" | "section" | "key_figure"}`, plus `"page"` for a key figure.
@@ -234,7 +241,9 @@ These run inside the worker after every summary. They're plain code: fast, free 
 7. Known limits:
    - A figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
    - False passes: a wrong `14.0 cps` passes if the PDF has any 14 (`$14`, `14%`). A wrong `14 cents` passes if a page that names a cents unit has a 14 with no mark, even in another row or table (a note number, or millions with `$m` only in the heading). A bracketed loss in cents passes against a profit of the same size, and a profit of `3.4 cps` passes against a source loss of `(3.4 cps)`. A plain `2000 cps` is taken for a year and not checked.
+   - False passes from table money units: any unmarked number that the unit covers is read as money. That includes a `% change` column without `%` signs (`Net Operating Income ($m) 89.2 105.0 (15.0)` lets "loss of $15.0m" pass), a note number after a space (`($000s)  3 124,499` lets `$3,000` pass), and, under a heading unit, item numbers (`5.1 Bank balances` lets `$5.1k` pass), counts, and numbers in text lower on the page. If one line has two different money units and no figures, the last one is used for all columns.
    - False fails (a correct summary is held for a person): `14.0 cents` against a table headed `(c)` or `cent per share`; against a number followed by a spaced dash and a percentage (`14.0 - 100%`), by "and" and a percentage (`14.0 and 100% franked`), or by a line break and `%`; and `AUD 14.0 cps` against `14.0 cps`.
+   - False fails from table money units: a unit given on another page; spellings not listed above (`$ millions`, `€m`, `AUD'000`); a currency mark on the number under a heading unit; and a figure rounded to one significant digit (`$20 million` for 19,600 in `$000s`, `$10 billion` for 10,036.7 in `$m`).
 
 **Tone**
 - A deny-list of advice and opinion words is kept in `config/tone_denylist.txt` (path set by `TONE_DENYLIST_FILE`): buy, sell, hold, attractive, compelling, undervalued, strong buy, must-own, and so on, plus "strong" and "significant", which the summary prompt also bans. One entry per line; blank lines and lines starting with `#` are ignored.

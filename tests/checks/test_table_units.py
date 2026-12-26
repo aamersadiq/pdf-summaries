@@ -1,0 +1,418 @@
+"""The money unit in a table's label or heading (ruling R101).
+
+The table lines are copied from the text of real ASX PDFs, which are not in git.
+"""
+
+import pytest
+
+from pdfsum.checks.checks import check_numbers, figures_not_in_source
+from pdfsum.checks.numbers import extract_figures
+from pdfsum.checks.table_units import table_values
+from pdfsum.summarise.schema import KeyFigure, Summary
+
+FILLER = "This page has plenty of readable text, enough to count as a text layer for the check."
+
+XERO = """H1 FY27 and Financial highlights (All $ figures are in NZD)
+Six months ended 30 September 2026 2025 Change
+Operating revenue ($000s) 1,745,305 1,194,193 46%
+Average revenue per customer ($) 62.21 49.63 25%
+Total lifetime value (LTV) of customers ($b) 22.7 19.6 16%
+Gross margin percentage 76.0% 88.5% -12.5pp*
+Operating income ($000s)  3 124,499 137,138 -9%
+Net profit after tax (NPAT) ($000s) 18,529 134,784 -86%
+Basic earnings per share (EPS) ($) 0.11 0.84 -87%
+"""
+OFX = """1H27 1H26 % change
+Turnover ($bn) 19.6 19.1 2.3
+Net Operating Income ($m) 89.2 105.0 (15.0)
+Underlying EBITDA ($m) 4.0 14.5 (72.4)
+Underlying NPAT ($m) (3.3) 2.9 (214.5)
+"""
+METCASH = """1H27 1H26 Change
+Group revenue (incl charge-through) ($m) $10,036.7 $9,609.0 +4.5%
+EBIT ($m) $237.6 $240.2 -1.1%
+Underlying NPAT ($m)2 $120.7 $126.7 -4.7%
+Underlying EPS (cps) 11.0 11.5 -4.3%
+Dividend (interim) (c) 8.0 8.5 -5.9%
+"""
+US1_P5 = """Consolidated statement of cash flows Current quarter
+$A\u2019000
+Year to date
+(3.months)
+$A\u2019000
+1.2 Payments for
+(175) (175)  (a) exploration & evaluation
+ (c) production 45 45
+ (d) staff costs (107) (107)
+1.9 Net cash from / (used in) operating
+activities
+(406) (406)
+"""
+US1_P7 = """Current quarter
+$A\u2019000
+Previous quarter
+$A\u2019000
+5.1 Bank balances 15 9
+5.2 Call deposits 50 294
+5.5 Cash and cash equivalents at end of
+quarter (should equal item 4.6 above)
+65 303
+6. Payments to related parties of the entity and their
+associates
+Current quarter
+$A'000
+associates included in item 1
+81
+"""
+US1_P8 = """7.4 Total financing facilities
+8. Estimated cash available for future operating activities $A\u2019000
+8.1 Net cash from / (used in) operating activities (item 1.9) (406)
+8.6 Total available funding (item 8.4 + item 8.5) 65
+"""
+Q001_P7 = """Current quarter
+$US\u2019000
+Previous quarter
+$US\u2019000
+5.1 Bank balances 260 61
+Current quarter
+$Us'000
+associates included in item 1
+77
+"""
+
+
+def _status(point: str, *pages: str) -> str:
+    summary = Summary(
+        headline="Headline",
+        announcement_type="other",
+        key_points=[point, "b", "c"],
+        key_figures=[],
+        sections=[],
+        is_scanned_or_unreadable=False,
+    )
+    return check_numbers(summary, [f"{FILLER}\n{page}" for page in pages]).status
+
+
+def _passes(point: str, page: str) -> bool:
+    return _status(point, page) == "pass"
+
+
+# --- the reported faults, on real tables -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Net profit after tax of $18.5 million", XERO),
+        ("Net profit after tax of $18,529,000", XERO),
+        ("Revenue of $1.7 billion, up 46%", XERO),
+        ("Revenue of $1,745.3 million", XERO),
+        ("Lifetime value of $22.7 billion", XERO),
+        ("Turnover of $19.6bn", OFX),
+        ("Net operating income of $89.2m, from $105.0m", OFX),
+        ("Underlying loss of $3.3m", OFX),
+        ("Underlying loss of $3.3 million, from a profit of $2.9 million", OFX),
+        ("EBIT of $237.6m", METCASH),
+        ("Revenue of $10.0 billion", METCASH),
+        ("Underlying NPAT of $120.7 million", METCASH),
+        ("Exploration outflow of $175k", US1_P5),
+        ("Production receipts of $45k", US1_P5),
+        ("Operating cash outflow of A$406,000", US1_P5),
+        ("Operating cash outflow of $0.41 million", US1_P5),
+        ("Cash of $65k, from $303k", US1_P7),
+        ("Related parties were paid $81,000", US1_P7),
+        ("Operating cash outflow of $406k", US1_P8),
+        ("Funding of $65k", US1_P8),
+        ("Bank balances of US$260k", Q001_P7),
+        ("Directors were paid US$77k", Q001_P7),
+    ],
+)
+def test_a_figure_with_its_unit_in_the_table_is_found(point: str, page: str) -> None:
+    assert _passes(point, page)
+    assert figures_not_in_source([point], [page]) == []
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Net profit after tax of $18.5 billion", XERO),
+        ("Net profit after tax of $18.5k", XERO),
+        ("Net profit after tax of $19.5 million", XERO),
+        ("Revenue per customer of $62.21 million", XERO),  # ($) is not a money unit
+        ("Gross margin of $76.0 million", XERO),
+        ("Gross margin down $12.5 million", XERO),
+        ("Earnings of $0.84 million", XERO),
+        ("Turnover of $19.6m", OFX),
+        ("Net operating income of $89.3m", OFX),
+        ("Underlying profit of $3.3m", OFX),
+        ("Underlying NPAT of $2m", METCASH),  # the note mark in "($m)2"
+        ("EBIT fell $1.1 million", METCASH),
+        ("EPS of $11.0 million", METCASH),
+        ("Dividend of $8.0 million", METCASH),
+        ("Operating cash inflow of $406k", US1_P5),
+        ("Cash of $65 million", US1_P7),
+    ],
+)
+def test_a_wrong_figure_still_fails(point: str, page: str) -> None:
+    assert not _passes(point, page)
+
+
+# --- rule 1: spellings -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unit, amount",
+    [
+        ("$m", "$4.2 million"),
+        ("($m)", "$4.2 million"),
+        ("($M)", "$4.2 million"),
+        ("A$m", "$4.2 million"),
+        ("(US$m)", "$4.2 million"),
+        ("US$ million", "$4.2 million"),
+        ("$ million", "$4.2 million"),
+        ("$b", "$4.2 billion"),
+        ("($b)", "$4.2 billion"),
+        ("$bn", "$4.2 billion"),
+        ("$000", "$4,200"),
+        ("($000s)", "$4,200"),
+        ("$'000", "$4,200"),
+        ("$\u2018000", "$4,200"),
+        ("$\u2019000", "$4,200"),
+        ("A$'000", "$4,200"),
+        ("$A\u2019000", "$4,200"),
+        ("$US\u2019000", "$4,200"),
+        ("$Us'000", "$4,200"),
+        ("$ thousand", "$4,200"),
+        ("$ thousands", "$4,200"),
+        ("in thousands of dollars", "$4,200"),
+        ("in thousands of Australian dollars", "$4,200"),
+        ("(in millions of US dollars)", "$4.2 million"),
+        ("in millions of New Zealand dollars", "$4.2 million"),
+    ],
+)
+def test_money_units_in_a_row_and_in_a_heading(unit: str, amount: str) -> None:
+    assert _passes(f"Revenue of {amount}", f"Revenue {unit} 4.2 3.9")
+    assert _passes(f"Revenue of {amount}", f"Results {unit}\nRevenue 4.2 3.9")
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "(m)",
+        "m",
+        "($)",
+        "$",
+        "$4.0 m",
+        "$000,000",
+        "$0005",
+        "5$m",
+        "$max",
+        "millions",
+        "in millions of shares",
+        "('000)",
+        "$\nm",
+    ],
+)
+def test_not_a_money_unit(unit: str) -> None:
+    for page in (f"Revenue {unit} 4.2 3.9", f"Results {unit}\nRevenue 4.2 3.9"):
+        assert not _passes("Revenue of $4.2 million", page)
+        assert not _passes("Revenue of $4,200", page)
+
+
+def test_an_amount_in_prose_is_not_a_unit() -> None:
+    page = "EBITDA was $4.0 m and margin rose.\nStaff 85.2 and 90.5\nIt cost US$1 million over 12"
+    assert not _passes("Costs of $85.2 million", page)
+    assert not _passes("Costs of $12 million", page)
+
+
+# --- rule 2: a row's unit ----------------------------------------------------------------
+
+
+def test_a_row_unit_stays_on_its_line_and_after_the_unit() -> None:
+    page = "Note 7.5 Revenue ($m) 89.2\nCustomers 51.4"
+    assert _passes("Revenue of $89.2m", page)
+    assert not _passes("Costs of $7.5m", page)
+    assert not _passes("Costs of $51.4m", page)
+
+
+@pytest.mark.parametrize(
+    "other", ["(cps)", "(%)", "(c)", "(cents)", "($)", "(A$)", "('000)", "(x)"]
+)
+def test_another_bracketed_unit_ends_the_money_unit(other: str) -> None:
+    page = f"Revenue ($m) 89.2 Return {other} 11.5"
+    assert _passes("Revenue of $89.2m", page)
+    assert not _passes("Return of $11.5m", page)
+
+
+def test_two_money_units_on_one_line() -> None:
+    page = "Revenue ($m) 89.2 Costs ($000) 11.5"
+    assert _passes("Revenue of $89.2m and costs of $11,500", page)
+    assert not _passes("Costs of $11.5m", page)
+    assert not _passes("Revenue of $89,200", page)
+
+
+# --- rule 3: a heading's unit ------------------------------------------------------------
+
+
+def test_two_headings_on_one_page() -> None:
+    page = "Results $m\nRevenue 89.2\nCash $000\nBank 11.5"
+    assert _passes("Revenue of $89.2m and cash of $11,500", page)
+    assert not _passes("Cash of $11.5m", page)
+    assert not _passes("Revenue of $89,200", page)
+
+
+def test_a_row_unit_ends_the_heading_unit() -> None:
+    page = "Results $m\nRevenue 89.2\nCosts 7.5 ($000) 11.5\nStaff 51.4"
+    assert _passes("Revenue of $89.2m and costs of $11,500", page)
+    assert not _passes("Costs of $7.5m", page)
+    assert not _passes("Staff of $51.4m", page)
+    assert not _passes("Staff of $51,400", page)
+
+
+def test_years_beside_the_unit_leave_it_a_heading() -> None:
+    assert _passes("Revenue of $89.2m", "30 June 2026 $m 2026 2025 FY26\nRevenue 89.2 105.0")
+
+
+def test_a_heading_unit_never_crosses_to_another_page() -> None:
+    assert _status("Revenue of $89.2m", "Results $m", "Revenue 89.2") == "fail"
+
+
+def test_a_row_with_its_own_unit_is_not_under_the_heading_unit() -> None:
+    page = "Results $m\nRevenue 89.2\nEarnings per share (cps) 11.5\nProfit 7.4"
+    assert _passes("Revenue of $89.2m and profit of $7.4m", page)
+    assert not _passes("Earnings of $11.5m", page)
+
+
+# --- rule 4: which figures ---------------------------------------------------------------
+
+
+def test_a_currency_mark_is_allowed_in_a_row_but_not_under_a_heading() -> None:
+    assert _passes("EBIT of $237.6m", "EBIT ($m) $237.6")
+    assert not _passes("EBIT of $237.6m", "Results ($m)\nEBIT $237.6")
+
+
+@pytest.mark.parametrize("figure", ["11.5%", "11.5 %", "11.5 per cent", "11.5c", "11.5 cps"])
+@pytest.mark.parametrize("break_", [" ", "\n"])
+def test_a_figure_with_a_mark_has_no_added_reading(figure: str, break_: str) -> None:
+    assert not _passes("Revenue of $11.5m", f"Results ($m){break_}Margin {figure}")
+
+
+@pytest.mark.parametrize(
+    "figure", ["11.5k", "11.5 thousand", "11.5kt", "11.5x", "11.5pp", "11.5-12%"]
+)
+@pytest.mark.parametrize("break_", [" ", "\n"])
+def test_a_figure_with_a_scale_or_unit_has_no_added_reading(figure: str, break_: str) -> None:
+    assert not _passes("Revenue of $11.5m", f"Results ($m){break_}Margin {figure}")
+
+
+@pytest.mark.parametrize("page", ["NPAT ($m) (3.3)", "NPAT ($m) -3.3", "Results $m\nNPAT (3.3)"])
+def test_signs_keep_their_meaning(page: str) -> None:
+    assert _passes("A loss of $3.3m", page)
+    assert _passes("A result of -$3.3m", page)
+    assert not _passes("A profit of $3.3m", page)
+
+
+# --- rule 5: which summary figures -------------------------------------------------------
+
+
+@pytest.mark.parametrize("figure", ["18,529,000", "18,529,000%", "1,852,900,000 cents"])
+def test_a_summary_figure_needs_a_scale_or_a_currency(figure: str) -> None:
+    assert not _passes(f"NPAT of {figure}", "NPAT ($000s) 18,529")
+
+
+@pytest.mark.parametrize("figure", ["$18,529,000", "AUD 18,529,000", "18.529 million", "18.5m"])
+def test_a_scale_or_a_currency_is_enough(figure: str) -> None:
+    assert _passes(f"NPAT of {figure}", "NPAT ($000s) 18,529")
+
+
+# --- rule 6: rounding --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "figure, cell, found",
+    [
+        ("$18.5 million", "18,529", True),
+        ("$19 million", "18,529", True),
+        ("$18.53 million", "18,529", True),
+        ("$18.6 million", "18,529", False),
+        ("$18.4 million", "18,529", False),
+        ("$18 million", "18,529", False),
+        ("$20 million", "18,529", False),  # one significant digit
+        ("$20 million", "20,000", True),  # exact
+        ("$20.0 million", "19,960", True),  # three
+        ("$20.0 million", "19,949", False),
+        ("$2 million", "2,000", True),
+        ("$2 million", "2,029", False),
+        ("$2.0 million", "2,029", True),
+        ("$0.5 million", "529", False),
+        ("$0.5 million", "500", True),
+        ("$0.53 million", "529", True),
+        ("$18.5 million", "18,450", True),  # half up
+        ("$18.5 million", "18,449", False),
+        ("$18.5 million", "18,550", False),
+        ("$120 million", "120,400", True),  # to the last digit written, not the last non-zero
+        ("$120 million", "118,000", False),
+        ("$1.7 billion", "1,745,305", True),
+        ("$18,530,000", "18,529", False),  # no scale word: exact only
+    ],
+)
+def test_rounding(figure: str, cell: str, found: bool) -> None:
+    assert _passes(f"Revenue of {figure}", f"Revenue ($000s) {cell}") is found
+
+
+def test_a_loss_is_rounded_by_its_size() -> None:
+    assert _passes("A loss of $18.5 million", "NPAT ($000s) (18,450)")
+    assert not _passes("A loss of $18.4 million", "NPAT ($000s) (18,450)")
+
+
+@pytest.mark.parametrize(
+    "page", ["NPAT $18.529 million", "NPAT 18,529 thousand", "NPAT $18,529,000"]
+)
+def test_a_number_with_its_own_scale_is_never_rounded(page: str) -> None:
+    assert not _passes("NPAT of $18.5 million", page)
+
+
+# --- rule 7: pages -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("page, status", [(1, "pass"), (2, "pass"), (3, "fail")])
+def test_a_key_figure_counts_only_on_its_pages(page: int, status: str) -> None:
+    summary = Summary(
+        headline="Headline",
+        announcement_type="other",
+        key_points=["a", "b", "c"],
+        key_figures=[KeyFigure(label="NPAT", value="$18.5 million", page=page)],
+        sections=[],
+        is_scanned_or_unreadable=False,
+    )
+    pages = [f"{FILLER}\nNPAT ($000s) 18,529", FILLER, FILLER]
+    assert check_numbers(summary, pages).status == status
+
+
+# --- known limits, and what stays the same -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("A loss of $15.0m", OFX),  # the "% change" column has no mark of its own
+        ("Operating income of $3,000", XERO),  # a note number with a space before it
+        ("Paid $5.1k", US1_P7),  # an item number under a heading unit
+    ],
+)
+def test_known_limits_that_pass(point: str, page: str) -> None:
+    assert _passes(point, page)
+
+
+def test_the_plain_readings_stay() -> None:
+    page = "Revenue ($m) 89.2 (15.0)"
+    assert _passes("Revenue of 89.2, a fall of 15.0%", page)
+
+
+def test_no_unit_adds_nothing() -> None:
+    text = "Revenue 89.2 and $105.0 and 12 m @ 3 g/t"
+    assert table_values(text, extract_figures(text)) == set()
+
+
+def test_a_very_long_number_does_not_stop_the_check() -> None:
+    assert _passes("Revenue of $4.2 billion", f"Results ($bn)\nReference {'9' * 28}\nRevenue 4.2")

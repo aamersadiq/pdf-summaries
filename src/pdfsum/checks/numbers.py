@@ -7,7 +7,7 @@ are not found.
 """
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 
 _SCALES: dict[str, Decimal] = {
@@ -118,10 +118,22 @@ class Figure(NamedTuple):
     other: tuple[Decimal, ...] = ()  # other readings, when "m" could mean metres or millions
     in_cents: bool = False  # written in cents, with no currency mark
     bracketed: bool = False  # negative only because of its brackets: "(3.4)", "(3.4 cents)"
-    bare: bool = False  # no currency mark, scale, percent or cents unit
+    unscaled: bool = False  # no scale, percent, cents or other unit, but maybe a currency mark
+    bare: bool = False  # unscaled, and no currency mark either
     # The number as it stands, when it has no mark or only cps, cpu or the cent sign: "14.0 cps"
     # is 0.14, and 14 here, because a summary and a table may give the unit once or not at all.
     plain: Decimal | None = None
+    money: bool = False  # a scale word or a currency mark, and no percent or cents
+    # What the last digit written stands for: 100,000 in "$18.5 million". None without a scale
+    # word, or with one significant digit ("$20 million"): too rough to match a rounded number.
+    precision: Decimal | None = None
+
+    def rounded(self, values: set[Decimal]) -> set[Decimal]:
+        """The ``values``, rounded half up as this figure is written, if it may be rounded."""
+        step = self.precision
+        if step is None:
+            return values
+        return {(value / step).to_integral_value(ROUND_HALF_UP) * step for value in values}
 
 
 def _canonical(value: Decimal) -> Decimal:
@@ -155,6 +167,14 @@ def _scale_of(
     if scale[0].isspace():
         return None, (multiplier if word == "m" else None)
     return multiplier, (Decimal(1) if word == "m" else None)
+
+
+def _precision(number: str, multiplier: Decimal | None) -> Decimal | None:
+    whole, _, decimals = number.replace(",", "").partition(".")
+    significant = (whole + decimals if decimals else whole.rstrip("0")).lstrip("0")
+    if multiplier is None or len(significant) < 2:
+        return None
+    return multiplier.scaleb(-len(decimals))
 
 
 def names_cents_unit(text: str) -> bool:
@@ -206,6 +226,9 @@ def extract_figures(text: str) -> list[Figure]:
         if other is not None:
             others.append(written * other)
         sign = -1 if negative else 1
+        unscaled = not (scale_text or cents or percent) and not _NOT_BARE_AFTER.match(
+            cleaned, match.end()
+        )
         figures.append(
             Figure(
                 match.group(0).strip(),
@@ -214,10 +237,11 @@ def extract_figures(text: str) -> list[Figure]:
                 tuple(_canonical(o * sign) for o in others),
                 in_cents=bool(cents) and not currency,
                 bracketed=brackets and not match.group("neg"),
-                bare=not marked
-                and match.start() not in after_currency
-                and not _NOT_BARE_AFTER.match(cleaned, match.end()),
+                unscaled=unscaled,
+                bare=unscaled and not currency and match.start() not in after_currency,
                 plain=_canonical(-written if minus else written) if has_plain else None,
+                money=bool(currency or multiplier) and not (cents or percent),
+                precision=_precision(number, multiplier),
             )
         )
     return figures

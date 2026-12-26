@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from pdfsum.checks.numbers import Figure, extract_figures, names_cents_unit
+from pdfsum.checks.table_units import table_values
 from pdfsum.config import Settings
 from pdfsum.pdf.tools import has_text_layer
 from pdfsum.summarise.schema import Summary
@@ -117,6 +118,8 @@ class _SourceValues(NamedTuple):
     """Figures written with cps, cpu or the cent sign, as they stand: 14 for "14.0 cps"."""
     bare_cents: set[Decimal]
     """Numbers without any mark, from pages that name a cents unit: "Dividend (cents) 14.0"."""
+    in_table_unit: set[Decimal]
+    """Numbers times the money unit of their row or heading: 18,529,000 for "($000s) 18,529"."""
 
     def readings(self, figure: Figure) -> list[tuple[Decimal, set[Decimal]]]:
         """The values a summary's figure may have, each with the source values to look in."""
@@ -127,6 +130,8 @@ class _SourceValues(NamedTuple):
             found_as.append((figure.value * 100, self.bare_cents))
             if figure.bracketed:  # "14.0 cents (13.0 cents)": last period's, or a loss
                 found_as += [(-value, pool) for value, pool in found_as]
+        if figure.money:
+            found_as.append((figure.value, figure.rounded(self.in_table_unit)))
         return found_as
 
 
@@ -140,6 +145,7 @@ def _page_values(text: str) -> _SourceValues:
         values,
         {figure.plain for figure in figures if figure.in_cents and figure.plain is not None},
         {figure.value for figure in figures if figure.bare} if names_cents_unit(text) else set(),
+        table_values(text, figures),
     )
 
 
@@ -148,6 +154,7 @@ def _join(pages: Sequence[_SourceValues]) -> _SourceValues:
         set().union(*(page.values for page in pages)),
         set().union(*(page.cps for page in pages)),
         set().union(*(page.bare_cents for page in pages)),
+        set().union(*(page.in_table_unit for page in pages)),
     )
 
 
