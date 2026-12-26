@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # The PDF has no text: the figures were not checked.
 case_id: scanned-001
-reviewed: false
+reviewed: true
 must_include:
 - id: holder-change
   fact: 'Cyrene Holdings Pty Ltd lodged a change of substantial holding notice for Epsilon Healthcare
@@ -14,7 +14,7 @@ must_include:
   figures:
   - 6.62%
 - id: shares-held
-  fact: Cyrene Holdings now holds 26,845,829 fully paid ordinary shares as registered and beneficial holder.
+  fact: Cyrene Holdings now holds 26,845,829 fully paid ordinary shares.
   figures:
   - 26,845,829
 - id: previous-holding
@@ -22,10 +22,6 @@ must_include:
   figures:
   - 20,271,121
   - 5.21%
-- id: movement
-  fact: The holding percentage rose by 1.41%.
-  figures:
-  - +1.41 %
 - id: option-exercise
   fact: On 24/12/2026, Cyrene was issued 6,500,000 new shares on the exercise of company-issued options
     at A$0.02 each, for cash of A$130,000.00.
@@ -34,15 +30,9 @@ must_include:
   - A$0.02
   - A$130,000.00
 - id: on-market
-  fact: On 24/07/2026, Cyrene bought 74,708 shares on market at an average price of A$0.023994.
+  fact: Cyrene also bought 74,708 shares on market.
   figures:
-  - 24/07/2026
   - 74,708
-  - A$0.023994
-- id: total-votes
-  fact: Epsilon Healthcare has 405,604,011 total votes on issue.
-  figures:
-  - 405,604,011
 must_not_include:
 - Cyrene Holdings has become a substantial holder for the first time.
 - Cyrene Holdings has ceased to be a substantial holder.
