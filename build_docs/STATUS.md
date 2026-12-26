@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build done and merged into `main` **
+**Current stage: Build done and merged into `main`**
 
 Last updated: 2026-12-26
 
@@ -56,4 +56,4 @@ Last updated: 2026-12-26
 - 2026-12-26: Phase 6 built (Tasks 6.1, 6.1b, 6.1c, 6.2), full review of all the code done, its findings fixed and reviewed again. 2,346 tests pass. **Gate 6 ready: waiting for the user's approval.**
 - 2026-12-26: **Gate 6 approved by the user. The build is complete.** Next: the user decides how to merge.
 - 2026-12-26: Merged into `main` on this computer (user decision). 2,346 tests pass on `main`.
-- 2026-12-26: `main` is on GitHub at f5dc531 (pushed from this computer at 21:50, not by Claude).
+- 2026-12-26: `main` is on GitHub at f5dc531 (pushed from VS Code on this computer at 21:50).
