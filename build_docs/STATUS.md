@@ -7,7 +7,7 @@ Last updated: 2026-12-26
 | Stage | State | Notes |
 |---|---|---|
 | Spec | **Approved** (2026-12-21) | Design `specs/2026-12-21-pdf-summaries-design.md` plus the living docs (ARCHITECTURE, TECH_STACK, TRACING_AND_EVALUATIONS). |
-| Plan | **Approved** (2026-12-21) | `plans/2026-12-21-pdf-summaries-plan.md`: 7 phases (0–6), 22 tasks, an approval gate after each phase. Run subagent-driven. |
+| Plan | **Approved** (2026-12-21) | `plans/2026-12-21-pdf-summaries-plan.md`: 7 phases (0–6), 22 tasks at the start (follow-up tasks were added), an approval gate after each phase. Run subagent-driven. |
 | Build | **In progress** | Branch `feature/v1-pipeline`. See the phase table below. |
 | Test | Not started | |
 | Release | Not started | |
@@ -22,7 +22,7 @@ Last updated: 2026-12-26
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
 | 5. Evaluation | Done; **Gate 5 approved 2026-12-26** (33 approved answer keys; baseline is the re-scored second Claude run with prompt v2) | Gate 5: first Claude eval run |
-| 6. Release readiness | **In progress** | Gate 6: ready to run for real |
+| 6. Release readiness | **In progress** (6.1, 6.1b, 6.1c and 6.2 done; full review running) | Gate 6: ready to run for real |
 
 ## Stage history
 
