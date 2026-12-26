@@ -213,3 +213,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `results-006` (facts 3 and 8 shortened, true notes in brackets removed from must-not, NZ dollar trap added, old "not found" note deleted). Reviewed: 12 of 33.
 - 2026-12-26: **User approved** the answer key `capital-raising-005` (settlement date removed, the two fund allocations joined into one fact and called indicative). Reviewed: 13 of 33.
 - 2026-12-26: **User approved** the answer key `results-004` (period end date removed from fact 1, one reason kept in fact 2, true notes in brackets removed from must-not). Reviewed: 14 of 33.
+- 2026-12-26: **User approved** the answer key `results-001` (period end date and the $70.5m herd gain removed, assets and gearing joined, cattle sales and production cost split). Reviewed: 15 of 33.

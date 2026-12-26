@@ -6,15 +6,13 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: results-001
-reviewed: false
+reviewed: true
 must_include:
 - id: operating-profit
-  fact: AACo delivered a record first-half Operating Profit of $64.8 million for the half-year ended 30
-    September 2026, up 63% on pcp.
+  fact: AACo delivered a record first-half Operating Profit of $64.8 million, up 63% on pcp.
   figures:
   - $64.8 million
   - 63%
-  - 30 September 2026
 - id: revenue
   fact: Total revenue rose 8% to $251.0 million.
   figures:
@@ -28,30 +26,28 @@ must_include:
   - $20.39/kg
 - id: npat
   fact: Statutory Net Profit After Tax fell to $60.8 million as a lower unrealised herd market value gain
-    of $70.5 million outweighed stronger operating earnings.
+    outweighed stronger operating earnings.
   figures:
   - $60.8 million
-  - $70.5 million
 - id: cash-flow
   fact: Net operating cash flow was $25.7 million, while Core Free Cash Flow was an outflow of $3.0 million.
   figures:
   - $25.7 million
   - $3.0 million
 - id: nta-gearing
-  fact: Net Tangible Assets rose 4% to $3.04 per share since 31 March 2026.
+  fact: Net Tangible Assets rose 4% to $3.04 per share, and gearing fell to 21.8%.
   figures:
   - 4%
   - $3.04
-- id: gearing
-  fact: Gearing reduced to 21.8%, with $212 million of undrawn debt capacity.
-  figures:
   - 21.8%
-  - $212 million
-- id: cattle-cost
-  fact: Cattle sales revenue fell 11% to $72.4 million on deliberately reduced volumes, and cost of production
-    rose 24% to $3.04/kg.
+- id: cattle-sales
+  fact: Cattle sales revenue fell 11% to $72.4 million on deliberately reduced volumes.
   figures:
+  - 11%
   - $72.4 million
+- id: production-cost
+  fact: Cost of production rose 24% to $3.04/kg.
+  figures:
   - 24%
   - $3.04/kg
 must_not_include:
