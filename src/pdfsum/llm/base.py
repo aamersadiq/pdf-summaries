@@ -37,6 +37,13 @@ class LLMTimeoutError(TransientLLMError):
     """The request timed out. Adapters do not retry it: the worker's attempt counter does."""
 
 
+class CallStopped(TransientLLMError):
+    """The call was cut, or never started, because the worker has to stop. Never retried here.
+
+    The worker gives the document back: this was no failed attempt.
+    """
+
+
 class PermanentLLMError(LLMError):
     """A model call failed in a way that will not change on retry (bad request, refusal).
 

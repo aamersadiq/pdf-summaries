@@ -2,6 +2,8 @@ import getpass
 import signal
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as package_version
 from pathlib import Path
@@ -21,6 +23,7 @@ from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
 from pdfsum.db.status import Status, read_status
 from pdfsum.evals import gate_commands  # noqa: F401 - adds run, runs and accept to eval_app
 from pdfsum.evals.commands import eval_app
+from pdfsum.evals.interrupt import signal_handlers
 from pdfsum.evals.judge_call import shorten
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import init_env as write_env
@@ -121,44 +124,57 @@ def healthcheck() -> None:
     typer.echo(f"Healthy: heartbeat {age:.0f}s old.")
 
 
-@app.command()
-def run() -> None:
-    """Run the worker: repair interrupted moves, then scan input/ every POLL_INTERVAL_SECONDS."""
-    # First, before anything can fail: a restarted container keeps its /tmp, and an old
-    # heartbeat would make a worker that cannot start look healthy.
-    clear_heartbeat(get_settings())
-    tracer, engine, worker = _worker()
+@contextmanager
+def _stop_on_signal() -> Iterator[threading.Event]:
+    """Ctrl+C and SIGTERM (``docker compose stop``) set the event; the worker does the rest."""
     stop = threading.Event()
 
     def request_stop(signum: int, _frame: FrameType | None) -> None:
         structlog.get_logger().info("stop_requested", signal=signal.Signals(signum).name)
         stop.set()
 
-    signal.signal(signal.SIGINT, request_stop)
-    signal.signal(signal.SIGTERM, request_stop)
-    try:
-        worker.run_forever(stop)
-    finally:
-        tracer.shutdown()
-        engine.dispose()
+    with signal_handlers(request_stop, signal.SIGINT, signal.SIGTERM):
+        yield stop
+
+
+@app.command()
+def run() -> None:
+    """Run the worker: repair interrupted moves, then scan input/ every POLL_INTERVAL_SECONDS."""
+    # First, before anything can fail: a restarted container keeps its /tmp, and an old
+    # heartbeat would make a worker that cannot start look healthy.
+    clear_heartbeat(get_settings())
+    with _stop_on_signal() as stop:
+        tracer, engine, worker = _worker()
+        try:
+            worker.run_forever(stop)
+        finally:
+            tracer.shutdown()
+            engine.dispose()
 
 
 @app.command()
 def process(
     file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="The PDF.")],
 ) -> None:
-    """Summarise one file now, then file it in processed/ or failed/ like any other."""
-    tracer, engine, worker = _worker()
-    try:
-        result = worker.process_file(file)
-    finally:
-        tracer.shutdown()
-        engine.dispose()
+    """Summarise one file now, then file it in processed/ or failed/ like any other.
+
+    Ctrl+C gives it STOP_GRACE_SECONDS to finish, then cuts the call and gives it back.
+    """
+    with _stop_on_signal() as stop:
+        tracer, engine, worker = _worker()
+        try:
+            result = worker.process_file(file, stop)
+        finally:
+            tracer.shutdown()
+            engine.dispose()
     typer.echo(f"{result.document_id}: {result.status}")
     if result.last_error:
         typer.echo(f"Reason: {result.last_error}")
     typer.echo(f"File: {result.file_path}")
-    if result.status == DocStatus.failed:
+    stopped = stop.is_set() and result.status == DocStatus.pending
+    if stopped:
+        typer.echo("Stopped before it was done. It is pending again, and the worker picks it up.")
+    if stopped or result.status == DocStatus.failed:
         raise typer.Exit(1)
 
 

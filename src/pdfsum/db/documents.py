@@ -397,6 +397,28 @@ def record_failed_attempt(
     return status
 
 
+def give_back(conn: Connection, doc_id: UUID, *, claimed_attempts: int) -> None:
+    """The worker had to stop before the attempt was over: as if it had never been made.
+
+    ``pending`` again, the attempt not counted and ``last_error`` left as it is. Fenced like
+    ``save_success``: raises ``LostClaim`` if the row was reclaimed.
+
+    The next claim gets the same attempt number, so the fence no longer keeps this claim's own
+    writes out. Call it when nothing of the attempt is running any more, and write nothing after.
+    """
+    result = conn.execute(
+        update(documents)
+        .where(
+            documents.c.id == doc_id,
+            documents.c.status == DocStatus.processing,
+            documents.c.attempts == claimed_attempts,
+        )
+        .values(status=DocStatus.pending, attempts=claimed_attempts - 1, locked_until=None)
+    )
+    if result.rowcount != 1:
+        raise LostClaim(str(doc_id))
+
+
 def mark_duplicate_of_success(
     conn: Connection,
     doc_id: UUID,

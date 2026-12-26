@@ -15,6 +15,8 @@ def test_defaults_match_env_example() -> None:
     s = Settings(_env_file=None)
     assert s.poll_interval_seconds == 30
     assert s.max_attempts == 3
+    assert s.stop_grace_seconds == 90
+    assert s.database_timeout_seconds == 10
     assert s.long_doc_pages == 20
     assert s.max_pages == 10
     assert s.judge_sample_rate == 0.05
@@ -117,3 +119,10 @@ def test_review_sync_seconds_must_be_at_least_one() -> None:
 def test_judge_sample_rate_is_a_share(rate: float) -> None:
     with pytest.raises(ValueError, match="judge_sample_rate"):
         Settings(_env_file=None, judge_sample_rate=rate)
+
+
+@pytest.mark.parametrize("name", ["stop_grace_seconds", "database_timeout_seconds"])
+def test_time_limits_must_be_positive(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(name.upper(), "0")
+    with pytest.raises(ValueError, match=name):
+        Settings(_env_file=None)

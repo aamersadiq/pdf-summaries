@@ -1,4 +1,5 @@
-"""A total time limit for one model call (``LLM_TIMEOUT_SECONDS``, ruling R44).
+"""A total time limit for one model call (``LLM_TIMEOUT_SECONDS``, ruling R44), and a way to
+cut calls from outside when the worker has to stop (``Cutoff``, ruling R112).
 
 An httpx timeout limits each connect, read and write, not the whole call, so a server
 that sends a byte now and then is never timed out. ``CallDeadline`` adds the total limit:
@@ -14,6 +15,10 @@ that sends a byte now and then is never timed out. ``CallDeadline`` adds the tot
   that is logged as ``llm_deadline_unenforced``. A try that ends more than
   ``CONNECT_TIMEOUT_SECONDS`` after the limit is logged as ``llm_deadline_overrun``.
 
+``Cutoff`` ends calls through the same sockets: every ``CallDeadline`` entered inside
+``cutoff.active()`` is cut by ``cutoff.cut()``. The error is then ``CallStopped``, a retry wait
+ends at once, and no further try or call starts.
+
 The adapters' HTTP clients must use ``attach`` as a request hook, turn keep-alive off (so
 every request opens a connection the trace reports) and use ``CONNECT_TIMEOUT_SECONDS``
 (a connect in progress cannot be cut, so it is kept short). The pieces are public APIs of
@@ -23,7 +28,8 @@ httpx and httpcore, and of their forks httpx2 and httpcore2 that the ``anthropic
 import socket
 import threading
 import time
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Protocol, Self
@@ -31,9 +37,9 @@ from typing import Any, Protocol, Self
 import structlog
 
 from pdfsum.limits import CONNECT_TIMEOUT_SECONDS
-from pdfsum.llm.base import LLMTimeoutError
+from pdfsum.llm.base import CallStopped, LLMTimeoutError
 
-__all__ = ["CONNECT_TIMEOUT_SECONDS", "CallDeadline", "attach"]
+__all__ = ["CONNECT_TIMEOUT_SECONDS", "CallDeadline", "Cutoff", "attach"]
 # CONNECT_TIMEOUT_SECONDS is the most one connect may take. A call ends within its limit
 # plus that, plus the DNS lookup, which cannot be cut.
 
@@ -42,11 +48,54 @@ log = structlog.get_logger(__name__)
 _TRACED_EVENTS = ("connect_tcp.complete", "start_tls.complete")
 
 _active: ContextVar["CallDeadline | None"] = ContextVar("llm_call_deadline", default=None)
+_cutoff: ContextVar["Cutoff | None"] = ContextVar("llm_call_cutoff", default=None)
 
 
 class _Request(Protocol):
     @property
     def extensions(self) -> MutableMapping[str, Any]: ...
+
+
+class Cutoff:
+    """Ends the model calls made inside ``active()``: those under way, and any later one.
+
+    It reaches other threads too, if they run in a copy of the context (the sections do).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._calls: set[CallDeadline] = set()
+        self._cut = False
+
+    @property
+    def is_cut(self) -> bool:
+        return self._cut
+
+    @contextmanager
+    def active(self) -> Iterator[None]:
+        token = _cutoff.set(self)
+        try:
+            yield
+        finally:
+            _cutoff.reset(token)
+
+    def cut(self) -> None:
+        with self._lock:
+            self._cut = True
+            calls = list(self._calls)
+        for call in calls:
+            call.stop()
+
+    def _add(self, call: "CallDeadline") -> None:
+        with self._lock:
+            self._calls.add(call)
+            cut = self._cut
+        if cut:
+            call.stop()
+
+    def _remove(self, call: "CallDeadline") -> None:
+        with self._lock:
+            self._calls.discard(call)
 
 
 class CallDeadline:
@@ -61,6 +110,8 @@ class CallDeadline:
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
         self._expired = False
+        self._stopped = threading.Event()
+        self._cutoff: Cutoff | None = None
         self._in_try = False
         self._timer: threading.Timer | None = None
         self._token: Any = None
@@ -79,6 +130,9 @@ class CallDeadline:
         self._timer.daemon = True
         self._timer.start()
         self._token = _active.set(self)
+        self._cutoff = _cutoff.get()
+        if self._cutoff is not None:
+            self._cutoff._add(self)
         return self
 
     def __exit__(
@@ -88,13 +142,18 @@ class CallDeadline:
         tb: TracebackType | None,
     ) -> None:
         _active.reset(self._token)
+        if self._cutoff is not None:
+            self._cutoff._remove(self)
         if self._timer is not None:
             self._timer.cancel()
             self._timer.join()
 
     def run[R](self, call: Callable[[], R]) -> R:
-        """Run one try. Any error raised once the limit has passed becomes ``LLMTimeoutError``."""
+        """Run one try. Any error raised once the limit has passed becomes ``LLMTimeoutError``,
+        and any raised after a stop ``CallStopped``. An answer that did arrive is returned."""
         with self._lock:
+            if self._stopped.is_set():
+                raise CallStopped("stopped: the worker had to stop before this call was made")
             if self._expired or self.remaining() <= 0:
                 raise LLMTimeoutError(f"timeout: the {self.seconds:g} s limit for this call passed")
             self._sockets.clear()  # those of an earlier try are closed already
@@ -102,6 +161,8 @@ class CallDeadline:
         try:
             return call()
         except Exception as exc:
+            if self._stopped.is_set():
+                raise CallStopped("stopped: the worker had to stop and cut this call") from exc
             if self._expired:
                 raise LLMTimeoutError(
                     f"timeout: the call ran past its {self.seconds:g} s limit"
@@ -119,8 +180,16 @@ class CallDeadline:
                 )
 
     def sleep(self, seconds: float) -> None:
-        """A retry backoff that never sleeps past the limit (for tenacity's ``sleep``)."""
-        time.sleep(min(seconds, self.remaining()))
+        """A retry backoff that never sleeps past the limit or a stop (for tenacity's
+        ``sleep``)."""
+        self._stopped.wait(min(seconds, self.remaining()))
+
+    def stop(self) -> None:
+        """End the call now: hang up, and start no other try. For another thread (``Cutoff``)."""
+        with self._lock:
+            self._stopped.set()
+            for sock in self._sockets:
+                _shutdown(sock)
 
     # -- internals ------------------------------------------------------------------
 
@@ -144,7 +213,7 @@ class CallDeadline:
             return
         with self._lock:
             self._sockets.append(sock)
-            if self._expired:
+            if self._expired or self._stopped.is_set():
                 _shutdown(sock)
 
 

@@ -31,6 +31,7 @@ from pdfsum.llm import deadline
 from pdfsum.llm.base import (
     CallKind,
     CallMeta,
+    CallStopped,
     LLMResult,
     LLMTimeoutError,
     PdfInput,
@@ -49,7 +50,8 @@ _TRIES = 3
 
 def _is_retryable(exc: BaseException) -> bool:
     # A timeout can take as long as LLM_TIMEOUT_SECONDS, so it is not retried here.
-    return isinstance(exc, TransientLLMError) and not isinstance(exc, LLMTimeoutError)
+    # After a stop there is no time for another try.
+    return isinstance(exc, TransientLLMError) and not isinstance(exc, LLMTimeoutError | CallStopped)
 
 
 _TOKEN_HEADROOM = 0.8  # use at most 80% of the context window

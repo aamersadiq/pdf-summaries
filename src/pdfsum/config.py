@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     max_concurrency: int = 4
     max_attempts: int = 3
     lock_ttl_seconds: int = 900
+    # How long a stopped worker lets the current document go on before it cuts the model call.
+    # Compose must wait longer than this before it kills the worker (WORKER_STOP_GRACE_PERIOD).
+    stop_grace_seconds: float = Field(default=90, gt=0)
     # Touched by the worker on every loop; `pdfsum healthcheck` (the compose healthcheck)
     # is healthy only while it is fresh. /tmp is writable whatever user the worker runs as.
     heartbeat_file: Path = Path("/tmp/pdfsum-worker.heartbeat")

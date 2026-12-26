@@ -29,10 +29,10 @@ Outcome = Literal[
     "stopped",
     "evaluated",
 ]
-"""How an attempt ended. ``failed`` and ``held`` also tag the trace. ``graded``,
-``summary_changed`` (the grade was for an older summary) and ``stopped`` (the worker was told to
-stop before the call) are the online judge's. ``evaluated`` is a test case that was measured; one
-that an eval run did not finish is ``stopped`` too."""
+"""How an attempt ended. ``failed`` and ``held`` also tag the trace. ``stopped``: the worker had
+to stop first, so the document (or the judge's attempt) was given back; also a test case that an
+eval run did not finish. ``graded`` and ``summary_changed`` (the grade was for an older summary)
+are the online judge's. ``evaluated`` is a test case that was measured."""
 
 
 class Experiment(NamedTuple):

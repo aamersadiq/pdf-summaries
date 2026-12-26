@@ -34,6 +34,7 @@ x-app-environment: &app-environment
   MAX_CONCURRENCY:
   MAX_ATTEMPTS:
   LOCK_TTL_SECONDS:
+  STOP_GRACE_SECONDS:
   HEARTBEAT_FILE:
   LLM_PROVIDER:
   OLLAMA_BASE_URL:
@@ -139,6 +140,10 @@ services:
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     command: ["run"]
     restart: unless-stopped
+    # Longer than the worker needs after a stop: STOP_GRACE_SECONDS (90) for the current document,
+    # then up to 30 s to cut the call, give the document back and flush the traces. Change both
+    # together. It also holds for `docker compose run --rm worker process <file>`.
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-120s}
     # Healthy only while the loop runs: the worker touches a heartbeat file on every loop,
     # and `pdfsum healthcheck` fails once it is older than two poll intervals. So
     # `up --wait` fails when the worker cannot start (it would restart again and again).
@@ -305,6 +310,7 @@ services:
       MAX_CONCURRENCY:
       MAX_ATTEMPTS:
       LOCK_TTL_SECONDS:
+      STOP_GRACE_SECONDS:
       HEARTBEAT_FILE:
       LLM_PROVIDER:
       OLLAMA_BASE_URL:

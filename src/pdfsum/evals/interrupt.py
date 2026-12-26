@@ -23,7 +23,10 @@ HOW_TO_STOP = (
 
 
 @contextmanager
-def _handlers(handler: Callable[[int, FrameType | None], Any], *signals: int) -> Iterator[None]:
+def signal_handlers(
+    handler: Callable[[int, FrameType | None], Any], *signals: int
+) -> Iterator[None]:
+    """Handle these signals with ``handler`` during the block. Main thread only."""
     before = {number: signal.signal(number, handler) for number in signals}
     try:
         yield
@@ -39,7 +42,7 @@ def sigterm_like_ctrl_c() -> Iterator[None]:
     def interrupt(_signum: int, _frame: FrameType | None) -> None:
         raise KeyboardInterrupt
 
-    with _handlers(interrupt, signal.SIGTERM):
+    with signal_handlers(interrupt, signal.SIGTERM):
         yield
 
 
@@ -53,7 +56,7 @@ def finish_first() -> Iterator[None]:
         yield  # signals only ever interrupt the main thread
         return
     held: list[int] = []
-    with _handlers(lambda signum, _frame: held.append(signum), signal.SIGINT, signal.SIGTERM):
+    with signal_handlers(lambda signum, _frame: held.append(signum), signal.SIGINT, signal.SIGTERM):
         yield
     if held:
         raise KeyboardInterrupt

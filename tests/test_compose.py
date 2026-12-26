@@ -8,6 +8,9 @@ import pytest
 import yaml
 
 from pdfsum.config import Settings
+from pdfsum.db.engine import ANSWER_MARGIN_SECONDS, CONNECT_SECONDS
+from pdfsum.limits import CONNECT_TIMEOUT_SECONDS
+from pdfsum.tracing.langfuse_tracer import WAIT_SECONDS
 
 ROOT = Path(__file__).parent.parent
 ENV_EXAMPLE = ROOT / ".env.example"
@@ -392,3 +395,24 @@ def test_no_pdf_in_the_dataset_can_be_committed() -> None:
 def test_a_stopped_eval_run_has_time_to_save() -> None:
     """Without it, Compose gives the containers of `docker compose run` one second."""
     assert _services()["eval"]["stop_grace_period"] == "30s"
+
+
+def test_docker_waits_longer_than_a_stopped_worker_needs() -> None:
+    """R112. The app cannot read Compose's limit, so this keeps the two defaults in step."""
+    default = re.fullmatch(
+        r"\$\{WORKER_STOP_GRACE_PERIOD:-(\d+)s\}", _services()["worker"]["stop_grace_period"]
+    )
+    assert default is not None
+    settings = Settings(_env_file=None)
+    # After the grace: a connect that cannot be cut; the calls written and the document given back,
+    # by a database that has just frozen (one answer waited for, two connects); then Langfuse.
+    answer = settings.database_timeout_seconds + ANSWER_MARGIN_SECONDS
+    after = CONNECT_TIMEOUT_SECONDS + answer + 2 * CONNECT_SECONDS + WAIT_SECONDS
+    assert after < 30  # what .env.example and the docs say to add
+    assert int(default.group(1)) >= settings.stop_grace_seconds + 30
+
+
+def test_the_time_to_stop_is_a_compose_only_key() -> None:
+    marker = "# ==== Docker Compose only (not read by the app) ===="
+    app, compose = ENV_EXAMPLE.read_text(encoding="utf-8").split(marker)
+    assert "\nWORKER_STOP_GRACE_PERIOD=\n" in compose and "\nSTOP_GRACE_SECONDS=90\n" in app

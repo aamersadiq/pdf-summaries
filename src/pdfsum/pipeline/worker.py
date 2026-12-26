@@ -4,12 +4,15 @@ Each tick scans ``input/``, registers every file that has finished copying, then
 processes every claimable row once. Each database step is its own short transaction: the
 claim's lock time comes from the database clock, and a long transaction would shorten it.
 The database is always updated before a file is moved (see ``reconcile``).
+
+A stop (SIGTERM, SIGINT) starts nothing new. The current document, or judge call, may go on for
+``STOP_GRACE_SECONDS``. Then its model call is cut and the document is given back (``_give_back``).
 """
 
 import threading
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
@@ -34,8 +37,9 @@ from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import ReviewState
 from pdfsum.evals.online import Judge, judge_next, should_judge
 from pdfsum.limits import LOCK_RENEW_SECONDS
-from pdfsum.llm.base import LLMClient, PermanentLLMError, TransientLLMError
+from pdfsum.llm.base import CallStopped, LLMClient, PermanentLLMError, TransientLLMError
 from pdfsum.llm.costs import Prices, load_prices
+from pdfsum.llm.deadline import Cutoff
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count, page_texts
 from pdfsum.pipeline.files import StabilityTracker, target_path
@@ -59,6 +63,8 @@ FILE_MISSING = "file_missing"
 TOO_MANY_PAGES = "too_many_pages"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
+# How often the thread that times a stop looks whether there is one, or nothing left to time.
+_WATCH_SECONDS = 0.2
 FAKE_REASONS: list[dict[str, Any]] = [
     {
         "check": "fake_summary",
@@ -253,6 +259,7 @@ class Worker:
         self._prices: Prices = summarise.prices if isinstance(summarise, LLMSummariser) else {}
         # Set by run_forever (SIGINT/SIGTERM): the tick ends after the current document.
         self.stop = threading.Event()
+        self._cutoff = Cutoff()
         self._reviews = ReviewSync(engine, self.tracer, self._beat_unless_stopping)
         self._next_sync: float | None = None  # None: at the first chance
 
@@ -269,6 +276,30 @@ class Worker:
         with self.engine.connect() as conn:
             return reconcile_paths(conn, self.settings)
 
+    @contextmanager
+    def _stop_in_time(self, stop: threading.Event) -> Iterator[None]:
+        """Cut the model calls of the block ``STOP_GRACE_SECONDS`` after ``stop`` is set."""
+        self.stop = stop
+        self._cutoff = cutoff = Cutoff()
+        ended = threading.Event()
+
+        def watch() -> None:
+            while not stop.wait(_WATCH_SECONDS):
+                if ended.is_set():
+                    return
+            if not ended.wait(self.settings.stop_grace_seconds):
+                log.warning("stop_grace_over", seconds=self.settings.stop_grace_seconds)
+                cutoff.cut()
+
+        watcher = threading.Thread(target=watch, name="stop-watch", daemon=True)
+        watcher.start()
+        try:
+            with cutoff.active():
+                yield
+        finally:
+            ended.set()
+            watcher.join()
+
     def run_forever(self, stop: threading.Event) -> None:
         """Reconcile, then tick every ``POLL_INTERVAL_SECONDS`` until ``stop`` is set.
 
@@ -276,7 +307,10 @@ class Worker:
         The heartbeat file is touched after startup, around every tick, after each document
         and every few seconds while idle, so ``pdfsum healthcheck`` sees a live loop.
         """
-        self.stop = stop
+        with self._stop_in_time(stop):
+            self._loop(stop)
+
+    def _loop(self, stop: threading.Event) -> None:
         # An old beat (the container's /tmp survives a restart) must not make a worker
         # that fails at start look healthy.
         clear_heartbeat(self.settings)
@@ -304,7 +338,8 @@ class Worker:
 
         A row is handled at most once per tick, so a transient failure waits for the next
         tick (about ``POLL_INTERVAL_SECONDS``) instead of using up every attempt at once.
-        Once ``stop`` is set, no new row is claimed. With no document left to claim, one
+        Once ``stop`` is set, no new row is claimed and no other file is moved (the next start
+        does that). With no document left to claim, one
         saved summary may be graded (``_judge_one``).
         """
         self._discover()
@@ -325,24 +360,38 @@ class Worker:
             self._sync_reviews()
         # Files of rows that finished without being moved: a failed move, or a row that
         # claim_next failed (no announcement ID, lock expired at the attempt cap).
-        with self.engine.connect() as conn:
-            retry_moves(conn, self.settings)
+        if not self.stop.is_set():
+            with self.engine.connect() as conn:
+                retry_moves(conn, self.settings)
         self._sync_reviews()
         self._judge_one()
         return len(handled)
 
-    def process_file(self, path: Path) -> ProcessResult:
-        """Register one file and process it now, without waiting for it to be stable."""
+    def process_file(self, path: Path, stop: threading.Event | None = None) -> ProcessResult:
+        """Register one file and process it now, without waiting for it to be stable.
+
+        ``stop`` works as in ``run_forever``. A document that was given back is ``pending``.
+        """
+        with self._stop_in_time(stop if stop is not None else threading.Event()):
+            return self._process_file(path)
+
+    def _process_file(self, path: Path) -> ProcessResult:
         with self.engine.connect() as conn:
             _, document_id = register_file(conn, path, self.settings)
-        with self.engine.begin() as conn:
-            claimed = repo.claim_next(
-                conn, self.settings.lock_ttl_seconds, self.settings.max_attempts, only=document_id
-            )
+        claimed = None
+        if not self.stop.is_set():
+            with self.engine.begin() as conn:
+                claimed = repo.claim_next(
+                    conn,
+                    self.settings.lock_ttl_seconds,
+                    self.settings.max_attempts,
+                    only=document_id,
+                )
         if claimed is not None:
             self._process(claimed)
         with self.engine.connect() as conn:
-            retry_moves(conn, self.settings)
+            if not self.stop.is_set():
+                retry_moves(conn, self.settings)
             with conn.begin():
                 row = repo.find_by_id(conn, document_id)
         assert row is not None
@@ -401,6 +450,8 @@ class Worker:
             log.error("scan_failed", folder=str(self.settings.input_dir), error=str(exc))
             return
         for path in stable:
+            if self.stop.is_set():
+                return  # the rest stays in input/ for the next start
             try:
                 with self.engine.connect() as conn:
                     with conn.begin():
@@ -601,8 +652,10 @@ class Worker:
         also renews the document's lock, at most every ``LOCK_RENEW_SECONDS``, so a slow
         document is not reclaimed while it runs. It may be called from several threads.
         If the renewal finds the row is no longer ours, it raises ``LostClaim`` (now and on
-        every later call), which stops the summariser before it spends more.
+        every later call), which stops the summariser before it spends more. Once a stop has
+        used up its time it raises ``CallStopped``, so no further call or section starts.
         """
+        cutoff = self._cutoff
         guard = threading.Lock()
         last_renewed: float | None = None
         lost = False
@@ -610,6 +663,8 @@ class Worker:
         def progress() -> None:
             nonlocal last_renewed, lost
             self._beat()
+            if cutoff.is_cut:
+                raise CallStopped("stopped: the worker had to stop before this call was made")
             with guard:
                 if not lost:
                     now = self._clock()
@@ -781,7 +836,32 @@ class Worker:
         assert original is not None and original.id != document_id
         return UUID(str(original.id))
 
+    def _give_back(self, claimed: Claimed, trace: TraceHandle, error: str) -> None:
+        """A stop used up its time: put the document back as it was before this attempt.
+
+        This is the last write for the document, because the next claim gets the same attempt
+        number. By now nothing else of the attempt can write: the summariser returns only when
+        all its section threads have ended, and the calls that were made are recorded.
+        """
+        try:
+            with self.engine.begin() as conn:
+                repo.give_back(conn, claimed.id, claimed_attempts=claimed.attempts)
+        except LostClaim:
+            log.warning("claim_lost", stage="stop")
+            trace.finish("claim_lost", error="another worker reclaimed the document")
+            return
+        except Exception:
+            trace.finish("stopped", error=error)
+            raise  # the row stays ``processing`` until its lock runs out
+        trace.finish("stopped", error=error)
+        log.info("document_given_back", stage="stop", error=error)
+
     def _fail(self, claimed: Claimed, trace: TraceHandle, error: str, *, permanent: bool) -> None:
+        """The attempt gave no summary: count it, or give it back if a stop cut it short."""
+        if self._cutoff.is_cut:
+            # Whatever the error says: parts of the work were cut, so it proves nothing.
+            self._give_back(claimed, trace, error)
+            return
         try:
             with self.engine.begin() as conn:
                 status = repo.record_failed_attempt(

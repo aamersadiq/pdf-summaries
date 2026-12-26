@@ -75,9 +75,9 @@ EVAL_CASE_TRACE = "eval-case"
 EXPORT_TIMEOUT_SECONDS = 5
 """One background send, its retries included; also each read of the Langfuse API."""
 WAIT_SECONDS = 4.0
-"""The longest the caller waits on Langfuse. Docker allows 10 s between SIGTERM and SIGKILL. A
-worker with no document in hand needs at most two waits: the call that was under way when the
-signal came, and ``shutdown``, which also flushes. It starts no other call after the signal."""
+"""The longest the caller waits on Langfuse. After a stop signal a worker needs at most two waits:
+the call that was under way when the signal came, and ``shutdown``, which also flushes. It starts
+no other call. Compose's time to stop (``WORKER_STOP_GRACE_PERIOD``) allows for ``shutdown``."""
 
 TRACE_ID_LENGTH = 32
 OBSERVATION_ID_LENGTH = 16

@@ -55,6 +55,11 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 | Process one file now | `docker compose run --rm worker process /data/input/<file>.pdf` |
 | Try a failed document again (its file is read from `data/failed/`) | `docker compose run --rm worker retry <document_id>` |
 | Follow the worker's log | `docker compose logs -f worker` |
+| See how things stand | `docker compose exec worker pdfsum status` |
+
+**Status.** `pdfsum status` shows the number of documents in each status, how many summaries wait for a person and for how long, what failed in the last 24 hours and why, and documents stuck in `processing`. It only reads. With `--exit-code`, for a monitor, it exits 1 if a document failed in the last 24 hours or a review has waited longer than that. It exits 2 if the database cannot be read.
+
+**Stopping.** `docker compose stop` and `docker compose down` can take up to 2 minutes. The worker starts nothing new and gives the PDF it is working on 90 seconds (`STOP_GRACE_SECONDS`) to finish. Then it cuts the model call and puts the document back: the PDF stays in `input/`, the attempt does not count, and the next start does it again. For another time, set both `STOP_GRACE_SECONDS` and `WORKER_STOP_GRACE_PERIOD` in `.env`; the second must be at least 30 seconds longer, or Docker kills the worker first. Ctrl+C during `process` does the same. It then exits 1.
 
 **A move is blocked (`move_blocked` in the log).** A crash while copying can leave a partial file at the target. The worker never overwrites it, so it leaves the PDF in `input/` and logs the error with both paths (`source` and `target`) on every scan. Check the target: if it is smaller than the source or does not open, delete the target. The worker finishes the move on its next scan. Never delete the source.
 

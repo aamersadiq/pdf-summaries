@@ -125,7 +125,7 @@ def test_a_broken_tracer_changes_no_outcome(
 def test_a_stopping_worker_leaves_the_queue_to_the_next_start(
     db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Docker allows 10 s: no new call to Langfuse once the signal has arrived."""
+    """No new call to Langfuse once the signal has arrived."""
     tracer = Spy(db)
     worker = _worker(folders, db, tracer, BAD)
     worker.tick()

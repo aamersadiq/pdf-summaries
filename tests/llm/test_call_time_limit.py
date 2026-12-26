@@ -25,7 +25,8 @@ from tests.llm.slow_server import Mode, SlowServer, slow_server
 
 from pdfsum.config import Settings
 from pdfsum.llm.anthropic_client import AnthropicClient
-from pdfsum.llm.base import LLMResult, LLMTimeoutError
+from pdfsum.llm.base import CallStopped, LLMResult, LLMTimeoutError
+from pdfsum.llm.deadline import Cutoff
 from pdfsum.llm.ollama_client import OllamaClient
 from pdfsum.summarise.schema import Summary
 
@@ -103,6 +104,23 @@ def test_a_call_longer_than_the_limit_times_out_and_hangs_up(
         assert server.requests == 1  # a timeout is not retried (R29)
         assert not [e for e in logs if e["event"].startswith("llm_deadline")]
         assert _deadline_threads() == []
+
+
+@pytest.mark.parametrize(("call", "reply"), ADAPTERS)
+def test_a_stop_hangs_up_at_once_and_is_not_retried(
+    call: Call, reply: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with slow_server(reply, mode="hold", trickle_seconds=LIMIT + GRACE + 2) as server:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", server.url)
+        cutoff = Cutoff()
+        timer = threading.Timer(0.3, cutoff.cut)
+        timer.start()
+        started = time.monotonic()
+        with cutoff.active(), pytest.raises(CallStopped):
+            call(server)
+        assert time.monotonic() - started < LIMIT
+        assert server.client_closed.wait(timeout=2)
+        assert server.requests == 1 and _deadline_threads() == []
 
 
 @pytest.mark.parametrize(("call", "reply"), ADAPTERS)

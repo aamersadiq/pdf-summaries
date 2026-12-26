@@ -6,7 +6,8 @@ grades at most one. Whatever happens here, the document's status stays as it is 
 raised; a failed attempt is tried again after a while, up to ``MAX_ATTEMPTS`` in all.
 
 ``keep_going`` is called right before each request. The worker beats its heartbeat there, and
-returns False once it has been told to stop: then no request is made.
+returns False once it has been told to stop: then no request is made. A request under way then
+is cut when the worker's time is up (``CallStopped``). Neither counts as an attempt.
 """
 
 import random
@@ -35,7 +36,13 @@ from pdfsum.db.schema import ReviewState
 from pdfsum.evals.judge import Faithfulness, judge_faithfulness
 from pdfsum.evals.judge_call import call_judge, shorten
 from pdfsum.limits import CONNECT_TIMEOUT_SECONDS, LOCK_RENEW_SECONDS
-from pdfsum.llm.base import LLMClient, PermanentLLMError, SchemaError, TransientLLMError
+from pdfsum.llm.base import (
+    CallStopped,
+    LLMClient,
+    PermanentLLMError,
+    SchemaError,
+    TransientLLMError,
+)
 from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count
@@ -177,7 +184,7 @@ class _Answer(NamedTuple):
     call: CallRecord | None = None
     """The model call, if one was made. A failed one may have been paid for too."""
     stopped: bool = False
-    """The worker was told to stop before the call: this was no attempt."""
+    """The worker had to stop before the call, or cut it: this was no attempt."""
 
 
 class _Stopping(Exception):
@@ -232,6 +239,8 @@ def _ask(
     error = done.error
     if isinstance(error, _Stopping):
         return _Answer(stopped=True)
+    if isinstance(error, CallStopped):
+        return _Answer(stopped=True, call=done.record)
     if isinstance(error, PermanentLLMError):
         return _Answer(reason=shorten(error.reason, _MAX_REASON), permanent=True, call=done.record)
     if not isinstance(error, TransientLLMError | SchemaError):

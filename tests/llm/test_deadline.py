@@ -6,8 +6,8 @@ import pytest
 from structlog.testing import capture_logs
 
 from pdfsum.llm import deadline as deadline_module
-from pdfsum.llm.base import LLMTimeoutError
-from pdfsum.llm.deadline import CallDeadline, attach
+from pdfsum.llm.base import CallStopped, LLMTimeoutError
+from pdfsum.llm.deadline import CallDeadline, Cutoff, attach
 
 
 def _wait_until_expired(deadline: CallDeadline) -> None:
@@ -127,3 +127,62 @@ def test_a_try_that_ends_inside_the_grace_is_not_an_overrun() -> None:
     with capture_logs() as logs, CallDeadline(0.05) as deadline:
         deadline.run(lambda: time.sleep(0.15))
     assert not [e for e in logs if e["event"] == "llm_deadline_overrun"]
+
+
+# --- a stop from outside ---
+
+
+def test_a_cutoff_ends_a_retry_wait_and_starts_no_other_try() -> None:
+    cutoff = Cutoff()
+    called = False
+
+    def call() -> None:
+        nonlocal called
+        called = True
+
+    with cutoff.active(), CallDeadline(60) as deadline:
+        timer = threading.Timer(0.1, cutoff.cut)
+        timer.start()
+        started = time.monotonic()
+        deadline.sleep(30)
+        assert time.monotonic() - started < 2
+        with pytest.raises(CallStopped):
+            deadline.run(call)
+        timer.join()
+    assert not called
+
+
+def test_a_call_made_after_the_cut_never_starts() -> None:
+    cutoff = Cutoff()
+    cutoff.cut()
+    with cutoff.active(), CallDeadline(60) as deadline, pytest.raises(CallStopped):
+        deadline.run(lambda: pytest.fail("called"))
+
+
+def test_an_error_after_the_cut_becomes_a_stop_and_an_answer_is_kept() -> None:
+    def cut_off() -> None:
+        cutoff.cut()
+        raise ConnectionError("reset by the cut")
+
+    def answered() -> int:
+        cutoff.cut()
+        return 7
+
+    for call in (cut_off, answered):
+        cutoff = Cutoff()
+        with cutoff.active(), CallDeadline(60) as deadline:
+            if call is answered:
+                assert deadline.run(call) == 7
+            else:
+                with pytest.raises(CallStopped) as info:
+                    deadline.run(call)
+                assert isinstance(info.value.__cause__, ConnectionError)
+
+
+def test_a_cutoff_only_reaches_calls_made_inside_it() -> None:
+    cutoff = Cutoff()
+    with cutoff.active():
+        pass
+    cutoff.cut()
+    with CallDeadline(60) as deadline:
+        assert deadline.run(lambda: 1) == 1
