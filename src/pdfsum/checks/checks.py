@@ -275,13 +275,23 @@ def load_denylist(path: Path) -> list[str]:
     return entries
 
 
+# Between two words of a phrase. The second may stand in quotation marks: a "buy" rating.
+_QUOTES = "[\"'\u2018\u2019\u201c\u201d]*"
+_PHRASE_GAP = rf"{_QUOTES}\s+{_QUOTES}"
+# A hyphen that joins on another word, also one that a PDF's line ends with.
+_JOINED_ON = r"[-\u2010\u2011](?:[ \t]*\r?\n[ \t]*)?\w"
+
+
 def _whole_phrase(entry: str) -> re.Pattern[str]:
     """Match the entry only as a whole word or phrase, ignoring case.
 
-    "hold" does not match "holding", and "strong buy" matches only as that phrase.
+    "strong" does not match "strongly", and "strong buy" matches only as that phrase. A phrase
+    does not match when a hyphen joins its last word to another: "a buy" is not in "a buy-back".
+    A one-word entry does: "strong" is in "strong-performing".
     """
-    words = r"\s+".join(re.escape(part) for part in entry.split())
-    return re.compile(rf"(?<!\w){words}(?!\w)", re.IGNORECASE)
+    parts = [re.escape(part) for part in entry.split()]
+    end = rf"(?!\w|{_JOINED_ON})" if len(parts) > 1 else r"(?!\w)"
+    return re.compile(rf"(?<!\w){_PHRASE_GAP.join(parts)}{end}", re.IGNORECASE)
 
 
 def _summary_texts(summary: Summary) -> list[str]:

@@ -1,10 +1,36 @@
 # Words and phrases a summary may not use: advice and opinion language.
 # One entry per line. Matching is whole-word, ignoring case.
 # An entry is allowed when the source document uses the same word or phrase.
+# A phrase does not match when a hyphen joins it to another word: "a buy" is not in "a buy-back".
+# A one-word entry does: "strong" is in "strong-performing".
 # Blank lines and lines starting with # are ignored.
-buy
-sell
-hold
+
+# Buy, sell and hold only as advice. "The company will buy a mine" is a fact.
+a buy
+a sell
+a hold
+strong buy
+strong sell
+buy rating
+sell rating
+hold rating
+buy-rated
+sell-rated
+hold-rated
+buy recommendation
+sell recommendation
+hold recommendation
+should buy
+should sell
+should hold
+rated buy
+rated sell
+rated hold
+buying opportunity
+time to buy
+time to sell
+buy now
+
 attractive
 compelling
 undervalued
@@ -16,6 +42,5 @@ exciting
 outstanding
 impressive
 stellar
-strong buy
 strong
 significant
