@@ -31,6 +31,12 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_NOT_A_PDF = (
+    "Only files whose name ends in .pdf are read, and only directly in this folder. Rename it if "
+    "it is a PDF; else remove it."
+)
+
+
 class StabilityTracker:
     """Spots PDFs that have finished being copied into a folder.
 
@@ -39,17 +45,21 @@ class StabilityTracker:
     the clock. Files that vanish are forgotten. Only the top level of the
     folder is scanned. A file that cannot be read (stat fails) is logged and
     skipped, so one bad entry never stops the scan.
+
+    A file whose name does not end in ``.pdf`` is never returned. Once it is stable it is named in
+    the log, once. Hidden and temporary files (``.gitkeep``, ``~$x.docx``) are passed over.
     """
 
     def __init__(self) -> None:
         # path -> (size, mtime_ns, time this exact (size, mtime) was first seen)
         self._seen: dict[Path, tuple[int, int, float]] = {}
+        self._not_pdfs: set[Path] = set()  # those the log has named
 
     def stable_files(self, input_dir: Path, now: float, stable_seconds: int) -> list[Path]:
         current: dict[Path, tuple[int, int, float]] = {}
         stable: list[Path] = []
         for path in sorted(input_dir.iterdir()):
-            if path.name.startswith((".", "~")) or path.suffix.lower() != ".pdf":
+            if path.name.startswith((".", "~")):
                 continue
             try:
                 if not path.is_file():
@@ -66,9 +76,15 @@ class StabilityTracker:
             else:
                 first_seen = now
             current[path] = (st.st_size, st.st_mtime_ns, first_seen)
-            if previous is not None and now - first_seen >= stable_seconds:
+            if previous is None or now - first_seen < stable_seconds:
+                continue
+            if path.suffix.lower() == ".pdf":
                 stable.append(path)
+            elif path not in self._not_pdfs:
+                self._not_pdfs.add(path)
+                log.warning("not_a_pdf", file=str(path), hint=_NOT_A_PDF)
         self._seen = current
+        self._not_pdfs &= current.keys()
         return stable
 
 

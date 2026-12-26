@@ -1039,8 +1039,8 @@ class Worker:
         ``retry``, or in ``processed/`` before a ``rerun``) no scan looks, so the reason says
         that a person has to drop the PDF into ``input/``.
 
-        A damaged PDF gives up its ID as well, once the row ends as ``failed``: a good copy with
-        that ID can then be processed.
+        A PDF that cannot be opened (damaged, or locked with a password) gives up its ID as well,
+        once the row ends as ``failed``: a good copy with that ID can then be processed.
         """
         swapped = self._was_swapped(claimed)
         if swapped:
@@ -1062,6 +1062,24 @@ class Worker:
         except LostClaim:
             log.warning("claim_lost", stage="fail")
             trace.finish("claim_lost", error="another worker reclaimed the document")
+
+    def _name_refused(self, asx_ids: list[str]) -> None:
+        """PDFs that were refused while a useless one had their ID: say that they can come back."""
+        try:
+            with self.engine.connect() as conn:
+                refused = repo.refused_for_id(conn, asx_ids)
+        except SQLAlchemyError as exc:
+            log.warning("refused_pdfs_not_looked_up", stage="fail", error=_db_error(exc))
+            return
+        for row in refused:
+            log.warning(
+                "refused_pdf_can_be_dropped_again",
+                document_id=str(row.id),
+                file=row.file_path,
+                asx_announcement_id=(row.last_error or "").partition(": ")[2],
+                hint=f"The ID is free now. Drop this PDF into input/ once more, as "
+                f"{row.original_name}.",
+            )
 
     def _end_attempt(
         self,
@@ -1088,6 +1106,7 @@ class Worker:
         stopped = self._cutoff.is_cut
         outcome: Outcome = "stopped" if stopped else "failed"
         status = "pending"
+        released: list[str] = []
         unlogged = bool(calls)  # the log names the spend of calls without rows, once
         try:
             with self.engine.begin() as conn:
@@ -1099,6 +1118,8 @@ class Worker:
                         error=None if stopped else error,
                     )
                 else:
+                    if release_id:  # no duplicate may be registered meanwhile
+                        repo.lock_content(conn, claimed.content_sha256)
                     status = repo.record_failed_attempt(
                         conn,
                         claimed.id,
@@ -1108,6 +1129,8 @@ class Worker:
                         claimed_attempts=claimed.attempts,
                         release_id=release_id,
                     )
+                    if release_id and status == "failed":
+                        released = [claimed.asx_id, *repo.release_duplicate_ids(conn, claimed.id)]
                 if calls:
                     try:
                         with conn.begin_nested():
@@ -1149,6 +1172,8 @@ class Worker:
             log.warning("attempt_failed", stage="summarise", error=error, will_retry=True)
             return
         log.error("document_failed", stage="summarise", error=error)
+        if released:
+            self._name_refused(released)
         if claimed.file_path.exists():
             with (
                 trace.span("move") as step,

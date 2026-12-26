@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import Engine, text
@@ -260,3 +260,18 @@ def test_show_keeps_the_checks_of_the_old_summary_after_a_failed_rerun(
     assert all_rows(db)[0]["status"] == "failed"
     checks = runner.invoke(app, ["review", "show", str(doc_id)]).output.split("Latest checks:")[1]
     assert "numbers: fail" in checks
+
+
+@pytest.mark.parametrize("command", ["approve", "reject", "rerun"])
+def test_a_user_without_a_name_is_asked_for_one(
+    command: str, cli_env: Settings, db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a container under a user id that the image does not know (APP_UID)."""
+
+    def nobody() -> str:
+        raise KeyError("getpwuid(): uid not found: 12345")
+
+    monkeypatch.setattr("getpass.getuser", nobody)
+    result = runner.invoke(app, ["review", command, str(uuid4()), "--code", "abc"])
+    assert result.exit_code == 1 and "--by <name>" in result.output
+    assert not isinstance(result.exception, KeyError)

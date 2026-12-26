@@ -195,48 +195,59 @@ def retry_moves(
         rows = repo.terminal_rows_in_folder(conn, settings.input_dir)
     moved = 0
     for row in rows:
-        src = Path(row.file_path)
-        dest = destination(settings, row.status)
         try:
-            is_own = src.exists() and sha256_file(src) == row.content_sha256
-        except FileNotFoundError:  # moved this very moment
-            is_own = False
-        except OSError as exc:  # in use, a share hiccup: the next tick tries again
-            log.error("move_failed", document_id=str(row.id), source=str(src), error=str(exc))
-            continue
-        if not is_own:
-            if stuck is not None:
-                stuck.discard(row.id)
-            target = target_path(src, dest, row.id)
-            if holds(target, row.content_sha256):
-                with conn.begin():
-                    repo.set_file_path(conn, row.id, target)
-                log.info("move_already_made", document_id=str(row.id), target=str(target))
-                moved += 1
-                continue
-            if src.exists() and not target.exists():
-                with conn.begin():
-                    repo.set_file_path(conn, row.id, target)
-            if missing is not None and row.id not in missing:
-                missing.add(row.id)
-                log.error(
-                    "document_file_missing",
-                    document_id=str(row.id),
-                    file_path=row.file_path,
-                    status=str(row.status),
-                )
-            continue
-        if missing is not None:
-            missing.discard(row.id)
-        if repo.waits_for_drop(row):
-            continue  # its PDF is back: the scan retries it
+            moved += _retry_move(conn, settings, row, missing, stuck)
+        except OSError as exc:  # say, a name that is too long at the target
+            log.error("move_failed", document_id=str(row.id), source=row.file_path, error=str(exc))
+    return moved
+
+
+def _retry_move(
+    conn: Connection,
+    settings: Settings,
+    row: Row[Any],
+    missing: set[UUID] | None,
+    stuck: set[UUID] | None,
+) -> bool:
+    """One row of ``retry_moves``. Returns True if it was put right."""
+    src = Path(row.file_path)
+    dest = destination(settings, row.status)
+    try:
+        is_own = src.exists() and sha256_file(src) == row.content_sha256
+    except FileNotFoundError:  # moved this very moment
+        is_own = False
+    except OSError as exc:  # in use, a share hiccup: the next tick tries again
+        log.error("move_failed", document_id=str(row.id), source=str(src), error=str(exc))
+        return False
+    if not is_own:
+        if stuck is not None:
+            stuck.discard(row.id)
         target = target_path(src, dest, row.id)
         if holds(target, row.content_sha256):
-            if _source_removed(conn, row.id, src, target, row.content_sha256, stuck):
-                moved += 1
-        elif move_recorded(conn, row.id, src, dest, row.content_sha256) is not None:
-            moved += 1
-    return moved
+            with conn.begin():
+                repo.set_file_path(conn, row.id, target)
+            log.info("move_already_made", document_id=str(row.id), target=str(target))
+            return True
+        if src.exists() and not target.exists():
+            with conn.begin():
+                repo.set_file_path(conn, row.id, target)
+        if missing is not None and row.id not in missing:
+            missing.add(row.id)
+            log.error(
+                "document_file_missing",
+                document_id=str(row.id),
+                file_path=row.file_path,
+                status=str(row.status),
+            )
+        return False
+    if missing is not None:
+        missing.discard(row.id)
+    if repo.waits_for_drop(row):
+        return False  # its PDF is back: the scan retries it
+    target = target_path(src, dest, row.id)
+    if holds(target, row.content_sha256):
+        return _source_removed(conn, row.id, src, target, row.content_sha256, stuck)
+    return move_recorded(conn, row.id, src, dest, row.content_sha256) is not None
 
 
 def _source_removed(
@@ -372,29 +383,40 @@ def _repair_missing(conn: Connection, settings: Settings, missing: set[UUID]) ->
             named |= repo.file_paths_in_folder(conn, folder)
     repaired = 0
     for row in rows:
-        recorded = Path(row.file_path)
-        if recorded.exists():
-            continue
-        found = _search_other_folders(row, settings)
-        if found is None or str(found) in named:
-            missing.add(row.id)
+        try:
+            repaired += _repair_row(conn, settings, row, named, missing)
+        except OSError:  # a name that is too long, no permission: the others are still repaired
             log.error(
-                "document_file_missing",
+                "reconcile_row_failed",
                 document_id=str(row.id),
                 file_path=row.file_path,
-                status=str(row.status),
+                exc_info=True,
             )
-            continue
-        # Where the file belongs, whatever folder the row names: that may be ``input/``.
-        dest = destination(settings, row.status)
-        if row.status in repo.TERMINAL and not _same_folder(found.parent, dest):
-            if move_recorded(conn, row.id, found, dest, row.content_sha256) is not None:
-                repaired += 1
-        else:
-            _point_at(conn, row.id, found)
-            log.warning("file_path_repaired", document_id=str(row.id), file_path=str(found))
-            repaired += 1
     return repaired
+
+
+def _repair_row(
+    conn: Connection, settings: Settings, row: Row[Any], named: set[str], missing: set[UUID]
+) -> bool:
+    if Path(row.file_path).exists():
+        return False
+    found = _search_other_folders(row, settings)
+    if found is None or str(found) in named:
+        missing.add(row.id)
+        log.error(
+            "document_file_missing",
+            document_id=str(row.id),
+            file_path=row.file_path,
+            status=str(row.status),
+        )
+        return False
+    # Where the file belongs, whatever folder the row names: that may be ``input/``.
+    dest = destination(settings, row.status)
+    if row.status in repo.TERMINAL and not _same_folder(found.parent, dest):
+        return move_recorded(conn, row.id, found, dest, row.content_sha256) is not None
+    _point_at(conn, row.id, found)
+    log.warning("file_path_repaired", document_id=str(row.id), file_path=str(found))
+    return True
 
 
 def _folders(settings: Settings) -> tuple[Path, Path, Path]:

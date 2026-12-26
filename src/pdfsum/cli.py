@@ -1,4 +1,3 @@
-import getpass
 import signal
 import threading
 import time
@@ -31,6 +30,7 @@ from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import EnvChanged
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
+from pdfsum.person import person_deciding
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
 from pdfsum.review.service import (
     FAKE_MODEL,
@@ -212,7 +212,7 @@ def retry(document_id: Annotated[UUID, typer.Argument(help="The document's id.")
 
 
 def _cannot_retry(row: Row[Any] | None, holder: Row[Any] | None = None) -> str | None:
-    """Why not, or None. ``holder`` has the announcement ID that a damaged PDF gave up."""
+    """Why not, or None. ``holder`` has the announcement ID that this row gave up."""
     if row is None:
         return "No document has that id."
     if row.status != DocStatus.failed:
@@ -227,7 +227,7 @@ def _cannot_retry(row: Row[Any] | None, holder: Row[Any] | None = None) -> str |
     if holder is not None:
         return (
             f"announcement_id_conflict: {holder.asx_announcement_id} now belongs to document "
-            f"{holder.id} ({holder.status}). This PDF is damaged ({row.last_error})."
+            f"{holder.id} ({holder.status}). This PDF could not be opened ({row.last_error})."
         )
     if row.asx_announcement_id is None and repo.damaged_id(row) is None:
         return (
@@ -352,7 +352,10 @@ _Code = Annotated[
         "--code", help="The code that `review show` printed: decide on that summary only."
     ),
 ]
-_By = Annotated[str | None, typer.Option("--by", help="Who decides. Default: the OS user.")]
+_By = Annotated[
+    str | None,
+    typer.Option("--by", help="Who decides. Default: the OS user (in the container: pdfsum)."),
+]
 
 
 def _since(row: Row[Any] | None) -> list[ColumnElement[bool]]:
@@ -481,7 +484,10 @@ def _decide(
     if code is not None:
         code = code.strip().lower()
     settings = get_settings()
-    reviewer = by or getpass.getuser()
+    reviewer = person_deciding(by)
+    if reviewer is None:
+        typer.echo("Not applied: say who decides, with --by <name>.", err=True)
+        raise typer.Exit(1)
     engine = _engine(settings)
     try:
         with engine.begin() as conn:

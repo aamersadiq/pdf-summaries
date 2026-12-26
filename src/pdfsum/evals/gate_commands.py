@@ -1,6 +1,5 @@
 """`pdfsum eval run`, `rescore`, `runs` and `accept`: the evaluation gate."""
 
-import getpass
 from decimal import Decimal
 from typing import Annotated, Any
 from uuid import UUID
@@ -32,6 +31,7 @@ from pdfsum.evals.run import EvalRun, problems_before, run_eval, usual_calls
 from pdfsum.evals.thresholds import Thresholds, ThresholdsError, load_thresholds
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.logging import configure_logging
+from pdfsum.person import person_deciding
 
 _RUNS_SHOWN = 20
 
@@ -255,15 +255,15 @@ def runs() -> None:
 def accept(
     run_id: Annotated[UUID, typer.Argument(help="The run's id (`eval runs` lists them).")],
     by: Annotated[
-        str | None, typer.Option("--by", help="Who accepts. Default: the OS user.")
+        str | None,
+        typer.Option("--by", help="Who accepts. Default: the OS user (in the container: pdfsum)."),
     ] = None,
 ) -> None:
     """Make a passed Claude run the baseline that later runs are compared with."""
     configure_logging()
-    try:
-        person = by or getpass.getuser()
-    except (KeyError, OSError, ImportError) as exc:  # a container user without a name
-        raise stop("Say who accepts the run: --by <name>.") from exc
+    person = person_deciding(by)
+    if person is None:
+        raise stop("Say who accepts the run: --by <name>.")
     _, engine = open_books(get_settings())
     try:
         with engine.begin() as conn:

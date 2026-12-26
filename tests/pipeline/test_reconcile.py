@@ -1014,3 +1014,87 @@ def test_a_pdf_found_damaged_while_summarising_gives_up_its_id_only_at_the_end(
         seen += [(r["status"], r["asx_announcement_id"]) for r in all_rows(db)]
     assert ("pending", "02791234") in seen  # tried again: still its ID
     assert _states(db) == [DAMAGED] and all_rows(db)[0]["attempts"] == 2
+
+
+def test_a_good_copy_that_came_too_early_is_named_in_the_log(db: Engine, folders: Settings) -> None:
+    """Both dropped together: the good one was refused, because the damaged one had the ID."""
+    whole = _whole(folders)
+    worker = _worker(db, folders)
+    (folders.input_dir / NAME).write_bytes(whole[:300])
+    (folders.input_dir / f"good_{NAME}").write_bytes(whole)
+    worker._discover()
+    with capture_logs() as logs:
+        worker.tick()
+    assert sorted(_states(db)) == sorted([DAMAGED, CONFLICT])
+    (line,) = events(logs, "refused_pdf_can_be_dropped_again")
+    (refused,) = [r for r in all_rows(db) if r["last_error"] == CONFLICT[2]]
+    assert line["log_level"] == "warning" and line["asx_announcement_id"] == "02791234"
+    assert line["document_id"] == str(refused["id"]) and line["file"] == refused["file_path"]
+    assert "input/" in line["hint"]
+    _ticks(worker, folders.input_dir / f"good_{NAME}", whole)
+    assert sorted(_states(db)) == sorted([DAMAGED, GOOD])
+
+
+def test_the_duplicates_of_a_damaged_pdf_give_up_their_ids_too(
+    db: Engine, folders: Settings
+) -> None:
+    """They hold the same damaged bytes, so a good copy must be able to take the ID."""
+    whole, src = _whole(folders), folders.input_dir / NAME
+    other = folders.input_dir / "BHP_02795555.pdf"
+    worker = _worker(db, folders)
+    src.write_bytes(whole[:300])
+    other.write_bytes(whole[:300])
+    worker._discover()
+    worker._discover()
+    assert sorted(str(r["asx_announcement_id"]) for r in all_rows(db)) == ["02791234", "02795555"]
+    worker.tick()
+    assert [r["asx_announcement_id"] for r in all_rows(db)] == [None, None]
+    _ticks(worker, other, whole)
+    assert _states(db)[-1] == ("success", "02795555", None)
+
+
+# --- one bad file does not stop the start ---
+
+
+def test_a_row_whose_path_cannot_be_looked_up_does_not_stop_the_start(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = _add(db, file_path=str(folders.failed_dir / "too-long.pdf"), original_name="too-long.pdf")
+    doc_id, src, _ = _filed_row(db, folders, b"x")
+    lost = _add(db, status="success", file_path=str(folders.failed_dir / "lost.pdf"))
+    exists = Path.exists
+
+    def look(path: Path, **kw: Any) -> bool:
+        if "too-long" in path.name:
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(path))
+        return exists(path, **kw)
+
+    monkeypatch.setattr(Path, "exists", look)
+    with capture_logs() as logs:
+        _worker(db, folders).startup()
+    (line,) = events(logs, "reconcile_row_failed")
+    assert line["document_id"] == str(bad) and line["log_level"] == "error"
+    assert [e["document_id"] for e in events(logs, "document_file_missing")] == [str(lost)]
+    assert not src.exists() and Path(doc_row(db, doc_id)["file_path"]).exists()
+
+
+def test_a_move_that_cannot_be_looked_up_does_not_stop_the_others(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add(db, file_path=str(folders.input_dir / "too-long.pdf"), original_name="too-long.pdf")
+    (folders.input_dir / "too-long.pdf").write_bytes(b"another PDF")
+    src = folders.input_dir / "b.pdf"
+    src.write_bytes(b"b")
+    good = _add(db, file_path=str(src), original_name="b.pdf", content_sha256=sha256_file(src))
+    exists = Path.exists
+
+    def look(path: Path, **kw: Any) -> bool:
+        if path.parent == folders.failed_dir and "too-long" in path.name:
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(path))
+        return exists(path, **kw)
+
+    monkeypatch.setattr(Path, "exists", look)
+    with db.connect() as conn, capture_logs() as logs:
+        assert retry_moves(conn, folders) == 1
+    assert len(events(logs, "move_failed")) == 1
+    assert Path(doc_row(db, good)["file_path"]).parent == folders.failed_dir

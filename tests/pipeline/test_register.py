@@ -88,7 +88,7 @@ def test_same_content_as_success_is_duplicate_and_moved(
     r = row(engine, dup)
     assert r["status"] == "duplicate"
     assert r["duplicate_of"] == first
-    assert r["asx_announcement_id"] is None
+    assert r["asx_announcement_id"] == ID_B  # so the website finds the summary under it
     target = settings.processed_dir / f"{dup}_b_{ID_B}.pdf"
     assert r["file_path"] == str(target)
     assert target.exists()
@@ -102,6 +102,55 @@ def test_same_content_as_pending_is_duplicate(
     outcome, dup = register_file(conn, drop(settings, f"b_{ID_B}.pdf", b"one"), settings)
     assert outcome is RegisterOutcome.DUPLICATE
     assert row(engine, dup)["duplicate_of"] == first
+
+
+def _states(engine: Engine) -> list[tuple[str, str | None]]:
+    with engine.connect() as c:
+        rows = c.execute(
+            select(documents.c.status, documents.c.asx_announcement_id).order_by(
+                documents.c.created_at
+            )
+        )
+        return [(str(r.status), r.asx_announcement_id) for r in rows]
+
+
+def test_a_duplicate_stores_no_id_that_another_row_holds(
+    engine: Engine, conn: Connection, settings: Settings
+) -> None:
+    names = (f"a_{ID_A}.pdf", f"a_{ID_A}.pdf", f"b_{ID_B}.pdf", f"b_{ID_B}.pdf")
+    register_file(conn, drop(settings, "x_" + names[0], b"one"), settings)
+    for name in names[1:]:
+        outcome, _ = register_file(conn, drop(settings, name, b"one"), settings)
+        assert outcome is RegisterOutcome.DUPLICATE
+    assert _states(engine) == [
+        ("pending", ID_A),
+        ("duplicate", None),  # the original has it
+        ("duplicate", ID_B),
+        ("duplicate", None),  # the first duplicate has it
+    ]
+    outcome, _ = register_file(conn, drop(settings, f"c_{ID_B}.pdf", b"other"), settings)
+    assert outcome is RegisterOutcome.ID_CONFLICT
+
+
+@pytest.mark.parametrize("original_id", [ID_A, None])
+def test_a_redrop_of_a_duplicate_retries_its_failed_original(
+    engine: Engine, conn: Connection, settings: Settings, original_id: str | None
+) -> None:
+    """The ID leads to the duplicate, but the document to do again is the original."""
+    _, first = register_file(conn, drop(settings, f"a_{ID_A}.pdf", b"one"), settings)
+    register_file(conn, drop(settings, f"b_{ID_B}.pdf", b"one"), settings)
+    with engine.begin() as c:
+        c.execute(
+            text("UPDATE documents SET status='failed', asx_announcement_id=:i WHERE id=:d"),
+            {"i": original_id, "d": first},
+        )
+    outcome, doc_id = register_file(conn, drop(settings, f"b_{ID_B}.pdf", b"one"), settings)
+    assert (outcome, doc_id) == (RegisterOutcome.RETRY_RESET, first)
+    assert _states(engine) == (
+        [("pending", ID_A), ("duplicate", ID_B)]
+        if original_id
+        else [("pending", ID_B), ("duplicate", None)]
+    )
 
 
 def test_same_content_as_failed_resets_row(

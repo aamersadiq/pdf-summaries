@@ -30,12 +30,15 @@ FILE_CHANGED = "file_changed"  # another PDF was at its path; ": <the ID it gave
 LLM_UNAVAILABLE = "llm_unavailable"  # it cannot be used at all: the attempt is not counted
 LLM_BUSY = "llm_busy"
 
-# ``last_error`` of a row whose content is not a readable PDF; ": <the ID it gave up>".
-DAMAGED = ("corrupt", "no_pages")
+# ``last_error`` of a row whose PDF cannot be opened; ": <the ID it gave up>".
+DAMAGED = ("corrupt", "no_pages", "encrypted")
+# ``last_error`` of a row whose ID belonged to another document; ": <that ID>".
+ID_CONFLICT = "announcement_id_conflict"
 
 
 def damaged_id(row: Row[Any]) -> str | None:
-    """The announcement ID that a failed row gave up because its PDF is damaged."""
+    """The announcement ID that a failed row gave up because its PDF cannot be opened
+    (damaged, or locked with a password)."""
     if row.status != DocStatus.failed or row.asx_announcement_id is not None:
         return None
     reason, _, asx_id = (row.last_error or "").partition(": ")
@@ -149,6 +152,42 @@ def reset_failed_to_pending(
         )
     )
     return result.rowcount == 1
+
+
+def release_id(conn: Connection, document_id: UUID) -> None:
+    """Take the announcement ID off a row, so that another row can have it."""
+    conn.execute(
+        update(documents).where(documents.c.id == document_id).values(asx_announcement_id=None)
+    )
+
+
+def release_duplicate_ids(conn: Connection, document_id: UUID) -> list[str]:
+    """The duplicates of a row that gave up its ID hold the same useless bytes: they give up
+    theirs. Returns those IDs."""
+    held = (
+        documents.c.duplicate_of == document_id,
+        documents.c.status == DocStatus.duplicate,
+        documents.c.asx_announcement_id.is_not(None),
+    )
+    ids = list(
+        conn.execute(
+            select(documents.c.asx_announcement_id).where(*held).with_for_update()
+        ).scalars()
+    )
+    conn.execute(update(documents).where(*held).values(asx_announcement_id=None))
+    return ids
+
+
+def refused_for_id(conn: Connection, asx_ids: Collection[str]) -> list[Row[Any]]:
+    """The failed rows that were refused because another document had one of these IDs."""
+    errors = [f"{ID_CONFLICT}: {asx_id}" for asx_id in asx_ids]
+    return list(
+        conn.execute(
+            select(documents)
+            .where(documents.c.status == DocStatus.failed, documents.c.last_error.in_(errors))
+            .order_by(documents.c.created_at, documents.c.id)
+        )
+    )
 
 
 def set_file_path(conn: Connection, document_id: UUID, file_path: Path) -> None:

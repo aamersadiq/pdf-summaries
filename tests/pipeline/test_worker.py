@@ -48,6 +48,11 @@ class Scripted:
         return self.action(claimed, pdf_path, n_pages)
 
 
+def repo_row(engine: Engine, document_id: UUID) -> Any:
+    with engine.connect() as c:
+        return repo.find_by_id(c, document_id)
+
+
 def _raise(exc: Exception) -> Callable[[Claimed, Path, int], SavedSummary]:
     def action(_c: Claimed, _p: Path, _n: int) -> SavedSummary:
         raise exc
@@ -131,7 +136,7 @@ def test_encrypted_pdf_fails_without_calling_summariser(db: Engine, folders: Set
 
     row = _only_row(db)
     assert row["status"] == "failed"
-    assert row["last_error"] == "encrypted" and row["asx_announcement_id"] == ID
+    assert (row["last_error"], row["asx_announcement_id"]) == (f"encrypted: {ID}", None)
     assert row["attempts"] == 1  # failed at once, not after 3 tries
     assert summarise.calls == []
     assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_{pdf.name}")
@@ -840,6 +845,23 @@ def test_a_pdf_that_breaks_while_it_is_replaced_does_not_keep_the_id(
     Worker(folders, db, fake_summarise).tick()
     row = doc_row(db, doc_id)
     assert (row["last_error"], row["asx_announcement_id"]) == ("file_changed: 02791234", None)
+
+
+def test_the_unlocked_copy_of_a_locked_pdf_is_processed(db: Engine, folders: Settings) -> None:
+    """What the README says to do: drop in a copy without a password, under the same name."""
+    name = f"BHP_{ID}.pdf"
+    worker = Worker(folders, db, Scripted())
+    locked = make_encrypted_pdf(folders.input_dir / name).read_bytes()
+    _settle(worker)
+    worker.tick()
+    _drop_pdf(folders, name)
+    assert worker.tick() + worker.tick() == 1
+    failed, good = all_rows(db)
+    assert (failed["status"], failed["last_error"]) == ("failed", f"encrypted: {ID}")
+    assert Path(failed["file_path"]).read_bytes() == locked  # it stays in failed/
+    assert (good["status"], good["asx_announcement_id"]) == ("success", ID)
+    refused = _cannot_retry(repo_row(db, failed["id"]), repo_row(db, good["id"]))
+    assert refused is not None and "announcement_id_conflict" in refused
 
 
 def test_a_heartbeat_setting_that_names_a_real_file_deletes_nothing(folders: Settings) -> None:

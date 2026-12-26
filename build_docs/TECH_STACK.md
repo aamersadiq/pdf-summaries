@@ -12,11 +12,11 @@ Last updated: 2026-12-26
 |---|---|---|
 | Python 3.12+ | All application code. Chosen over Node/TypeScript for its stronger PDF tooling (pypdf, pypdfium2) and evaluation ecosystem. | **Decided** (user, 2026-12-21) |
 | uv 0.11.31 (with its build backend, `uv_build`) | Dependency management, virtualenv, lock file, building the package | Decided |
-| Docker + Docker Compose | Runs the whole local stack as one project (`compose.yaml`, which includes `compose.langfuse.yaml`) | **Decided**, built in Task 0.3 |
+| Docker + Docker Compose | Runs the whole local stack as one project (`compose.yaml`, which includes `compose.langfuse.yaml`). Every service logs with the `json-file` driver, limited to 3 files of 10 MB | **Decided**, built in Task 0.3 |
 | `pdfsum-app` image (`Dockerfile`: `python:3.12.16-slim` pinned by digest `sha256:d3483490…0c14`, uv 0.11.31, built from `uv.lock`, non-root) | Runs the worker, the migrations and every `pdfsum` command; its `dev` stage runs the `test` and `dev` services | **Decided**, built in Task 0.3 |
 | `postgres:16.16` | The app database | **Decided** |
 | `ollama/ollama:0.40.25` | Local LLM server (see below) | **Decided** |
-| Langfuse v4.101.0 images (`langfuse`, `langfuse-worker`), `clickhouse-server:26.3.62.3`, `postgres:17.12`, `redis:7.4.12`, `chainguard/minio` (by digest) | Langfuse's services, from its official compose file. Every image is pinned, so a clone next year starts the same stack. | **Decided** |
+| Langfuse v4.101.0 images (`langfuse`, `langfuse-worker`), `clickhouse-server:26.3.62.3`, `postgres:17.12`, `redis:7.4.12`, `chainguard/minio` (by digest) | Langfuse's services, from its official compose file. Its telemetry (usage statistics sent to its makers) is off. Every image is pinned, so a clone next year starts the same stack. | **Decided** |
 
 ## LLM: two providers, chosen by `LLM_PROVIDER`
 

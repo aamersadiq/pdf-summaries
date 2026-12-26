@@ -75,6 +75,8 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 
 **Stopping.** `docker compose stop` and `docker compose down` can take up to 2 minutes. The worker starts nothing new and gives the PDF it is working on 90 seconds (`STOP_GRACE_SECONDS`) to finish. Then it cuts the model call and puts the document back: the PDF stays in `input/`, the attempt does not count, and the next start does it again. For another time, set both `STOP_GRACE_SECONDS` and `WORKER_STOP_GRACE_PERIOD` in `.env`. The second must be at least `STOP_GRACE_SECONDS` + `DATABASE_TIMEOUT_SECONDS` + 20 seconds (90 + 10 + 20 = 120 by default), or Docker may kill the worker first. Ctrl+C during `process` does the same. It then exits 1.
 
+**A file stays in `data/input/`.** Only files whose name ends in `.pdf` are read, and only directly in that folder. Any other file is named once in the log (`not_a_pdf`).
+
 **A PDF ends in `data/failed/`.** `pdfsum status` shows the reason for the last 24 hours, and `last_error` in the `documents` table keeps it:
 
 | Reason | What to do |
@@ -82,19 +84,23 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 | `no_announcement_id`, `ambiguous_announcement_id` | The file name has no 8-digit ID, or more than one. Rename the PDF and drop it into `input/` again |
 | `announcement_id_conflict` | Another document already has that ID, with different content. Check which PDF is right |
 | `too_many_pages` | Over `MAX_PAGES`. Raise it in `.env`, run `docker compose up -d --wait`, then `retry` |
-| `encrypted` | The PDF needs a password to open. Drop in a copy without one |
+| `encrypted` | The PDF needs a password to open. Drop a copy without one into `input/`, under the same name. See also "A damaged PDF" below |
 | `corrupt`, `no_pages` | See "A damaged PDF" below |
+| `file_changed`, `file_missing` | The PDF was replaced or removed before it was done. Drop it into `input/` again under its original name; `retry` does not help |
+| `llm_busy` | The model provider was busy or could not be reached. `retry` once it is back |
 | Anything else | Usually the model or the file could not be reached. See the worker's log, then `retry` |
 
 **A move is blocked (`move_blocked` in the log).** A crash while copying can leave a partial file at the target. The worker never overwrites it, so it leaves the PDF in `input/` and logs the error with both paths (`source` and `target`) on every scan. Check the target: if it is smaller than the source or does not open, delete the target. The worker finishes the move on its next scan. Never delete the source.
 
 **A PDF stays in `input/` (`source_not_removed` in the log).** It is filed, but the worker cannot delete it from `input/`. Give the worker write access to that folder, or close the program that has the file open. The worker tries again on every scan. You can also delete this source yourself, because the log line only appears once the copy at `target` is complete.
 
-**A damaged PDF (`corrupt` or `no_pages` as the reason).** Just drop the good copy into `input/`, under the same name. The damaged PDF has given up its announcement ID, so the good copy is processed like any new file. The damaged one stays in `data/failed/`. If you dropped both together, the good one can end in `data/failed/` too, as `announcement_id_conflict`: drop it into `input/` once more and it is processed. A document that failed this way before 2026-12-26 still holds its ID: run `retry` on it once, and drop the good copy when it has failed again.
+**A damaged PDF (`corrupt` or `no_pages` as the reason), or a locked one (`encrypted`).** Just drop the good copy into `input/`, under the same name. The damaged PDF has given up its announcement ID, so the good copy is processed like any new file. The damaged one stays in `data/failed/`. If you dropped both together, the good one can end in `data/failed/` too, as `announcement_id_conflict`: drop it into `input/` once more and it is processed. The log names it (`refused_pdf_can_be_dropped_again`). A document that failed this way before 2026-12-26 still holds its ID: run `retry` on it once, and drop the good copy when it has failed again.
 
 ## Reviewing held summaries
 
-A summary that fails a check (format, numbers or tone) is saved but not published until a person approves it.
+A summary that fails a check (format, numbers or tone), or that the judge scores 3 or below, is saved but not published until a person approves it. If the judge finds the fault after a summary was published, the summary is taken down until then.
+
+The numbers check compares every figure with the PDF. **It does not check dates, years, or numbers written as words ("three mines").** Read those yourself when you review.
 
 ### In Langfuse
 
@@ -131,7 +137,7 @@ pdfsum review rerun <id>                    # summarise it again from processed/
 
 The code stands for the exact summary you read. If the document has been summarised again since, the code no longer fits and nothing is published: read the new summary first. `reject` and `rerun` work without a code, but check it if you give one.
 
-`--note "..."` adds a comment. `--by` names the reviewer (default: your OS user).
+`--note "..."` adds a comment. `--by` names the reviewer. Always give it: inside the container the default is `pdfsum`, whoever you are.
 
 A placeholder from the fake summariser (`LLM_PROVIDER=fake`) cannot be approved, here or in Langfuse. Reject it, or rerun it with a real model.
 

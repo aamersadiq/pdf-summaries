@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from structlog.testing import capture_logs
+from tests.pipeline.helpers import events
 
 from pdfsum.pipeline import files as files_module
 from pdfsum.pipeline.files import (
@@ -359,3 +360,26 @@ def test_remove_copy_keeps_a_file_that_is_the_kept_one_itself(tmp_path: Path) ->
     assert remove_copy(a, a, OWN) is False and a.exists()
     os.link(a, tmp_path / "b")  # two names of one file: one may go
     assert remove_copy(a, tmp_path / "b", OWN) is True and (tmp_path / "b").exists()
+
+
+def test_a_file_that_is_no_pdf_is_named_in_the_log_once(tmp_path: Path) -> None:
+    tracker = StabilityTracker()
+    for name in ("notes.docx", ".gitkeep", "~$notes.docx", "a.pdf"):
+        (tmp_path / name).write_bytes(b"x")
+    (tmp_path / "folder").mkdir()
+    with capture_logs() as logs:
+        for now in range(0, 60, 10):
+            stable = tracker.stable_files(tmp_path, float(now), 10)
+    assert [p.name for p in stable] == ["a.pdf"]
+    (line,) = events(logs, "not_a_pdf")
+    assert line["log_level"] == "warning" and line["file"] == str(tmp_path / "notes.docx")
+    assert ".pdf" in line["hint"]
+
+    (tmp_path / "notes.docx").unlink()  # a new file with that name is named again
+    tracker.stable_files(tmp_path, 60.0, 10)
+    (tmp_path / "notes.docx").write_bytes(b"y")
+    with capture_logs() as logs:
+        tracker.stable_files(tmp_path, 70.0, 10)
+        assert events(logs, "not_a_pdf") == []  # still being copied, perhaps under another name
+        tracker.stable_files(tmp_path, 80.0, 10)
+    assert len(events(logs, "not_a_pdf")) == 1

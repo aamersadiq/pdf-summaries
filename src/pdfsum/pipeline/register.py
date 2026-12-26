@@ -182,14 +182,27 @@ def _decide(
     if by_id is not None and by_id.content_sha256 != sha:
         # The ID is taken by a different document. Row ID is NULL (the unique
         # index keeps the ID for the existing row); the existing row is untouched.
-        put(DocStatus.failed, settings.failed_dir, error=f"announcement_id_conflict: {asx_id}")
+        put(DocStatus.failed, settings.failed_dir, error=f"{repo.ID_CONFLICT}: {asx_id}")
         return RegisterOutcome.ID_CONFLICT, new_id, settings.failed_dir, None
     if live is not None:
-        # ID is NULL here too: the original keeps it (unique index).
-        put(DocStatus.duplicate, settings.processed_dir, duplicate_of=live.id)
+        # It keeps its own ID, so the website finds the summary under that one too. NULL if a row
+        # with this content holds the ID already (unique index): the original or a duplicate.
+        put(
+            DocStatus.duplicate,
+            settings.processed_dir,
+            id_value=asx_id if by_id is None else None,
+            duplicate_of=live.id,
+        )
         return RegisterOutcome.DUPLICATE, new_id, settings.processed_dir, None
-    if by_id is not None:
+    if by_id is not None and by_id.status == DocStatus.failed:
         failed = by_id  # same ID, same content, failed: reuse that row
+    elif by_id is not None:
+        # A duplicate has the ID, and its original has failed: do the original again. That keeps
+        # its own ID; if it has none, it takes this one over.
+        if failed is not None and failed.asx_announcement_id is not None:
+            asx_id = failed.asx_announcement_id
+        else:
+            repo.release_id(conn, by_id.id)
     if failed is not None:
         if not repo.reset_failed_to_pending(conn, document_id=failed.id, asx_id=asx_id, path=path):
             raise _LostRace
