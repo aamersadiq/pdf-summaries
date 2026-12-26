@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build done (all gates approved); merge to be decided by the user**
+**Current stage: Build done and merged into `main` (on this computer, not pushed)**
 
 Last updated: 2026-12-26
 
@@ -8,7 +8,7 @@ Last updated: 2026-12-26
 |---|---|---|
 | Spec | **Approved** (2026-12-21) | Design `specs/2026-12-21-pdf-summaries-design.md` plus the living docs (ARCHITECTURE, TECH_STACK, TRACING_AND_EVALUATIONS). |
 | Plan | **Approved** (2026-12-21) | `plans/2026-12-21-pdf-summaries-plan.md`: 7 phases (0–6), 22 tasks at the start (follow-up tasks were added), an approval gate after each phase. Run subagent-driven. |
-| Build | **Done** (2026-12-26) | All 7 phases built, Gates 0–6 approved. Branch `feature/v1-pipeline`, not merged yet. |
+| Build | **Done** (2026-12-26) | All 7 phases built, Gates 0–6 approved. Merged into local `main` on 2026-12-26; not pushed. |
 | Test | Not started | |
 | Release | Not started | |
 
@@ -55,3 +55,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **Gate 5 approved by the user.** Phase 6 (release readiness) started.
 - 2026-12-26: Phase 6 built (Tasks 6.1, 6.1b, 6.1c, 6.2), full review of all the code done, its findings fixed and reviewed again. 2,346 tests pass. **Gate 6 ready: waiting for the user's approval.**
 - 2026-12-26: **Gate 6 approved by the user. The build is complete.** Next: the user decides how to merge.
+- 2026-12-26: Merged into `main` on this computer (user decision). 2,346 tests pass on `main`. Not pushed.
