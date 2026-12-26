@@ -102,7 +102,7 @@ One PDF from arrival to done, with every decision point. The diagram also marks 
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
 6. **Programmatic checks** (teal; a span and a score each):
    - **format:** the agreed shape;
-   - **numbers:** every number is in the PDF;
+   - **numbers:** every figure is in the PDF. It does not check dates, years, or numbers written as words;
    - **tone:** no advice or opinion words.
 7. **Save and move** (spans `save`, `move`). The summary is stored and the PDF moves to `processed/`.
 8. **Publish or hold.** If every check passed, the summary is published. If any failed, it is held, the trace is tagged `held-for-review` and added to the Langfuse review queue.
@@ -181,8 +181,8 @@ Every failure records `last_error` (type and message) on the row. Failed files g
 > **Full detail is in [TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md)**: the checks, the judge, the test set, the gate thresholds, the score catalogue and the failure modes. Where the two differ, that document is the more detailed and current one.
 
 **Automatic checks: every summary, in production**
-1. **Format:** the JSON is valid against the schema, `key_points` has 3–6 items, and the headline is at most about 120 characters. Long documents have 3–7 sections of 2–5 points each; short documents have none. The numbers and tone checks cover the section points too.
-2. **Numbers appear in the source:** every number in the summary (normalised: `$25m` ≈ `25,000,000` ≈ `25.0 million`; percentages; per-share values) must be found in the PDF's extracted text (via `pypdf`). If the document has no text layer (scanned), the check is recorded as `unverifiable`, not as a pass.
+1. **Format:** the JSON is valid against the schema, `key_points` has 3–6 items, and the headline is at most about 120 characters. Long documents have 3–7 sections of 2–5 points each; short documents have none. A summary marked unreadable fails if the PDF has text, and so does a web address, link or HTML tag that the PDF's text does not have (added 2026-12-26). The numbers and tone checks cover the section points too.
+2. **Numbers appear in the source:** every figure in the summary, key figure labels included (normalised: `$25m` ≈ `25,000,000` ≈ `25.0 million`; percentages; per-share values) must be found in the PDF's extracted text (via `pypdf`). If the document has no text layer (scanned), the check is recorded as `unverifiable`, not as a pass. Dates, years and numbers written as words are not checked.
 3. **Tone:** a deny-list of advice and opinion terms, plus no superlatives the source doesn't use.
 
 A failed check sets `needs_review=true`, records the reason in `review_reasons`, and writes an `eval_results` row.

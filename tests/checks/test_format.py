@@ -25,8 +25,12 @@ def _sections(n: int, points: int = 2) -> list[Section]:
     return [Section(title=f"S{i}", points=["p"] * points) for i in range(n)]
 
 
-def _check(summary: Summary, n_pages: int = 5) -> CheckResult:
-    return check_format(summary, n_pages, LONG_DOC_PAGES)
+TEXTS = ["XYZ Limited raises $25m via a placement at $0.42 per share."]
+SCAN = [""]
+
+
+def _check(summary: Summary, n_pages: int = 5, texts: list[str] | None = None) -> CheckResult:
+    return check_format(summary, n_pages, LONG_DOC_PAGES, TEXTS if texts is None else texts)
 
 
 def test_short_example_passes() -> None:
@@ -91,7 +95,13 @@ def test_each_problem_listed() -> None:
 
 def test_unreadable_with_everything_empty_passes() -> None:
     summary = _summary(is_scanned_or_unreadable=True, key_points=[], key_figures=[], sections=[])
-    assert _check(summary).status == "pass"
+    assert _check(summary, texts=SCAN).status == "pass"
+
+
+def test_unreadable_fails_when_the_pdf_has_text() -> None:
+    summary = _summary(is_scanned_or_unreadable=True, key_points=[], key_figures=[], sections=[])
+    [problem] = _check(summary).details["problems"]
+    assert "marked scanned or unreadable" in problem and "has text" in problem
 
 
 @pytest.mark.parametrize(
@@ -110,6 +120,6 @@ def test_unreadable_with_content_fails(overrides: dict[str, Any]) -> None:
         "sections": [],
     }
     base.update(overrides)
-    result = _check(_summary(**base))
+    result = _check(_summary(**base), texts=SCAN)
     assert result.status == "fail"
     assert result.details["problems"]

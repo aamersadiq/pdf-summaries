@@ -17,7 +17,7 @@ New to LLM systems? These are the terms this document uses.
 - **Span:** one timed step inside a trace (for example "register" or "checks"), with what went in and what came out.
 - **Generation:** a span for one call to the model. It records the prompt sent, the answer, the tokens used (tokens are the chunks of text the model reads and writes, and what you pay for), the cost, the time taken and any error.
 - **Score:** a result pinned to a trace, such as "numbers: fail" or "faithfulness: 4". Scores come from three kinds of checker:
-  - **Programmatic check:** plain code, such as "is every number in the summary also in the PDF?". Free, instant, runs on every summary.
+  - **Programmatic check:** plain code, such as "is each figure in the summary also in the PDF?". Free, instant, runs on every summary.
   - **LLM judge:** a second, stronger model reads the PDF and the summary and grades it. It costs money, so it runs on a 5% sample. It can spot things code can't, such as a claim the PDF never makes.
   - **Human judge:** a person, working through a review queue in Langfuse. They see held summaries and decide: approve, reject or re-run.
 - **Evaluation (eval):** measuring summary quality. Here it has three layers: the programmatic checks, the LLM judge, and an offline test set that must pass before any prompt or model change.
@@ -54,7 +54,7 @@ The process flow below marks where each kind of check happens and what each step
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
 6. **Programmatic checks** (teal; a span and a score each):
    - **format:** the agreed shape;
-   - **numbers:** every number is in the PDF;
+   - **numbers:** every figure is in the PDF. It does not check dates, years, or numbers written as words;
    - **tone:** no advice or opinion words.
 7. **Save and move** (spans `save`, `move`). The summary is stored and the PDF moves to `processed/`.
 8. **Publish or hold.** If every check passed, the summary is published. If any failed, it is held, the trace is tagged `held-for-review` and added to the Langfuse review queue once it is saved, filed and its trace has ended.
@@ -209,12 +209,17 @@ These run inside the worker after every summary. They're plain code: fast, free 
 - There are 3–6 `key_points`.
 - There are at most 6 `key_figures`, and each one's page is between 1 and the page count.
 - Documents up to `LONG_DOC_PAGES` (20) have no `sections` (the summariser also empties them and logs `sections_dropped`; the check still flags any that remain). Longer ones have 3–7 sections, each with 2–5 points.
-- A scanned or unreadable document passes only if its key points, key figures and sections are all empty. The 3–6 key-points rule does not apply to it.
+- A document marked scanned or unreadable passes only if its key points, key figures and sections are all empty, and only if the PDF has no text layer (at least half its pages with 20 or more characters). A PDF whose text can be read is not unreadable. The 3–6 key-points rule does not apply to a real scan.
+- **No web address, link or HTML tag that the PDF's text does not have** (`checks/markup.py`), anywhere in the summary. The summary ends up on a web page, and a PDF could carry text that tells the model to add a link.
+  - Found: `https://...` and other addresses with a scheme, `www....`, `name.com/page`, email addresses, bare names with a common ending (`evil.com`), Markdown links and images, HTML tags and comments.
+  - Compared without `http(s)://`, `www.`, capitals, end marks and line breaks inside the address. It must be the whole address: `acme.com/claim` is not in a PDF that has only `acme.com`.
+  - Not taken for markup: `<` as less than (`<5%`, `x<y`), and square brackets without a link.
+  - A scan has no text to compare with, so any of these is held, except a bare name such as `Booking.com`.
 - A failure lists each problem as a readable sentence in `details["problems"]`; the list is empty on a pass.
 - The JSON schema and the `announcement_type` list are enforced when the model output is parsed, before this check.
 
 **Numbers in source** (`checks/numbers.py`, `checks/table_units.py`, `check_numbers` in `checks/checks.py`)
-1. Pull every number out of the headline, key points, section titles and points, and key figure values.
+1. Pull every number out of the headline, key points, section titles and points, and key figure labels and values.
 2. Give each one a canonical value (an exact `Decimal`, trailing zeros dropped, so `25.0` = `25`):
    - `$25m` = `$25.0 million` = `A$25 million` = `25,000,000`; `$1.2bn` = `1,200 million`; `59.5m` = `59,500,000`.
    - Currency marks (`$`, `A$`, `AU$`, `US$`, `NZ$`, `C$`, `€`, `£`, and upper-case codes such as `XOF` or `USD`) are dropped. The currency code also stops a number being read as a year (`XOF 2000` is 2000).
@@ -238,9 +243,9 @@ These run inside the worker after every summary. They're plain code: fast, free 
      - Straight after it: a comma, full stop, semicolon or lower-case word, but not a word that a table may hold: `n/a`, `nm`, `nmf`, `pp`, `ppt`, `pts`, `points`, `bp`, `bps`, `basis`, `cps`, `x`, `vs`, `to`, `flat`, `compared`.
      - No loss word (see Signs) before it in the sentence, or as the next word after it. The sentence ends only at a blank line, or at `.`, `!` or `?` followed by a space and a capital, and not after a legal suffix, a single letter or an abbreviation such as `approx.`, `vs.`, `No.` or `Pty.` A semicolon does not end it. So `Sales fell at Alpha Pty Ltd (17%); Beta Pty Ltd (12%), and` stays negative.
    - A ratio such as `XOF 570:US$1.00` gives `570` and `1.00`.
-3. **Not figures, so ignored** (in the summary and in the source): a bare whole number from 1900 to 2100 with no comma, currency mark or scale word (a year); the day in a date (`30 June 2032`, `June 30`, `1 December`, `30/06/2032`); period labels (`Q1`–`Q4`, `H1`, `H2`, `1H26`, `FY26`, `FY 2026`, `FY26-27`); ordinals (`3rd`). A period label never swallows the figure after it: `H1 12.5m`, `2H 15%` and `FY 12.5m` still give their figures. Numbers written as words ("six-year") are not found.
+3. **Not figures, so ignored** (in the summary and in the source): a bare whole number from 1900 to 2100 with no comma, currency mark or scale word (a year); the day in a date (`30 June 2032`, `June 30`, `1 December`, `30/06/2032`); period labels (`Q1`–`Q4`, `H1`, `H2`, `1H26`, `FY26`, `FY 2026`, `FY26-27`); ordinals (`3rd`). A period label never swallows the figure after it: `H1 12.5m`, `2H 15%` and `FY 12.5m` still give their figures. Numbers written as words ("six-year") are not found. **So a wrong date, a wrong year or a wrong number in words passes this check.** Only the judge can find it, on the summaries it grades.
 4. Do the same to the PDF's text (pypdf, page by page). `page_texts` first writes out the seven joined letters some PDFs use (one character for ff, fi, fl, ffi, ffl or st), so "five" is found. Nothing else is changed: `10²` stays `10²`.
-5. A headline, key point or section number must be found on any page. A key figure's number must be on the page cited, or the page either side (page ±1).
+5. A number in a headline, key point, section or key figure label must be found on any page. The number in a key figure's value must be on the page cited, or the page either side (page ±1).
    - **Signs:** a negative source figure (a loss written `(3.4m)`) matches a positive summary figure only if the same sentence says loss, deficit, decrease, decline, fell, down, negative, outflow, lower, "cash used in", "cash used for" or "used in operating (investing, financing) activities" (for a key figure, its label counts). "Used" on its own does not count. "Loss of $3.4m" passes but "Profit of $3.4m" fails. "Revenue fell 3.4%" passes against a source `-3.4%` but "revenue grew 3.4%" fails. "Net cash used in operating activities was $406k" passes against `(406)` under `$A'000`. A negative summary figure needs a negative source figure.
    - **Money units in tables** (`checks/table_units.py`): a table often gives the scale once, `NPAT ($000s) 18,529`. The number times that scale (18,529,000) is an added reading of the source; every other reading stays.
      - Units recognised: `$m`, `$b`, `$bn`, `$000`, `$000s`, `$'000` (any quote mark, with or without a space before it), `$ million`, `$ thousand(s)`, with or without brackets, a country (`A$m`, `$US'000`, `S$m`) or a raised note mark (`$m¹`), and "in thousands/millions of (Australian, US, ...) dollars". `(m)`, `$4.0 m`, `$000,000` and a unit written onto a number (`2026$'000`) are not units.
@@ -253,9 +258,10 @@ These run inside the worker after every summary. They're plain code: fast, free 
      - **Rounding, here only:** a summary figure with a scale word also matches when the added reading, rounded half up to the last digit the summary writes, equals it. It needs two significant digits, not counting the trailing zeros of a whole number. So `$18.5 million` and `$19 million` match 18,529 in `$000s`; `$18.6 million` and `$20 million` do not. `$2 million` matches only exactly 2,000. Numbers printed with their own scale are never rounded.
 6. Results:
    - **pass:** all numbers found.
-   - **fail:** `details["missing"]` lists each number not found: `{"text": "$26m", "where": "headline" | "key_point" | "section" | "key_figure"}`, plus `"page"` for a key figure.
+   - **fail:** `details["missing"]` lists each number not found: `{"text": "$26m", "where": "headline" | "key_point" | "section" | "key_figure_label" | "key_figure"}`, plus `"page"` for a key figure.
    - **unverifiable:** the PDF has no text layer (scanned). This doesn't count as a fail, but it's flagged so the judge always grades scanned documents.
 7. Known limits:
+   - Numbers of more than 28 digits (often the years under a chart, run together in the PDF's text) are rounded to 28 before they are compared.
    - A figure split by odd spacing in the PDF (`96 153 845`) is not recognised.
    - False passes: a wrong `14.0 cps` passes if the PDF has any 14 (`$14`, `14%`). A wrong `14 cents` passes if a page that names a cents unit has a 14 with no mark, even in another row or table (a note number, or millions with `$m` only in the heading). A bracketed loss in cents passes against a profit of the same size, and a profit of `3.4 cps` passes against a source loss of `(3.4 cps)`. A plain `2000 cps` is taken for a year and not checked.
    - False passes from ownership shares: a company's decline in brackets, with none of the loss words above before the bracket in its sentence or straight after it, is read as a share: `Sales dropped at Alpha Ltd (5%), while` or a row `Alpha Pty Ltd (5%), Beta` lets "Alpha grew 5%" pass. So does a measure written as a defined name, `(“Revenue”) (5%), which`.

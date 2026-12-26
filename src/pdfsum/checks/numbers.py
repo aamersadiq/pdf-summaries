@@ -22,6 +22,7 @@ _SCALES: dict[str, Decimal] = {
     "billion": Decimal(1_000_000_000),
 }
 _HUNDRED = Decimal(100)
+_EXACT_DIGITS = 28  # what Python's decimal arithmetic keeps
 _MIN_YEAR, _MAX_YEAR = 1900, 2100
 
 _MONTH = (
@@ -214,7 +215,9 @@ class Figure(NamedTuple):
 
 def _canonical(value: Decimal) -> Decimal:
     value = value.normalize()
-    return value.quantize(Decimal(1)) if value.as_tuple().exponent > 0 else value  # type: ignore[operator]
+    if value == value.to_integral_value() and value.adjusted() < _EXACT_DIGITS:
+        return value.quantize(Decimal(1))
+    return value  # longer numbers cannot be written out: they stay 1.2E+30, which compares equal
 
 
 def _blank(match: re.Match[str]) -> str:

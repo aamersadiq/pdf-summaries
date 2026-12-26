@@ -1252,3 +1252,38 @@ def test_t58_the_source_must_say_metres_too(page: str) -> None:
 
 def test_r110_an_answer_key_figure_has_no_context_for_metres() -> None:
     assert figures_not_in_source(["850m"], [_DOWNHOLE]) == ["850m"]
+
+
+# --- key figure labels, and very long numbers --------------------------------------------
+
+
+def _labelled(label: str, texts: list[str], page: int = 1) -> list[dict[str, Any]]:
+    figure = KeyFigure(label=label, value="$25m", page=page)
+    summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
+    missing: list[dict[str, Any]] = check_numbers(summary, texts).details["missing"]
+    return missing
+
+
+def test_a_figure_in_a_key_figure_label_must_be_in_the_pdf() -> None:
+    texts = _pages("$25m raised from 60 million shares", "")
+    assert _labelled("Raised at $0.99, a 45% premium", texts) == [
+        {"text": "$0.99", "where": "key_figure_label"},
+        {"text": "45%", "where": "key_figure_label"},
+    ]
+
+
+def test_a_label_figure_may_be_on_any_page_and_periods_are_no_figures() -> None:
+    texts = _pages("$25m raised", "", "", "from 60 million shares, a loss of (3.4%)")
+    assert _labelled("1H FY26: raised from 60m shares", texts) == []
+    assert _labelled("Raised, after a loss of 3.4%", texts) == []
+
+
+LONG = "20182019202020212022202320242025"  # the years under a chart, run together
+
+
+@pytest.mark.parametrize("text", [LONG, f"${LONG}", f"{LONG}m", f"{LONG}0000000000", "1" * 5000])
+def test_a_very_long_run_of_digits_does_not_crash_the_check(text: str) -> None:
+    texts = _pages(f"XYZ raised $25m at $0.42 a share. {text}")
+    assert check_numbers(_summary(key_figures=[]), texts).status == "pass"
+    made_up = _summary(headline=f"Raised {LONG}9", key_figures=[])
+    assert check_numbers(made_up, texts).status == "fail"

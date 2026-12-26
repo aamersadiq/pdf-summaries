@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
+from pdfsum.checks.markup import foreign_markup
 from pdfsum.checks.numbers import (
     LOSS_WORDS,
     Figure,
@@ -34,8 +35,14 @@ class CheckResult(NamedTuple):
     details: dict[str, Any]
 
 
-def check_format(summary: Summary, n_pages: int, long_doc_pages: int) -> CheckResult:
-    """Check the agreed shape of a summary. `details["problems"]` is empty on pass."""
+def check_format(
+    summary: Summary, n_pages: int, long_doc_pages: int, texts: list[str]
+) -> CheckResult:
+    """Check the agreed shape of a summary. `details["problems"]` is empty on pass.
+
+    ``texts`` is the PDF's text per page. A PDF that has text is not unreadable, and a web
+    address, a link or an HTML tag must be in that text.
+    """
     problems: list[str] = []
 
     headline_length = len(summary.headline)
@@ -48,6 +55,11 @@ def check_format(summary: Summary, n_pages: int, long_doc_pages: int) -> CheckRe
         )
 
     if summary.is_scanned_or_unreadable:
+        if has_text_layer(texts):
+            problems.append(
+                "The document is marked scanned or unreadable, but the PDF has text that can be "
+                "read."
+            )
         if summary.key_points or summary.key_figures or summary.sections:
             problems.append(
                 "The document is marked scanned or unreadable, so key points, "
@@ -57,6 +69,7 @@ def check_format(summary: Summary, n_pages: int, long_doc_pages: int) -> CheckRe
         _check_key_points(summary, problems)
         _check_key_figures(summary, n_pages, problems)
         _check_sections(summary, n_pages, long_doc_pages, problems)
+    _check_markup(summary, texts, problems)
 
     return CheckResult("format", "fail" if problems else "pass", {"problems": problems})
 
@@ -105,6 +118,15 @@ def _check_sections(
                 f"Section '{section.title}' has {points} points; it needs "
                 f"{MIN_SECTION_POINTS} to {MAX_SECTION_POINTS}."
             )
+
+
+def _check_markup(summary: Summary, texts: list[str], problems: list[str]) -> None:
+    written = [*_summary_texts(summary), *(figure.value for figure in summary.key_figures)]
+    if found := foreign_markup(written, "\n".join(texts)):
+        problems.append(
+            "The summary has a web address, a link or an HTML tag that the PDF's text does not "
+            f"have: {', '.join(found)}."
+        )
 
 
 _SENTENCE_END = re.compile(r"[.!?;](?=\s|$)|\n")
@@ -227,8 +249,9 @@ def _is_found(figure: Figure, context: str, source: _SourceValues, whole: str = 
 def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
     """Every figure in the summary must be in the source.
 
-    Headline, key points and sections: anywhere in the document. A key figure: on its page
-    or the page either side. `details["missing"]` lists what was not found.
+    Headline, key points, sections and the label of a key figure: anywhere in the document. The
+    value of a key figure: on its page or the page either side. `details["missing"]`
+    lists what was not found.
     """
     if not has_text_layer(texts):
         return CheckResult("numbers", "unverifiable", {"missing": []})
@@ -253,6 +276,9 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
         # Pages are 1-based: page p is texts[p - 1], so the pages either side are p - 2 .. p.
         nearby = _join(per_page[max(key_figure.page - 2, 0) : max(key_figure.page + 1, 0)])
         context = f"{key_figure.label}. {key_figure.value}"
+        for figure in extract_figures(key_figure.label):
+            if not _is_found(figure, context, anywhere):
+                missing.append({"text": figure.text, "where": "key_figure_label"})
         for figure in extract_figures(key_figure.value):
             if not _is_found(figure, context, nearby, key_figure.value):
                 missing.append(
@@ -362,7 +388,7 @@ def run_checks(
     if denylist is None:
         denylist = load_denylist(settings.tone_denylist_file)
     return [
-        check_format(summary, n_pages, settings.long_doc_pages),
+        check_format(summary, n_pages, settings.long_doc_pages, texts),
         check_numbers(summary, texts),
         check_tone(summary, "\n".join(texts), denylist),
     ]
