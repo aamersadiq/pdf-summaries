@@ -302,8 +302,8 @@ class Worker:
                 if ended.is_set():
                     return
             if not ended.wait(self.settings.stop_grace_seconds):
+                cutoff.cut()  # first: writing a log line can block
                 log.warning("stop_grace_over", seconds=self.settings.stop_grace_seconds)
-                cutoff.cut()
 
         watcher = threading.Thread(target=watch, name="stop-watch", daemon=True)
         watcher.start()
@@ -665,24 +665,32 @@ class Worker:
         It beats the heartbeat every time, so a long document keeps the worker healthy. It
         also renews the document's lock, at most every ``LOCK_RENEW_SECONDS``, so a slow
         document is not reclaimed while it runs. It may be called from several threads.
-        If the renewal finds the row is no longer ours, it raises ``LostClaim`` (now and on
-        every later call), which stops the summariser before it spends more. Once a stop has
-        used up its time it raises ``CallStopped``, so no further call or section starts.
+        A renewal that fails is not tried again sooner either: with a frozen database each try
+        takes many seconds. If the renewal finds the row is no longer ours, it raises
+        ``LostClaim`` (now and on every later call), which stops the summariser before it spends
+        more. Once a stop has used up its time it raises ``CallStopped``, so no further call or
+        section starts.
         """
         cutoff = self._cutoff
         guard = threading.Lock()
-        last_renewed: float | None = None
+        last_tried: float | None = None
         lost = False
 
-        def progress() -> None:
-            nonlocal last_renewed, lost
-            self._beat()
+        def stop_if_cut() -> None:
             if cutoff.is_cut:
-                raise CallStopped("stopped: the worker had to stop before this call was made")
+                raise CallStopped(
+                    "stopped: the worker had to stop before this call was made", tried=False
+                )
+
+        def progress() -> None:
+            nonlocal last_tried, lost
+            self._beat()
+            stop_if_cut()
             with guard:
+                stop_if_cut()  # it may have happened while this thread waited for the guard
                 if not lost:
                     now = self._clock()
-                    if last_renewed is None or now - last_renewed >= LOCK_RENEW_SECONDS:
+                    if last_tried is None or now - last_tried >= LOCK_RENEW_SECONDS:
                         try:
                             with self.engine.begin() as conn:
                                 renewed = repo.renew_lock(
@@ -692,10 +700,11 @@ class Worker:
                                     self.settings.lock_ttl_seconds,
                                 )
                         except SQLAlchemyError:
-                            # A database blip is not a lost lock; try again at the next call.
+                            # A database blip is not a lost lock.
+                            last_tried = self._clock()
                             log.warning("lock_renew_failed", stage="summarise", exc_info=True)
                             return
-                        last_renewed = now
+                        last_tried = now
                         lost = not renewed
                 if lost:
                     raise LostClaim(str(claimed.id))

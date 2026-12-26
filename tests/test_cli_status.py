@@ -5,12 +5,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from sqlalchemy import Engine, insert, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from tests.pipeline.helpers import doc_row
 from typer.testing import CliRunner, Result
 
+from pdfsum import cli
 from pdfsum.cli import app
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus, ReviewState, documents
@@ -189,8 +191,43 @@ def test_status_without_a_database(monkeypatch: pytest.MonkeyPatch, args: tuple[
         assert secret not in result.output
 
 
+def _one_line(result: Result) -> str:
+    assert result.exit_code == 2 and result.stdout == ""
+    assert "hunter2" not in result.output and "Traceback" not in result.output
+    (line,) = result.stderr.strip().splitlines()
+    return line
+
+
 def test_status_with_an_unusable_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://pdfsum:hunter2@host:port/pdfsum")
-    result = _status()
-    assert result.exit_code == 2
-    assert "hunter2" not in result.output and len(result.stderr.strip().splitlines()) == 1
+    assert "DATABASE_URL is not a usable address" in _one_line(_status())
+
+
+def test_status_with_a_wrong_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_TIMEOUT_SECONDS", "hunter2")
+    line = _one_line(_status())
+    assert "settings are not valid" in line and "DATABASE_TIMEOUT_SECONDS" in line
+    assert "database cannot" not in line
+
+
+@pytest.mark.parametrize(
+    ("error", "words"),
+    [
+        (psycopg.errors.UndefinedTable, "not migrated"),
+        (psycopg.errors.UndefinedColumn, "not migrated"),
+        (psycopg.errors.InsufficientPrivilege, "refused to answer (InsufficientPrivilege)"),
+        (psycopg.errors.QueryCanceled, "did not answer in time (QueryCanceled)"),
+        (psycopg.errors.LockNotAvailable, "did not answer in time (LockNotAvailable)"),
+        (psycopg.errors.ConnectionTimeout, "cannot be reached (ConnectionTimeout)"),
+    ],
+)
+def test_status_says_what_went_wrong(
+    db: Engine, monkeypatch: pytest.MonkeyPatch, error: type[psycopg.Error], words: str
+) -> None:
+    kind = ProgrammingError if issubclass(error, psycopg.ProgrammingError) else OperationalError
+
+    def fail(_conn: Any) -> Any:
+        raise kind("select 'hunter2'", {}, error("hunter2"))
+
+    monkeypatch.setattr(cli, "read_status", fail)
+    assert words in _one_line(_status())

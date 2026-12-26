@@ -537,7 +537,7 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | Worker killed mid-document | That trace has no root span; the next attempt gets a new trace |
 | Langfuse down while reviewing | Held summaries stay held; the CLI backup works; each half of a sync gives up at its first failed read |
 | Adding to the queue fails, or its answer is lost | `review_queued_at` stays empty; the next sync looks in the queue and adds it only if it is not there |
-| Worker told to stop | A document that is not done within `STOP_GRACE_SECONDS` is given back: its trace ends with the outcome `stopped`, and the call that was cut has an `llm_calls` row with the outcome `CallStopped` (its cost is not known). The traces are flushed within 4 s. The worker starts no new call to Langfuse: a summary held just then is queued by the first sync after the next start |
+| Worker told to stop | A document that is not done within `STOP_GRACE_SECONDS` is given back: its trace ends with the outcome `stopped`, and the call that was cut has an `llm_calls` row with the outcome `CallStopped` (its cost is not known). A call that never reached the model has no row. The traces are flushed within 4 s. The worker starts no new call to Langfuse: a summary held just then is queued by the first sync after the next start |
 | Review queue missing | Logged at each sync; held summaries are queued once it exists |
 | Langfuse down, failing or hanging during `eval run` | The run finishes with the same result, at most about 12 s later; results go to Postgres and the report; `langfuse_unavailable` is logged |
 | Spending limit reached, or a cost that cannot be recorded, during `eval run` | No more calls are made; the run is recorded as failed and incomplete |

@@ -113,6 +113,8 @@ class CallDeadline:
         self._stopped = threading.Event()
         self._cutoff: Cutoff | None = None
         self._in_try = False
+        self._tries = 0
+        self._last_error = ""
         self._timer: threading.Timer | None = None
         self._token: Any = None
 
@@ -153,16 +155,25 @@ class CallDeadline:
         and any raised after a stop ``CallStopped``. An answer that did arrive is returned."""
         with self._lock:
             if self._stopped.is_set():
-                raise CallStopped("stopped: the worker had to stop before this call was made")
+                raise self._not_started()
             if self._expired or self.remaining() <= 0:
                 raise LLMTimeoutError(f"timeout: the {self.seconds:g} s limit for this call passed")
             self._sockets.clear()  # those of an earlier try are closed already
             self._in_try = True
+            self._tries += 1
         try:
             return call()
         except Exception as exc:
             if self._stopped.is_set():
-                raise CallStopped("stopped: the worker had to stop and cut this call") from exc
+                earlier = (
+                    f" (try {self._tries}, the last error: {self._last_error})"
+                    if self._tries > 1
+                    else ""
+                )
+                raise CallStopped(
+                    f"stopped: the worker had to stop and cut this call{earlier}", tried=True
+                ) from exc
+            self._last_error = str(exc) or type(exc).__name__
             if self._expired:
                 raise LLMTimeoutError(
                     f"timeout: the call ran past its {self.seconds:g} s limit"
@@ -192,6 +203,17 @@ class CallDeadline:
                 _shutdown(sock)
 
     # -- internals ------------------------------------------------------------------
+
+    def _not_started(self) -> CallStopped:
+        if self._tries == 0:
+            return CallStopped(
+                "stopped: the worker had to stop before this call was made", tried=False
+            )
+        return CallStopped(
+            f"stopped: the worker had to stop before another try (tries made: {self._tries}, "
+            f"the last error: {self._last_error})",
+            tried=True,
+        )
 
     def _expire(self) -> None:
         with self._lock:

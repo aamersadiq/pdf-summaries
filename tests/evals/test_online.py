@@ -33,6 +33,7 @@ from pdfsum.evals.online import (
 )
 from pdfsum.llm.base import (
     CallMeta,
+    CallStopped,
     LLMResult,
     PermanentLLMError,
     SchemaError,
@@ -773,6 +774,31 @@ def test_no_judging_starts_once_stop_is_set(db: Engine, real: Settings) -> None:
     worker.tick()
     worker._judge_one()
     assert client.calls == [] and _one(db)["judge_attempts"] == 0
+
+
+@integration
+@pytest.mark.parametrize("tried", [True, False])
+def test_a_cut_judge_call_is_recorded_even_when_the_give_back_fails(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch, tried: bool
+) -> None:
+    """It may have been paid for. One that never reached the model has no row."""
+    _drop(real)
+
+    class Cut(FakeLLMClient):
+        def generate(self, **_kw: Any) -> LLMResult[T]:
+            raise CallStopped("stopped: x", tried=tried)
+
+    worker = _worker(real, db, Cut([]))
+    _summarise(worker)
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("database blip")
+
+    monkeypatch.setattr(online, "give_back", boom)
+    _judge_now(worker, db)
+    assert [c.outcome for c in _judge_calls(db)] == (["CallStopped"] if tried else [])
+    row = _one(db)
+    assert row["judge_after"] is not None and row["is_published"] is True
 
 
 @integration

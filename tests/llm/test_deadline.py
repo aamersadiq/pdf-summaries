@@ -146,10 +146,50 @@ def test_a_cutoff_ends_a_retry_wait_and_starts_no_other_try() -> None:
         started = time.monotonic()
         deadline.sleep(30)
         assert time.monotonic() - started < 2
-        with pytest.raises(CallStopped):
+        with pytest.raises(CallStopped) as info:
             deadline.run(call)
         timer.join()
     assert not called
+    assert info.value.tried is False and "before this call was made" in str(info.value)
+
+
+def test_a_stop_between_two_tries_says_how_the_last_one_ended() -> None:
+    cutoff = Cutoff()
+
+    def busy() -> None:
+        raise ConnectionError("http 500: busy")
+
+    with cutoff.active(), CallDeadline(60) as deadline:
+        with pytest.raises(ConnectionError):
+            deadline.run(busy)
+        cutoff.cut()
+        with pytest.raises(CallStopped) as info:
+            deadline.run(lambda: pytest.fail("called"))
+    assert info.value.tried is True
+    assert str(info.value) == (
+        "stopped: the worker had to stop before another try (tries made: 1, the last error: "
+        "http 500: busy)"
+    )
+
+
+def test_a_cut_in_a_later_try_names_the_error_before_it() -> None:
+    cutoff = Cutoff()
+
+    def busy() -> None:
+        raise ConnectionError("http 500: busy")
+
+    def cut_off() -> None:
+        cutoff.cut()
+        raise ConnectionError("reset by the cut")
+
+    with cutoff.active(), CallDeadline(60) as deadline:
+        with pytest.raises(ConnectionError):
+            deadline.run(busy)
+        with pytest.raises(CallStopped) as info:
+            deadline.run(cut_off)
+    assert str(info.value) == (
+        "stopped: the worker had to stop and cut this call (try 2, the last error: http 500: busy)"
+    )
 
 
 def test_a_call_made_after_the_cut_never_starts() -> None:
@@ -177,6 +217,8 @@ def test_an_error_after_the_cut_becomes_a_stop_and_an_answer_is_kept() -> None:
                 with pytest.raises(CallStopped) as info:
                     deadline.run(call)
                 assert isinstance(info.value.__cause__, ConnectionError)
+                assert info.value.tried is True
+                assert str(info.value) == "stopped: the worker had to stop and cut this call"
 
 
 def test_a_cutoff_only_reaches_calls_made_inside_it() -> None:

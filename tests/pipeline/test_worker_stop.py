@@ -9,11 +9,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import ollama
 import pytest
+import structlog
 from sqlalchemy import Engine, select, text
+from sqlalchemy.exc import OperationalError
 from structlog.testing import capture_logs
 from tenacity import wait_fixed
 from tests.fixtures.pdfs import make_text_pdf
@@ -28,9 +31,12 @@ from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed, LostClaim
 from pdfsum.db.schema import llm_calls
 from pdfsum.evals.online import Judge
+from pdfsum.limits import LOCK_RENEW_SECONDS
+from pdfsum.llm import ollama_client
 from pdfsum.llm.base import CallStopped, LLMClient, LLMResult, T, TransientLLMError
 from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.llm.ollama_client import OllamaClient
+from pdfsum.pdf.tools import render_pages_png
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.register import register_file
 from pdfsum.pipeline.worker import LLMSummariser, SavedSummary, Worker, fake_summarise
@@ -232,7 +238,29 @@ def test_a_stop_during_a_retry_wait(db: Engine, real: Settings) -> None:
         assert tried.wait(5)
         stop.set()
     _assert_given_back(db, pdf)
-    assert [c.outcome for c in _calls(db)] == ["CallStopped"]
+    (call,) = _calls(db)
+    assert call.outcome == "CallStopped"
+    assert "tries made: 1, the last error: busy" in call.error
+
+
+def test_a_call_that_never_reached_the_model_has_no_row(
+    db: Engine, real: Settings, silent: SlowServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time is up while the pages are drawn, before the first request."""
+    pdf = _drop(real)
+    worker = _worker(real, db, _client(real, silent))
+    render = render_pages_png
+
+    def cut_meanwhile(*a: Any) -> list[bytes]:
+        worker.stop.set()
+        worker._cutoff.cut()
+        return render(*a)
+
+    monkeypatch.setattr(ollama_client, "render_pages_png", cut_meanwhile)
+    with _running(worker):
+        _wait_for(worker.stop.is_set)
+    _assert_given_back(db, pdf)
+    assert _calls(db) == [] and silent.requests == 0
 
 
 def test_a_failed_section_does_not_count_when_the_others_were_cut(
@@ -297,6 +325,148 @@ def test_only_the_owner_can_give_a_document_back(db: Engine, real: Settings) -> 
     with db.connect() as c, pytest.raises(LostClaim):  # not twice
         repo.give_back(c, claimed.id, claimed_attempts=claimed.attempts)
     assert _one(db)["attempts"] == 0
+
+
+def test_a_failed_lock_renewal_is_not_tried_again_at_once(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sections that wait for the guard must not each wait for a frozen database."""
+    now = [1000.0]
+    worker = _worker(real, db, FakeLLMClient([]), clock=lambda: now[0])
+    tries: list[float] = []
+
+    def frozen(*_a: Any) -> bool:
+        tries.append(now[0])
+        now[0] += 12  # the time it took to give up
+        raise OperationalError("update", {}, Exception("no answer"))
+
+    monkeypatch.setattr(repo, "renew_lock", frozen)
+    progress = worker.progress_for(Claimed(uuid4(), Path("x.pdf"), "1", 1, None))
+    for _ in range(4):
+        progress()
+    assert tries == [1000.0]
+    now[0] += LOCK_RENEW_SECONDS
+    progress()
+    assert len(tries) == 2
+
+
+def test_a_section_that_waited_for_the_guard_sees_the_cut(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = _worker(real, db, FakeLLMClient([]))
+    monkeypatch.setattr(worker_module, "LOCK_RENEW_SECONDS", 0)
+    tries: list[int] = []
+    waiting = threading.Event()
+
+    def cut_meanwhile(*_a: Any) -> bool:
+        tries.append(1)
+        waiting.wait(1)
+        time.sleep(0.1)  # the others are at the guard now
+        worker._cutoff.cut()
+        return True
+
+    monkeypatch.setattr(repo, "renew_lock", cut_meanwhile)
+    progress = worker.progress_for(Claimed(uuid4(), Path("x.pdf"), "1", 1, None))
+    ended: list[str] = []
+
+    def section(n: int) -> None:
+        if n == 2:
+            waiting.set()
+        try:
+            progress()
+            ended.append("went on")
+        except CallStopped:
+            ended.append("stopped")
+
+    threads = [threading.Thread(target=section, args=(n,)) for n in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert tries == [1]
+    assert sorted(ended) == ["stopped", "stopped", "went on"]  # its call is refused later
+
+
+# --- a stop after the model has answered ---
+
+
+@pytest.mark.parametrize("step", ["checks", "save", "move"])
+def test_a_stop_after_the_answer_still_saves_and_files(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The time runs out in each later step. The summary is paid for, so it is finished."""
+    pdf = _drop(real)
+    worker = _worker(real, db, FakeLLMClient([result()]))
+    owner, name = {
+        "checks": (worker_module, "run_checks"),
+        "save": (repo, "save_success"),
+        "move": (worker_module, "complete_move"),
+    }[step]
+    function = getattr(owner, name)
+
+    def stop_first(*a: Any, **kw: Any) -> Any:
+        worker.stop.set()
+        _wait_for(lambda: worker._cutoff.is_cut)
+        return function(*a, **kw)
+
+    monkeypatch.setattr(owner, name, stop_first)
+    with _running(worker):
+        _wait_for(lambda: worker.stop.is_set())
+    row = _one(db)
+    assert (row["status"], row["attempts"], row["is_published"]) == ("success", 1, True)
+    assert names(real.processed_dir) == [Path(row["file_path"]).name] and not pdf.exists()
+    assert [c.outcome for c in _calls(db)] == ["ok"]
+
+
+def test_a_database_that_fails_at_the_give_back_leaves_the_lock(
+    db: Engine, real: Settings, silent: SlowServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(*_a: Any, **_kw: Any) -> None:
+        raise OperationalError("update", {}, Exception("gone"))
+
+    monkeypatch.setattr(repo, "give_back", gone)
+    pdf = _drop(real)
+    with capture_logs() as logs, _running(_worker(real, db, _client(real, silent))) as stop:
+        _wait_for(lambda: silent.requests == 1)
+        stop.set()
+    row = _one(db)
+    assert (row["status"], row["attempts"]) == ("processing", 1)
+    assert row["locked_until"] is not None and pdf.exists()
+    assert [c.outcome for c in _calls(db)] == ["CallStopped"]
+    assert events(logs, "document_left_locked") and events(logs, "worker_stopped")
+
+
+def test_the_cut_comes_before_its_log_line(
+    db: Engine, real: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log line can block (a full pipe) or fail; the cut must not wait for it."""
+    worker = _worker(real, db, FakeLLMClient([]))
+    cut_when_logged: list[bool] = []
+
+    class Log:
+        def warning(self, event: str, **_kw: Any) -> None:
+            assert event == "stop_grace_over"
+            cut_when_logged.append(worker._cutoff.is_cut)
+
+    monkeypatch.setattr(worker_module, "log", Log())
+    stop = threading.Event()
+    with worker._stop_in_time(stop):
+        stop.set()
+        _wait_for(lambda: bool(cut_when_logged))
+    assert cut_when_logged == [True]
+
+
+def test_a_signal_sets_the_stop_before_its_log_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_when_logged: list[bool] = []
+    with cli._stop_on_signal() as stop:
+
+        class Log:
+            def info(self, _event: str, **_kw: Any) -> None:
+                set_when_logged.append(stop.is_set())
+
+        monkeypatch.setattr(structlog, "get_logger", Log)
+        signal.raise_signal(signal.SIGTERM)
+    assert set_when_logged == [True]
 
 
 def test_a_judge_call_is_cut_and_its_attempt_given_back(

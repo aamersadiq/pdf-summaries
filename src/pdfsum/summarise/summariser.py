@@ -20,6 +20,7 @@ from pdfsum.config import Settings
 from pdfsum.llm.base import (
     CallKind,
     CallMeta,
+    CallStopped,
     LLMClient,
     LLMResult,
     PdfInput,
@@ -238,9 +239,10 @@ class _Ctx:
                 used = exc.call if isinstance(exc, PermanentLLMError) else None
                 error_type = type(exc).__name__
                 generation.fail(str(exc), error_type, call=used, cost_usd=self._cost(used))
-                records.append(
-                    record._replace(error=str(exc), error_type=error_type, failed_call=used)
-                )
+                if not isinstance(exc, CallStopped) or exc.tried:
+                    records.append(
+                        record._replace(error=str(exc), error_type=error_type, failed_call=used)
+                    )
                 raise
             except BaseException as exc:
                 generation.fail(str(exc), type(exc).__name__)

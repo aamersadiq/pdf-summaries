@@ -282,10 +282,7 @@ def _store_or_retry(
             if answer.grade is not None:
                 # Not the database's own message: it can hold the statement and its data.
                 reason = f"not_saved: {type(exc).__name__} (the judge's score was {score})"
-    if answer.stopped:
-        # The claim's lock runs out by itself; only then is the summary due again.
-        return _Stored("stopped")
-    if answer.call is not None:  # the model was paid for
+    if answer.call is not None:  # the model was paid for, or may have been (a call cut short)
         try:
             with engine.begin() as conn:
                 record_calls(
@@ -293,6 +290,9 @@ def _store_or_retry(
                 )
         except Exception:
             log.exception("llm_calls_not_recorded", stage="judge", calls=1)
+    if answer.stopped:
+        # The claim's lock runs out by itself; only then is the summary due again.
+        return _Stored("stopped")
     try:
         failed = _Answer(reason=reason, permanent=answer.permanent)
         return _store(engine, judge, settings, claim, failed)

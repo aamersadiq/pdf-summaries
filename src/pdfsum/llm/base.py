@@ -40,8 +40,14 @@ class LLMTimeoutError(TransientLLMError):
 class CallStopped(TransientLLMError):
     """The call was cut, or never started, because the worker has to stop. Never retried here.
 
-    The worker gives the document back: this was no failed attempt.
+    The worker gives the document back: this was no failed attempt. ``tried`` is False if no
+    request was started, so that nothing can have been paid for: then the call has no
+    ``llm_calls`` row.
     """
+
+    def __init__(self, message: str, *, tried: bool) -> None:
+        super().__init__(message)
+        self.tried = tried
 
 
 class PermanentLLMError(LLMError):

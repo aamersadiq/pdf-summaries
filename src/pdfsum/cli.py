@@ -11,10 +11,13 @@ from types import FrameType
 from typing import Annotated, Any
 from uuid import UUID
 
+import psycopg
 import structlog
 import typer
+from psycopg import errors
+from pydantic import ValidationError
 from sqlalchemy import ColumnElement, Engine, Row, select
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
@@ -130,8 +133,8 @@ def _stop_on_signal() -> Iterator[threading.Event]:
     stop = threading.Event()
 
     def request_stop(signum: int, _frame: FrameType | None) -> None:
+        stop.set()  # first: writing a log line can block
         structlog.get_logger().info("stop_requested", signal=signal.Signals(signum).name)
-        stop.set()
 
     with signal_handlers(request_stop, signal.SIGINT, signal.SIGTERM):
         yield stop
@@ -230,27 +233,43 @@ def status(
     Exits 2 if the database cannot be read.
     """
     configure_logging()
+    # No message holds the error's own text: that may have the address or the password in it.
     try:
         engine = _engine(get_settings())
-        try:
-            with engine.connect() as conn:
-                found = read_status(conn)
-        finally:
-            engine.dispose()
-    except ProgrammingError as exc:
-        typer.echo("The database is not migrated. Run `docker compose run --rm migrate`.", err=True)
+    except ValidationError as exc:
+        names = ", ".join(sorted({str(e["loc"][0]).upper() for e in exc.errors() if e["loc"]}))
+        typer.echo(f"The settings are not valid: {names or 'see .env.example'}.", err=True)
         raise typer.Exit(2) from exc
     except (SQLAlchemyError, ValueError) as exc:
-        # Not the error's text: it may hold the address or the password.
-        typer.echo(
-            f"The database cannot be reached ({type(exc).__name__}). Check that it is running "
-            "and that DATABASE_URL is right.",
-            err=True,
-        )
+        typer.echo("DATABASE_URL is not a usable address.", err=True)
         raise typer.Exit(2) from exc
+    try:
+        with engine.connect() as conn:
+            found = read_status(conn)
+    except SQLAlchemyError as exc:
+        typer.echo(_why_no_status(exc), err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        engine.dispose()
     _show_status(found)
     if exit_code and found.needs_attention:
         raise typer.Exit(1)
+
+
+def _why_no_status(exc: SQLAlchemyError) -> str:
+    driver_error = exc.orig if isinstance(exc, DBAPIError) else exc
+    name = type(driver_error).__name__
+    match driver_error:
+        case errors.UndefinedTable() | errors.UndefinedColumn():
+            return "The database is not migrated. Run `docker compose run --rm migrate`."
+        case errors.QueryCanceled() | errors.LockNotAvailable():
+            return f"The database did not answer in time ({name}). Try again later."
+        case psycopg.OperationalError():
+            return (
+                f"The database cannot be reached ({name}). Check that it is running and that "
+                "DATABASE_URL is right."
+            )
+    return f"The database refused to answer ({name})."  # say, no permission to read
 
 
 def _show_status(found: Status) -> None:

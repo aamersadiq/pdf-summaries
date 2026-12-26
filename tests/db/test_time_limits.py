@@ -6,11 +6,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from structlog.testing import capture_logs
 from tests.db.frozen import freezable
 from tests.pipeline.helpers import events
@@ -86,6 +87,42 @@ def test_a_frozen_database_is_given_up(
         proxy.frozen.clear()
         with engine.connect() as c:  # a new connection, not the broken one
             assert c.execute(text("select 1")).scalar_one() == 1
+
+
+@pytest.mark.parametrize("step", ["statement", "commit"])
+def test_no_answer_has_its_own_error(
+    pg_url: str, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    monkeypatch.setattr(engine_module, "ANSWER_MARGIN_SECONDS", 0.2)
+    with freezable(pg_url) as proxy, _engine(proxy.url, 0.2) as engine:
+        with pytest.raises(OperationalError, match="gave no answer within 0.4 s") as info:
+            with engine.begin() as c:
+                c.execute(text("select 1"))
+                proxy.frozen.set()
+                if step == "statement":
+                    c.execute(text("select 1"))
+        assert type(info.value.orig) is psycopg.errors.ConnectionTimeout
+
+
+def test_other_errors_keep_their_type_and_connection(pg_url: str) -> None:
+    with _engine(pg_url, 0.2) as engine, engine.connect() as c:
+        c.execute(text("create temp table t (a int unique)"))
+        c.execute(text("insert into t values (1)"))
+        c.commit()
+        with pytest.raises(IntegrityError) as unique:
+            c.execute(text("insert into t values (1)"))
+        c.rollback()
+        with pytest.raises(OperationalError) as slow:
+            c.execute(text("select pg_sleep(1)"))
+        c.rollback()
+        assert c.execute(text("select a from t")).scalar_one() == 1  # the same connection
+    assert type(unique.value.orig) is psycopg.errors.UniqueViolation
+    assert type(slow.value.orig) is psycopg.errors.QueryCanceled
+
+
+def test_only_public_names_of_the_driver_are_used() -> None:
+    assert engine_module.__file__ is not None
+    assert "errors._" not in Path(engine_module.__file__).read_text(encoding="utf-8")
 
 
 def test_a_server_that_never_greets_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:

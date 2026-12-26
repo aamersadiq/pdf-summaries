@@ -21,6 +21,7 @@ from typing import Any
 
 import psycopg
 from psycopg.abc import PQGen
+from psycopg.pq import TransactionStatus
 from sqlalchemy import Engine, create_engine, event
 
 from pdfsum.limits import DATABASE_TIMEOUT_SECONDS
@@ -56,9 +57,11 @@ class _Connection(psycopg.Connection[Any]):
             return super().wait(gen, interval, timeout)
         try:
             return super().wait(gen, interval, self.answer_seconds)
-        except psycopg.errors._WaitTimeout as exc:  # psycopg asks callers to convert it
-            # The answer may still come, so nothing else may use this connection. Closed, it is
-            # also dropped from the pool.
+        except psycopg.OperationalError as exc:
+            if self.info.transaction_status != TransactionStatus.ACTIVE:
+                raise  # the server's own answer, or a connection that broke
+            # Still active: we gave up waiting. The answer may still come, so nothing else may
+            # use this connection. Closed, it is also dropped from the pool.
             self.close()
             raise psycopg.errors.ConnectionTimeout(
                 f"the database gave no answer within {self.answer_seconds:g} s"

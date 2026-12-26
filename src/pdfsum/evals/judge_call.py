@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from pdfsum.llm.base import LLMResult, PermanentLLMError, SchemaError
+from pdfsum.llm.base import CallStopped, LLMResult, PermanentLLMError, SchemaError
 from pdfsum.llm.costs import Prices, cost_usd
 from pdfsum.summarise.summariser import CallRecord
 from pdfsum.tracing.tracer import GenerationHandle, SpanHandle
@@ -22,7 +22,7 @@ class JudgeCall[R: BaseModel]:
     result: LLMResult[R] | None
     error: Exception | None
     record: CallRecord | None
-    """For ``llm_calls``. None if it failed before the model was called."""
+    """For ``llm_calls``. None if the model was never called."""
 
 
 def shorten(text: str, limit: int) -> str:
@@ -86,6 +86,8 @@ def call_judge[R: BaseModel](
             if used is None
             else cost_usd(used.model, used.usage, prices, provider=used.provider),
         )
+        if isinstance(exc, CallStopped) and not exc.tried:
+            return JudgeCall(None, exc, None)
         return JudgeCall(None, exc, record(error=str(exc), error_type=error_type, failed_call=used))
     except BaseException as exc:
         if started:
