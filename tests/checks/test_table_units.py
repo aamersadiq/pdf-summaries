@@ -325,6 +325,11 @@ item 8.3) 1.53
         ("$6.2k", "shown in items 6.1 or 6.2, your report"),
         ("$1,000", "associates included in item 1"),
         ("$2.1k", "activities) (item 2.1(d))"),
+        ("$8.3k", "funding available (item 8.6 divided by\nitem 8.3) 1.53"),
+        ("$8.7k", "If item 8.7 is less than 2 quarters"),
+        ("$8.7k", "net cash inflow, answer item 8.7 as N/A"),
+        ("$4.6k", "Cash, see item 4.6"),
+        ("$4.6k", "Cash, refer to item 4.6"),
     ],
 )
 def test_an_item_number_is_not_money(amount: str, lines: str) -> None:
@@ -401,6 +406,10 @@ def test_a_row_unit_is_not_changed_by_the_item_rule() -> None:
         "$m for 30 days",
         "$m over 1 year",
         "$m 12-month",
+        "$m 52 weeks ended 28 June 2026",
+        "$m 26 weeks ended",
+        "$m 12 months ended 30 June 2026 12 months ended 30 June 2025",
+        "$m 12-month ended 30 June 2026",
         "$m, see note 3",
         "$m, see notes 3 and 4",
         "$m, see notes 3",
@@ -425,7 +434,14 @@ _AMOUNTS_BY_PERIODS = [
     ("Debt ($m) 45.2 Years to maturity 3.2", ["45.2"]),
     ("Debt ($m) 45 Years to maturity 3.2", ["45"]),
     ("$m\nRevenue 45 Month end 60", ["45", "60"]),
-    ("$m\nRevenue 45 Months ended 60", ["45", "60"]),
+    ("$m\nRevenue 45 Year ended 60", ["45", "60"]),
+    ("$m\nRevenue 45 Weeks to 28 June 60", ["45", "60"]),
+    ("$m\nExceptional item 45 60", ["45", "60"]),
+    ("$m\nExceptional item (45) 60", ["60"]),
+    ("$m\nSignificant items 12.5 8.1", ["12.5", "8.1"]),
+    ("$m\nSignificant items 12.5 - 8.1", ["12.5", "8.1"]),
+    ("$m\nProfit (including significant item 4.5) 60", ["4.5", "60"]),
+    ("$m\nTax, see item 3 45 60", ["45", "60"]),
     ("$m\nRevenue 45 Weeks 120.3", ["45", "120.3"]),
     ("$m\nRevenue 45 year 60", ["45", "60"]),
     ("$m\nRevenue 1,120 days 60", ["1,120", "60"]),
@@ -473,8 +489,8 @@ def test_a_long_gap_after_a_number_is_fast(start: str) -> None:
 def test_known_limits_of_period_labels() -> None:
     # A row's unit with a period and no amount acts as a heading.
     assert _passes("Staff of $450m", "Undrawn ($m) for 12 months\nStaff 450")
-    # "ended" makes the 52 an amount, so the unit belongs to its row.
-    assert not _passes("Revenue of $120.3m", "$m 52 weeks ended 28 June 2026\nRevenue 120.3")
+    # A plural before "ended" is a period, even when 45 is an amount.
+    assert not _passes("Revenue of $45m", "$m\nRevenue 45 Weeks ended 28 June")
 
 
 def test_a_period_after_the_second_unit_of_a_heading() -> None:

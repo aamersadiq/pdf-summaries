@@ -60,7 +60,7 @@ _GAP = r"[^\S\n]"
 _ITEM = r"\d{1,2}(?:\.\d{1,2})*(?!\d|[.,]\d)(?:\([a-z]\))*"
 _ALSO = (
     rf"{_GAP}*(?:(?:,|\+|&|and\b|or\b|to\b){_GAP}*(?:items?{_GAP}+)?{_ITEM}"
-    rf"|[-\u2013]{_GAP}*(?=\d\.\d){_ITEM})"
+    rf"|[-\u2013](?=\d\.\d){_ITEM})"
 )
 _ITEM_NUMBER = re.compile(
     rf"""
@@ -68,8 +68,9 @@ _ITEM_NUMBER = re.compile(
     ^(?:{_GAP}|\))*{_ITEM}[.)]?{_GAP}+(?:[-\u2013\u2014]{_GAP}+)?\(?(?=[^\W\d_])
     # Later in a line only as "1.2 Payments": one digit, a point and a capital. "89.2 Costs" stays.
   | (?<=\s)[1-9]\.\d{{1,2}}{_GAP}+\(?(?=(?-i:[A-Z]))
-    # "item 4.6", "items 8.1 to 8.3". "Significant items 12.5 8.1" is a row of amounts.
-  | \bitem{_GAP}+{_ITEM}(?:{_ALSO})*
+    # References: "(item 4.6", "included in item 1", "items 8.1 to 8.3". "Exceptional item 45" and
+    # "Significant items 12.5 8.1" are rows of amounts. The word before may end the line above.
+  | (?:\(|\b(?:see|refer(?:{_GAP}+to)?|in|if|by|answer|equal)\s+)items?{_GAP}+{_ITEM}(?:{_ALSO})*
   | \bitems{_GAP}+{_ITEM}(?:{_ALSO})+
     """,
     re.IGNORECASE | re.MULTILINE | re.VERBOSE,
@@ -83,7 +84,7 @@ _ITEM_NUMBER = re.compile(
 _YEAR = r"[-\u2013/'\u2018\u2019]\d{2,4}\b"
 _PERIOD = r"(?:week|month|mth|year|yr|quarter|day)"
 _NOT_IN_LABEL = (
-    rf"(?!(?:{_GAP}+|-)(?:to|on|end|ended)\b)"
+    rf"(?!(?:{_GAP}+|-)(?:to|on)\b)"
     rf"(?!{_GAP}+\d(?!\d{{0,2}}(?:{_GAP}+|-){_PERIOD}s?\b))"  # but "52 weeks 52 weeks" is two
 )
 _NOTE = r"\d{1,2}[a-z]?\b(?![.,]\d)"
@@ -92,7 +93,8 @@ _LABEL = re.compile(
     rf"""
     \b(?:\d{{1,2}}[QHM]\d{{2,4}}\b | [1-4][QH](?:{_YEAR}|\b) | [QH][1-4]{_YEAR} | FY{_YEAR})
   | \b(?:\d{{1,2}}-)?{_MONTH}{_YEAR}
-  | (?<![\w.,])(?:\d{{1,3}}(?:\.?{_GAP}*{_PERIOD}s|-{_PERIOD}s?)|1{_GAP}+{_PERIOD})\b{_NOT_IN_LABEL}
+  | (?<![\w.,])(?:\d{{1,3}}(?:\.?{_GAP}*{_PERIOD}s|-{_PERIOD}s?)
+       |1{_GAP}+{_PERIOD}(?!(?:{_GAP}+|-)end(?:ed)?\b))\b{_NOT_IN_LABEL}
   | \(\s*\d{{1,2}}\s*{_PERIOD}s\s*\)  # the only one that may cross a line: "(3\nmonths)"
   | \b(?:see|refer(?:{_GAP}+to)?){_GAP}+{_NOTES}
   | \({_GAP}*{_NOTES}{_GAP}*\)
