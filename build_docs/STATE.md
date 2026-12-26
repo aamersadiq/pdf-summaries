@@ -226,3 +226,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `tricky-003` (US dollar trap added, base price facts joined, facts 3, 5 and 6 shortened, effective date removed). Reviewed: 25 of 33.
 - 2026-12-26: **User approved** the answer key `capital-raising-001` (investor types, average price, meeting date and settlement date removed). Reviewed: 26 of 33.
 - 2026-12-26: **User approved** the answer key `exploration-003` (facts 3, 4, 6 and 7 shortened). Reviewed: 27 of 33.
+- 2026-12-26: **User approved** the answer key `capital-raising-004` (share count, meeting date, loan, minimum application, average price, lead manager fees and other costs removed). Reviewed: 28 of 33.
