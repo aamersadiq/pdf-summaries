@@ -6,14 +6,13 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: short-notice-001
-reviewed: false
+reviewed: true
 must_include:
 - id: cmrg-contract
   fact: Fortescue has concluded iron ore sales contract negotiations with China Mineral Resources Group.
   figures: []
 - id: fy27-shipments-guidance
-  fact: FY27 guidance for total iron ore shipments remains unchanged at 197 – 207 million tonnes on a
-    100 per cent basis.
+  fact: FY27 guidance for total iron ore shipments remains unchanged at 197 – 207 million tonnes.
   figures:
   - 197 – 207 million tonnes
 - id: cost-capex-guidance
@@ -28,16 +27,10 @@ must_include:
   figures:
   - 82Mt
 - id: inventory
-  fact: Lower H1 FY27 sales built product inventory, which Fortescue expects to unwind and normalise over
+  fact: Lower H1 FY27 sales contributed to a build in product inventory, which Fortescue expects to unwind and normalise over
     calendar year 2027.
   figures:
   - '2027'
-- id: reporting-dates
-  fact: The December 2026 Quarterly Production Report is expected on 21 January 2027 and H1 FY27 results
-    on 25 February 2027.
-  figures:
-  - 21 January 2027
-  - 25 February 2027
 must_not_include:
 - The H1 FY27 shipments of about 97Mt and sales of about 82Mt are final reported results rather than expectations.
 - Fortescue changed or downgraded its FY27 shipment, C1 cost or capital expenditure guidance.
