@@ -265,14 +265,27 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
 def load_denylist(path: Path) -> list[str]:
     """Read the tone denylist: one word or phrase per line, lower-cased.
 
-    Blank lines and lines starting with `#` are ignored.
+    A line starting with `!` is an allowed phrase and keeps its `!`. Blank lines and lines
+    starting with `#` are ignored. Raises ``ValueError`` for a `!` without a phrase.
     """
     entries: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         entry = line.strip().lower()
-        if entry and not entry.startswith("#"):
-            entries.append(entry)
+        if not entry or entry.startswith("#"):
+            continue
+        if entry.startswith(_ALLOWED):
+            phrase = entry.removeprefix(_ALLOWED).strip()
+            if not re.search(r"\w", phrase):
+                raise ValueError(f"{path}, line {number}: a phrase must follow the {_ALLOWED}")
+            entry = _ALLOWED + phrase
+        entries.append(entry)
     return entries
+
+
+# Starts a denylist line that names an allowed phrase.
+_ALLOWED = "!"
+# Stands where an allowed phrase was, so the words around it do not join up into an entry.
+_TAKEN_OUT = "\0"
 
 
 # Between two words of a phrase. The second may stand in quotation marks: a "buy" rating.
@@ -306,11 +319,27 @@ def _summary_texts(summary: Summary) -> list[str]:
 def check_tone(summary: Summary, source_text: str, denylist: list[str]) -> CheckResult:
     """No advice or opinion words, unless the source uses the same word itself.
 
+    The allowed phrases (`!`) are first taken out of the summary and of the source: a source
+    with "a buy now, pay later product" does not make "a buy" the source's own word.
     `details["words"]` lists the flagged entries once each, sorted, in lower case.
     """
-    texts = _summary_texts(summary)
+    allowed = [
+        _whole_phrase(entry.removeprefix(_ALLOWED))
+        for entry in denylist
+        if entry.startswith(_ALLOWED)
+    ]
+
+    def without_allowed(text: str) -> str:
+        for phrase in allowed:
+            text = phrase.sub(_TAKEN_OUT, text)
+        return text
+
+    texts = [without_allowed(text) for text in _summary_texts(summary)]
+    source_text = without_allowed(source_text)
     flagged: set[str] = set()
     for entry in denylist:
+        if entry.startswith(_ALLOWED):
+            continue
         pattern = _whole_phrase(entry)
         if any(pattern.search(text) for text in texts) and not pattern.search(source_text):
             flagged.add(entry.lower())

@@ -179,6 +179,17 @@ def _real(text: str, source: str = "") -> list[str]:
         "A hold-up at the port",
         "A buy\u2011back with a non-breaking hyphen",
         "A strategy of growth by holding and buying assets",
+        "It launched a buy now, pay later product",
+        "Buy now pay later volumes rose 12%",
+        "A buy back of up to 10% of shares",
+        "A buy\u2013back of up to 10% of shares",
+        "A sell down by the founder",
+        "A sell\u2013down by the founder",
+        "A hold point in the approvals process",
+        "A hold harmless agreement",
+        "The company will buy back shares",
+        "The partner must buy the remaining 20%",
+        "ASIC extended the time to hold the annual general meeting",
     ],
 )
 def test_ordinary_buy_sell_and_hold_pass(text: str) -> None:
@@ -215,6 +226,33 @@ def test_ordinary_buy_sell_and_hold_pass(text: str) -> None:
         "A buy-rated stock",
         "A sell-rated stock",
         "A hold-rated stock",
+        "The broker rates it Buy",
+        "The broker rates it sell",
+        "The broker rates the stock hold",
+        "The broker upgraded the stock to buy",
+        "The broker downgraded the shares to sell",
+        "Upgraded to buy",
+        "Upgraded to hold",
+        "Downgraded to sell",
+        "Downgraded to hold",
+        "It raised its rating to buy",
+        "A rating of Buy",
+        "A rating of sell",
+        "Rating: hold",
+        "Recommendation: buy",
+        "Rated as buy",
+        "Rated as hold",
+        "A recommendation to buy",
+        "A recommendation to sell",
+        "The shares are a good buy",
+        "The shares are a must buy",
+        "Investors should now buy",
+        "Investors should now sell",
+        "Investors should not sell",
+        "Investors should not buy",
+        "Now is the time to hold",
+        "The shares are a buy now",
+        "The shares are a buy now, analysts say",
     ],
 )
 def test_buy_sell_and_hold_as_advice_fail(text: str) -> None:
@@ -258,3 +296,44 @@ def test_every_other_entry_is_still_on_the_list() -> None:
     for word in others:  # alone, and joined to another word: as before
         assert word in _real(f"It is {word}.")
         assert word in _real(f"It is {word}-looking.")
+
+
+# --- allowed phrases: a line that starts with "!" ---
+
+
+def _flagged(text: str, denylist: list[str], source: str = "") -> list[str]:
+    words = check_tone(_summary(headline=text), source, denylist).details["words"]
+    assert isinstance(words, list)
+    return words
+
+
+def test_an_allowed_phrase_is_taken_out_before_matching() -> None:
+    denylist = ["a buy", "!a buy back"]
+    assert _flagged("A Buy  back of shares", denylist) == []
+    assert _flagged("A buy back, and the shares are a buy", denylist) == ["a buy"]
+    # Matched like the entries: as a whole, and not when a hyphen joins on another word.
+    assert _flagged("A buy backed by brokers", denylist) == ["a buy"]
+    assert _flagged("A buy back-office", denylist) == ["a buy"]
+
+
+def test_the_words_around_an_allowed_phrase_do_not_join_up() -> None:
+    assert _flagged("A sold out buy", ["a buy", "!sold out"]) == []
+
+
+def test_an_allowed_phrase_in_the_source_does_not_allow_the_entry() -> None:
+    source = "Zed offers a buy now, pay later product."
+    assert _real("The shares are a buy now", source) == ["a buy", "buy now"]
+
+
+@pytest.mark.parametrize("line", ["!", "!   ", "! -"])
+def test_an_empty_allowed_phrase_is_a_clear_error(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "deny.txt"
+    path.write_text(f"buy\n{line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2: a phrase must follow the !"):
+        load_denylist(path)
+
+
+def test_allowed_phrases_are_read_with_the_entries(tmp_path: Path) -> None:
+    path = tmp_path / "deny.txt"
+    path.write_text("a buy\n  ! A buy back \n", encoding="utf-8")
+    assert load_denylist(path) == ["a buy", "!a buy back"]

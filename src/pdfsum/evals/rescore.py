@@ -77,9 +77,9 @@ def rescore(
         raise CannotRescore("\n".join(problems))
     try:
         denylist = load_denylist(settings.tone_denylist_file)
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise CannotRescore(
-            f"TONE_DENYLIST_FILE {settings.tone_denylist_file} cannot be read."
+            f"TONE_DENYLIST_FILE {settings.tone_denylist_file} cannot be read: {exc}"
         ) from exc
 
     echo(

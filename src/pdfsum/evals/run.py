@@ -139,8 +139,8 @@ def problems_before(
             )
     try:
         load_denylist(settings.tone_denylist_file)
-    except (OSError, UnicodeDecodeError):
-        problems.append(f"TONE_DENYLIST_FILE {settings.tone_denylist_file} cannot be read.")
+    except (OSError, ValueError) as exc:
+        problems.append(f"TONE_DENYLIST_FILE {settings.tone_denylist_file} cannot be read: {exc}")
     if GATE_PROVIDER in models.provider:
         # An unlisted model would cost 0 in our books, and the spending limit would never stop it.
         problems += [

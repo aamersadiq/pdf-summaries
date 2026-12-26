@@ -604,6 +604,11 @@ def test_what_would_spoil_a_run_is_found_first(runner: Runner) -> None:
     for words in ("missing file", "judge_coverage_v99", "none.txt", "no price for new-model"):
         assert words in found
 
+    bad = settings.eval_dataset_dir / "deny.txt"
+    bad.write_text("!\n", encoding="utf-8")
+    settings.tone_denylist_file = bad
+    assert any("line 1" in p for p in problems_before(settings, models, [case], prices))
+
 
 def test_a_refused_call_is_an_error(runner: Runner) -> None:
     script: list[h.Step] = [PermanentLLMError("http_401"), TransientLLMError("http 529: busy")]

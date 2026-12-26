@@ -3,6 +3,8 @@
 # An entry is allowed when the source document uses the same word or phrase.
 # A phrase does not match when a hyphen joins it to another word: "a buy" is not in "a buy-back".
 # A one-word entry does: "strong" is in "strong-performing".
+# A line starting with ! is an allowed phrase, matched the same way. It is taken out of the text
+# before the entries are looked for: with "!a buy back", "a buy back of shares" is not "a buy".
 # Blank lines and lines starting with # are ignored.
 
 # Buy, sell and hold only as advice. "The company will buy a mine" is a fact.
@@ -23,13 +25,79 @@ hold recommendation
 should buy
 should sell
 should hold
+should now buy
+should now sell
+should now hold
+should not buy
+should not sell
+should not hold
 rated buy
 rated sell
 rated hold
+rated as buy
+rated as sell
+rated as hold
+rates it buy
+rates it sell
+rates it hold
+rates the stock buy
+rates the stock sell
+rates the stock hold
+rates the shares buy
+rates the shares sell
+rates the shares hold
+rating of buy
+rating of sell
+rating of hold
+rating to buy
+rating to sell
+rating to hold
+rating: buy
+rating: sell
+rating: hold
+recommendation: buy
+recommendation: sell
+recommendation: hold
+recommendation to buy
+recommendation to sell
+recommendation to hold
+upgraded to buy
+upgraded to hold
+downgraded to buy
+downgraded to sell
+downgraded to hold
+upgraded the stock to buy
+upgraded the stock to hold
+downgraded the stock to buy
+downgraded the stock to sell
+downgraded the stock to hold
+upgraded the shares to buy
+upgraded the shares to hold
+downgraded the shares to buy
+downgraded the shares to sell
+downgraded the shares to hold
+a good buy
+a must buy
+a must sell
+a must hold
+must-buy
 buying opportunity
 time to buy
 time to sell
+is the time to hold
+good time to hold
+great time to hold
 buy now
+
+# Plain facts that hold one of the phrases above. The last ones have a long dash.
+!buy now, pay later
+!buy now pay later
+!a buy back
+!a sell down
+!a hold point
+!a hold harmless
+!a buy–back
+!a sell–down
 
 attractive
 compelling

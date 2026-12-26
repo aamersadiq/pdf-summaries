@@ -427,6 +427,11 @@ def test_a_deny_list_that_cannot_be_read_is_refused(desk: Desk) -> None:
     desk.settings.tone_denylist_file = Path("none.txt")
     assert "none.txt" in desk.refused(old.run_id, cases)
 
+    bad = desk.settings.eval_dataset_dir / "deny.txt"
+    bad.write_text("!\n", encoding="utf-8")
+    desk.settings.tone_denylist_file = bad
+    assert "line 1" in desk.refused(old.run_id, cases)
+
 
 def test_a_save_that_fails_halfway_leaves_nothing(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
