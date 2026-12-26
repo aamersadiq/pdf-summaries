@@ -17,7 +17,7 @@ import typer
 from psycopg import errors
 from pydantic import ValidationError
 from sqlalchemy import ColumnElement, Engine, Row, select
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 
 from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
@@ -194,9 +194,13 @@ def retry(document_id: Annotated[UUID, typer.Argument(help="The document's id.")
     try:
         with engine.begin() as conn:
             row = repo.find_by_id(conn, document_id)
-            problem = _cannot_retry(row)
+            damaged_id = repo.damaged_id(row) if row is not None else None
+            holder = repo.find_by_asx_id(conn, damaged_id) if damaged_id is not None else None
+            problem = _cannot_retry(row, holder)
             if problem is None:
-                repo.reset_for_retry(conn, document_id)
+                repo.reset_for_retry(conn, document_id, asx_id=damaged_id)
+    except IntegrityError:  # the worker registered a PDF with that ID this very moment
+        problem = f"announcement_id_conflict: {damaged_id} now belongs to another document."
     finally:
         engine.dispose()
     if problem is not None:
@@ -205,7 +209,8 @@ def retry(document_id: Annotated[UUID, typer.Argument(help="The document's id.")
     typer.echo(f"{document_id}: pending. The worker picks it up on its next scan.")
 
 
-def _cannot_retry(row: Row[Any] | None) -> str | None:
+def _cannot_retry(row: Row[Any] | None, holder: Row[Any] | None = None) -> str | None:
+    """Why not, or None. ``holder`` has the announcement ID that a damaged PDF gave up."""
     if row is None:
         return "No document has that id."
     if row.status != DocStatus.failed:
@@ -217,7 +222,12 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
             f"Its own PDF is gone ({row.last_error}). "
             f"Drop the PDF into input/ as {row.original_name}."
         )
-    if row.asx_announcement_id is None:
+    if holder is not None:
+        return (
+            f"announcement_id_conflict: {holder.asx_announcement_id} now belongs to document "
+            f"{holder.id} ({holder.status}). This PDF is damaged ({row.last_error})."
+        )
+    if row.asx_announcement_id is None and repo.damaged_id(row) is None:
         return (
             f"The document has no announcement ID ({row.last_error}). "
             "Rename the file so it holds the ID and drop it into input/ again."

@@ -65,6 +65,8 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 
 **A PDF stays in `input/` (`source_not_removed` in the log).** It is filed, but the worker cannot delete it from `input/`. Give the worker write access to that folder, or close the program that has the file open. The worker tries again on every scan. You can also delete this source yourself, because the log line only appears once the copy at `target` is complete.
 
+**A damaged PDF (`corrupt` or `no_pages` as the reason).** Just drop the good copy into `input/`, under the same name. The damaged PDF has given up its announcement ID, so the good copy is processed like any new file. The damaged one stays in `data/failed/`. A document that failed this way before 2026-12-26 still holds its ID: run `retry` on it once, and drop the good copy when it has failed again.
+
 ## Reviewing held summaries
 
 A summary that fails a check (format, numbers or tone) is saved but not published until a person approves it.

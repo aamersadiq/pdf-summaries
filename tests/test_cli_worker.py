@@ -1,6 +1,7 @@
 """The worker's CLI commands: run, process and retry."""
 
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from sqlalchemy import Engine
@@ -151,3 +152,39 @@ def test_process_traces_the_document_and_closes_the_tracer(
     out = runner.invoke(app, ["process", str(pdf)])
     assert out.exit_code == 0, out.output
     assert len(seen) == 1 and closed == [True]
+
+
+def _damaged(cli_env: Settings, db: Engine) -> tuple[Worker, UUID]:
+    pdf = make_text_pdf(cli_env.input_dir / f"BHP_{ID}.pdf", ["one"])
+    pdf.write_bytes(pdf.read_bytes()[:300])
+    worker = Worker(cli_env, db, worker_module.fake_summarise)
+    result = worker.process_file(pdf)
+    assert (result.status, result.last_error) == ("failed", f"corrupt: {ID}")
+    return worker, result.document_id
+
+
+def test_retry_of_a_damaged_pdf_takes_its_id_back_and_gives_it_up_again(
+    db: Engine, cli_env: Settings
+) -> None:
+    worker, doc_id = _damaged(cli_env, db)
+    out = runner.invoke(app, ["retry", str(doc_id)])
+    assert out.exit_code == 0, out.output
+    row = doc_row(db, doc_id)
+    assert (row["status"], row["asx_announcement_id"]) == ("pending", ID)
+    assert [worker.tick() for _ in range(3)] == [1, 0, 0]  # no loop
+    row = doc_row(db, doc_id)
+    assert (row["status"], row["asx_announcement_id"]) == ("failed", None)
+    assert row["last_error"] == f"corrupt: {ID}"
+
+
+def test_retry_of_a_damaged_pdf_is_refused_when_its_id_is_taken(
+    db: Engine, cli_env: Settings
+) -> None:
+    worker, doc_id = _damaged(cli_env, db)
+    good = worker.process_file(make_text_pdf(cli_env.input_dir / f"BHP_{ID}.pdf", ["one"]))
+    assert good.status == "success"
+    before = all_rows(db)
+    out = runner.invoke(app, ["retry", str(doc_id)])
+    assert out.exit_code == 1
+    assert "announcement_id_conflict" in out.output and str(good.document_id) in out.output
+    assert all_rows(db) == before

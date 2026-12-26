@@ -26,6 +26,17 @@ TERMINAL = (DocStatus.success, DocStatus.failed, DocStatus.duplicate)
 FILE_MISSING = "file_missing"
 FILE_CHANGED = "file_changed"  # another PDF was at its path; ": <the ID it gave up>", what to do
 
+# ``last_error`` of a row whose content is not a readable PDF; ": <the ID it gave up>".
+DAMAGED = ("corrupt", "no_pages")
+
+
+def damaged_id(row: Row[Any]) -> str | None:
+    """The announcement ID that a failed row gave up because its PDF is damaged."""
+    if row.status != DocStatus.failed or row.asx_announcement_id is not None:
+        return None
+    reason, _, asx_id = (row.last_error or "").partition(": ")
+    return asx_id or None if reason in DAMAGED else None
+
 
 def waits_for_drop(row: Row[Any]) -> bool:
     """True for a row that failed because its PDF was gone or swapped. If that PDF turns up in
@@ -394,10 +405,10 @@ def record_failed_attempt(
     """Record a failed attempt. Returns the new status.
 
     ``failed`` if permanent or the attempts have reached ``max_attempts``, else ``pending``
-    (the row will be claimed again). ``release_id`` (only with ``permanent``) gives up the
-    announcement ID, so another document can have it. For ``failed``, ``completed_at`` is the
-    time it failed. Raises
-    ``LostClaim`` if the row is not ``processing`` or its ``attempts`` differ from
+    (the row will be claimed again). ``release_id`` gives up the announcement ID if the status
+    is ``failed``, so another document can have it. For ``failed``, ``completed_at`` is the
+    time it failed. Raises ``LostClaim`` if the row is not ``processing`` or its ``attempts``
+    differ from
     ``claimed_attempts`` (it was reclaimed); the row is unchanged.
     """
     final = true() if permanent else documents.c.attempts >= max_attempts
@@ -416,7 +427,11 @@ def record_failed_attempt(
             last_error=error,
             locked_until=None,
             completed_at=case((final, func.now()), else_=None),
-            **({"asx_announcement_id": None} if release_id else {}),
+            **(
+                {"asx_announcement_id": case((final, None), else_=documents.c.asx_announcement_id)}
+                if release_id
+                else {}
+            ),
         )
         .returning(documents.c.status)
     )
@@ -483,11 +498,12 @@ def mark_duplicate_of_success(
         raise LostClaim(str(doc_id))
 
 
-def reset_for_retry(conn: Connection, doc_id: UUID) -> bool:
+def reset_for_retry(conn: Connection, doc_id: UUID, *, asx_id: str | None = None) -> bool:
     """``pdfsum retry``: put a ``failed`` row back to ``pending`` with ``attempts=0``.
 
-    The file stays where it is (usually ``failed/``) and is read from there. Returns False
-    if the row is not ``failed``.
+    The file stays where it is (usually ``failed/``) and is read from there. ``asx_id`` is an
+    announcement ID to take back (``damaged_id``); if another row has it by now, the unique
+    index raises ``IntegrityError``. Returns False if the row is not ``failed``.
     """
     result = conn.execute(
         update(documents)
@@ -499,6 +515,7 @@ def reset_for_retry(conn: Connection, doc_id: UUID) -> bool:
             locked_until=None,
             started_at=None,
             completed_at=None,
+            **({"asx_announcement_id": asx_id} if asx_id is not None else {}),
         )
     )
     return result.rowcount == 1

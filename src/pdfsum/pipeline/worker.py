@@ -627,6 +627,11 @@ class Worker:
             self._record_calls(claimed, exc)
             self._fail(claimed, trace, f"llm_permanent: {exc}", permanent=True)
             return
+        except PdfUnreadable as exc:  # it opened, but a page could not be read
+            log.exception("summarise_crashed", stage="summarise")
+            self._record_calls(claimed, exc)
+            self._fail(claimed, trace, exc.reason, permanent=False)
+            return
         except Exception as exc:
             log.exception("summarise_crashed", stage="summarise")
             self._record_calls(claimed, exc)
@@ -987,14 +992,22 @@ class Worker:
         registers the PDF that is there now. Elsewhere (a file replaced in ``failed/`` before a
         ``retry``, or in ``processed/`` before a ``rerun``) no scan looks, so the reason says
         that a person has to drop the PDF into ``input/``.
+
+        A damaged PDF gives up its ID as well, once the row ends as ``failed``: a good copy with
+        that ID can then be processed.
         """
         swapped = self._was_swapped(claimed)
         if swapped:
             error, permanent = f"{repo.FILE_CHANGED}: {claimed.asx_id}", True
             if claimed.file_path.parent != self.settings.input_dir:
                 error += "; drop the PDF into input/ under its original name"
+        damaged = error in repo.DAMAGED
+        if damaged:
+            error = f"{error}: {claimed.asx_id}"
         try:
-            self._end_attempt(claimed, trace, error, permanent=permanent, release_id=swapped)
+            self._end_attempt(
+                claimed, trace, error, permanent=permanent, release_id=swapped or damaged
+            )
         except LostClaim:
             log.warning("claim_lost", stage="fail")
             trace.finish("claim_lost", error="another worker reclaimed the document")

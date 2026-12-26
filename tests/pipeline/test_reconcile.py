@@ -19,9 +19,12 @@ from tests.fixtures.pdfs import make_text_pdf
 from tests.pipeline.helpers import all_rows, doc_row, events, names
 
 from pdfsum.config import Settings
+from pdfsum.db.documents import Claimed
 from pdfsum.db.schema import documents
+from pdfsum.pdf.tools import PdfUnreadable
 from pdfsum.pipeline import reconcile as reconcile_module
 from pdfsum.pipeline import register as register_module
+from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.files import holds, sha256_file
 from pdfsum.pipeline.reconcile import (
     complete_move,
@@ -910,3 +913,104 @@ def test_a_start_warns_when_input_is_read_only(
         _worker(db, folders).startup()
     (line,) = events(logs, "input_not_writable")
     assert line["log_level"] == "warning" and line["folder"] == str(folders.input_dir)
+
+
+# --- a damaged PDF gives up its announcement ID ---
+
+
+def _ticks(worker: Worker, src: Path, content: bytes, n: int = 3) -> None:
+    src.write_bytes(content)
+    for _ in range(n):
+        worker.tick()
+
+
+def _whole(folders: Settings) -> bytes:
+    path = make_text_pdf(folders.input_dir.parent / "whole.pdf", ["whole document"])
+    return path.read_bytes()
+
+
+def _states(db: Engine) -> list[tuple[str, str | None, str | None]]:
+    return [(r["status"], r["asx_announcement_id"], r["last_error"]) for r in all_rows(db)]
+
+
+DAMAGED = ("failed", None, "corrupt: 02791234")
+CONFLICT = ("failed", None, "announcement_id_conflict: 02791234")
+GOOD = ("success", "02791234", None)
+
+
+def test_a_good_copy_after_damaged_ones_is_summarised(db: Engine, folders: Settings) -> None:
+    whole, src = _whole(folders), folders.input_dir / NAME
+    worker = _worker(db, folders)
+    _ticks(worker, src, whole[:300])
+    _ticks(worker, src, whole[:400])
+    _ticks(worker, src, whole)
+    assert _states(db) == [DAMAGED, DAMAGED, GOOD]
+    assert len(names(folders.failed_dir)) == 2  # the damaged ones stay there
+    # The same damaged bytes again: the ID is taken now.
+    _ticks(worker, src, whole[:300])
+    assert _states(db) == [DAMAGED, DAMAGED, GOOD, CONFLICT]
+
+
+def test_the_same_damaged_pdf_again_fails_again(db: Engine, folders: Settings) -> None:
+    whole, src = _whole(folders), folders.input_dir / NAME
+    worker = _worker(db, folders)
+    _ticks(worker, src, whole[:300])
+    with capture_logs() as logs:
+        _ticks(worker, src, whole[:300], n=5)
+    assert _states(db) == [DAMAGED]
+    assert len(events(logs, "document_failed")) == 1  # no loop
+    assert len(names(folders.failed_dir)) == 1
+    _ticks(worker, src, whole)
+    assert _states(db) == [DAMAGED, GOOD]
+
+
+def test_a_pdf_without_pages_gives_up_its_id_too(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_pages(_path: Path) -> int:
+        raise PdfUnreadable("no_pages")
+
+    monkeypatch.setattr(worker_module, "page_count", no_pages)
+    _ticks(_worker(db, folders), folders.input_dir / NAME, _whole(folders))
+    assert _states(db) == [("failed", None, "no_pages: 02791234")]
+
+
+def test_a_real_document_that_failed_keeps_its_id(db: Engine, folders: Settings) -> None:
+    """Too long, but a document: another PDF with its ID is a conflict."""
+    folders.max_pages = 1
+    long = make_text_pdf(folders.input_dir.parent / "long.pdf", ["1", "2"]).read_bytes()
+    src = folders.input_dir / NAME
+    worker = _worker(db, folders)
+    _ticks(worker, src, long)
+    _ticks(worker, src, _whole(folders))
+    assert _states(db) == [("failed", "02791234", "too_many_pages"), CONFLICT]
+
+
+def test_a_damaged_pdf_keeps_its_id_while_it_has_not_ended(db: Engine, folders: Settings) -> None:
+    """A stop gives the document back, whatever went wrong with it."""
+    src = folders.input_dir / NAME
+    src.write_bytes(_whole(folders)[:300])
+    worker = _worker(db, folders)
+    worker._discover()
+    worker._discover()
+    worker._cutoff.cut()
+    worker.tick()
+    assert _states(db) == [("pending", "02791234", None)]
+
+
+def test_a_pdf_found_damaged_while_summarising_gives_up_its_id_only_at_the_end(
+    db: Engine, folders: Settings
+) -> None:
+    def breaks(claimed: Claimed, pdf_path: Path, n_pages: int) -> worker_module.SavedSummary:
+        raise PdfUnreadable("corrupt", "page 2 cannot be rendered")
+
+    folders.max_attempts = 2
+    (folders.input_dir / NAME).write_bytes(_whole(folders))
+    worker = _worker(db, folders)
+    worker.summarise = breaks
+    seen = []
+    for _ in range(4):
+        worker.tick()
+        seen += [(r["status"], r["asx_announcement_id"]) for r in all_rows(db)]
+    assert ("pending", "02791234") in seen  # tried again: still its ID
+    assert _states(db) == [DAMAGED] and all_rows(db)[0]["attempts"] == 2

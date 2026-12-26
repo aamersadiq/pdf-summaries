@@ -131,7 +131,7 @@ def test_encrypted_pdf_fails_without_calling_summariser(db: Engine, folders: Set
 
     row = _only_row(db)
     assert row["status"] == "failed"
-    assert row["last_error"] == "encrypted"
+    assert row["last_error"] == "encrypted" and row["asx_announcement_id"] == ID
     assert row["attempts"] == 1  # failed at once, not after 3 tries
     assert summarise.calls == []
     assert row["file_path"] == str(folders.failed_dir / f"{row['id']}_{pdf.name}")
@@ -160,7 +160,8 @@ def test_corrupt_pdf_fails_at_once(db: Engine, folders: Settings) -> None:
     _settle(worker)
     worker.tick()
     row = _only_row(db)
-    assert (row["status"], row["last_error"], row["attempts"]) == ("failed", "corrupt", 1)
+    assert (row["status"], row["last_error"], row["attempts"]) == ("failed", f"corrupt: {ID}", 1)
+    assert row["asx_announcement_id"] is None
     assert summarise.calls == []
 
 
