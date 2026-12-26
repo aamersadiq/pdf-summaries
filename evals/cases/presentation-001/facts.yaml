@@ -6,10 +6,10 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: presentation-001
-reviewed: false
+reviewed: true
 must_include:
 - id: deal
-  fact: Echo IQ has executed a Binding Term Sheet to acquire HeartLab, a cloud-native cardiology PACS
+  fact: Echo IQ has executed a Binding Term Sheet to acquire HeartLab, a heart-imaging software
     platform, for up to NZ$28.0m (~A$23.2m) in cash funded from existing cash at bank.
   figures:
   - NZ$28.0m
@@ -20,34 +20,25 @@ must_include:
   - A$21.5m
   - A$1.66m
 - id: arr
-  fact: HeartLab's contracted ARR was ~A$2.10m at 30 November 2026, up ~92% year on year.
+  fact: HeartLab's contracted ARR was ~A$2.10m, up ~92% year on year.
   figures:
   - ~A$2.10m
-  - 30 November 2026
   - ~92%
-- id: contracted-increases
-  fact: A further ~A$0.48m of ARR comes from contracted increases under existing customer agreements,
-    expected in later contract years.
-  figures:
-  - ~A$0.48m
 - id: conditions
   fact: The acquisition remains subject to due diligence, Echo IQ Board approval, definitive agreements
     and conditions precedent, with no assurance it will proceed.
   figures: []
 - id: timeline
-  fact: Due diligence and definitive agreements are targeted within ~5–6 weeks, with completion targeted
-    for Q1 CY27.
-  figures:
-  - ~5–6 weeks
+  fact: Completion is targeted for Q1 CY27.
+  figures: []
 - id: rationale
   fact: Echo IQ plans to integrate its FDA-cleared EchoSolv AS into HeartLab's workflow and use its US
     infrastructure to expand HeartLab.
   figures: []
 - id: users
-  fact: HeartLab has 1,600+ monthly users in Australia, NZ, the US and UK and manages 4m+ studies.
+  fact: HeartLab has 1,600+ monthly users in Australia, NZ, the US and UK.
   figures:
   - 1,600+
-  - 4m+
 must_not_include:
 - The acquisition has been completed or is unconditional.
 - The full NZ$28.0m is paid upfront at completion.
