@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.fixtures.pdfs import make_corrupt_pdf, make_encrypted_pdf, make_text_pdf
@@ -86,3 +87,40 @@ def test_a_failed_manifest_write_leaves_nothing_behind(
         add_case(pdf, "results", evals_dir=evals, dataset_dir=dataset, max_pages=10)
     assert _stored(dataset) == []
     assert load_manifest(evals / "manifest.yaml") == []
+
+
+def test_add_never_overwrites_a_pdf_that_appears_meanwhile(
+    paths: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, evals, dataset = paths
+    next_id = add_module._next_case_id
+
+    def taken(*args: Any) -> str:
+        case_id = next_id(*args)
+        (dataset / f"{case_id}.pdf").write_bytes(b"theirs")
+        return case_id
+
+    monkeypatch.setattr(add_module, "_next_case_id", taken)
+    pdf = make_text_pdf(source / "a.pdf", ["x"])
+    with pytest.raises(CasesError, match="results-001.pdf"):
+        add_case(pdf, "results", evals_dir=evals, dataset_dir=dataset, max_pages=10)
+    assert (dataset / "results-001.pdf").read_bytes() == b"theirs"
+
+
+def test_add_never_overwrites_a_manifest_edited_meanwhile(
+    paths: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, evals, dataset = paths
+    manifest = evals / "manifest.yaml"
+    pages = add_module._pages
+
+    def edited(*args: Any) -> int:
+        manifest.write_text("# edited\n[]\n", encoding="utf-8")
+        return pages(*args)
+
+    monkeypatch.setattr(add_module, "_pages", edited)
+    pdf = make_text_pdf(source / "a.pdf", ["x"])
+    with pytest.raises(CasesError, match="manifest.yaml"):
+        add_case(pdf, "results", evals_dir=evals, dataset_dir=dataset, max_pages=10)
+    assert manifest.read_text(encoding="utf-8") == "# edited\n[]\n"
+    assert _stored(dataset) == []

@@ -9,6 +9,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from pdfsum.evals import cases as cases_module
 from pdfsum.evals.cases import (
     CasesError,
     EvalCase,
@@ -112,11 +113,29 @@ def test_save_facts_never_overwrites(tmp_path: Path) -> None:
     assert path.read_bytes() == before
 
 
+def test_save_facts_keeps_a_file_that_appears_while_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person saves their answer key between the check and the write."""
+    path = tmp_path / "cases" / "capital-raising-001" / "facts.yaml"
+    dump = cases_module._dump
+
+    def meanwhile(data: Any) -> str:
+        path.write_text("mine", encoding="utf-8")
+        return dump(data)
+
+    monkeypatch.setattr(cases_module, "_dump", meanwhile)
+    with pytest.raises(FileExistsError):
+        save_facts(_facts(1), tmp_path)
+    assert path.read_text(encoding="utf-8") == "mine"
+    assert [p.name for p in path.parent.iterdir()] == ["facts.yaml"]
+
+
 def test_a_failed_save_leaves_no_half_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*args: Any) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(os, "replace", boom)
+    monkeypatch.setattr(os, "link", boom)
     with pytest.raises(OSError):
         save_facts(_facts(1), tmp_path)
     assert list((tmp_path / "cases" / "capital-raising-001").iterdir()) == []

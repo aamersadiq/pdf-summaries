@@ -408,7 +408,7 @@ def test_a_half_written_report_is_not_left_behind(
     def broken(*args: Any) -> None:
         raise OSError("gone")
 
-    monkeypatch.setattr("pdfsum.evals.cases.os.replace", broken)
+    monkeypatch.setattr("pdfsum.pipeline.files.os.link", broken)
     ended = runner([h.make_case(runner.settings, 1)], h.good_models(1))
     assert ended.report_path is None and list(runner.reports.iterdir()) == []
 

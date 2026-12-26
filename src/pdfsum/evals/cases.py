@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal, get_args
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
 
-from pdfsum.pipeline.files import sha256_file
+from pdfsum.pipeline.files import place_new, sha256_file
 
 EVALS_DIR = Path("evals")
 DATASET = "asx-summaries-eval"
@@ -196,7 +196,9 @@ def load_manifest(path: Path) -> list[EvalCase]:
 
 
 def save_manifest(path: Path, cases: Sequence[EvalCase]) -> None:
-    write_atomic(path, _MANIFEST_HEADER + _dump([case.model_dump() for case in cases]))
+    write_atomic(
+        path, _MANIFEST_HEADER + _dump([case.model_dump() for case in cases]), overwrite=True
+    )
 
 
 def load_facts(case: EvalCase, evals_dir: Path = EVALS_DIR, *, long_doc_pages: int) -> Facts | None:
@@ -229,7 +231,7 @@ def save_facts(facts: Facts, evals_dir: Path = EVALS_DIR, *, header: Sequence[st
     # One line each: a line break inside a comment would end the comment.
     comments = "".join(f"# {' '.join(line.split())}\n" for line in header)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(path, comments + _dump(facts.model_dump()))
+    write_atomic(path, comments + _dump(facts.model_dump()), overwrite=False)
     return path
 
 
@@ -258,8 +260,11 @@ def _dump(data: Any) -> str:
     return yaml.dump(data, Dumper=_NoAliases, sort_keys=False, allow_unicode=True, width=100)
 
 
-def write_atomic(path: Path, text: str) -> None:
-    """Write beside the target, then swap it in: the target is always whole."""
+def write_atomic(path: Path, text: str, *, overwrite: bool) -> None:
+    """Write beside the target, then put it in place: the target is always whole.
+
+    Without ``overwrite``, raises ``FileExistsError`` if the target is there by then.
+    """
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=".writing-", suffix=".tmp")
     temporary = Path(name)
     try:
@@ -269,6 +274,9 @@ def write_atomic(path: Path, text: str) -> None:
             os.fsync(file.fileno())
         with suppress(OSError):  # some bind mounts and shares cannot change modes
             temporary.chmod(0o644)  # mkstemp makes it 0600
-        os.replace(temporary, path)
+        if overwrite:
+            os.replace(temporary, path)
+        else:
+            place_new(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)

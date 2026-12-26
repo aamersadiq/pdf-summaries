@@ -293,8 +293,8 @@ def render_report(report: RunReport) -> str:
 
 
 def write_report(folder: Path, run_name: str, text: str) -> Path:
-    """Write the file whole or not at all."""
+    """Write the file whole or not at all, and never over another one."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{run_name}.md"
-    write_atomic(path, text)
+    write_atomic(path, text, overwrite=False)
     return path

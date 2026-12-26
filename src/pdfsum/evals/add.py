@@ -16,7 +16,7 @@ from pdfsum.evals.cases import (
     save_manifest,
 )
 from pdfsum.pdf.tools import PdfUnreadable, page_count
-from pdfsum.pipeline.files import sha256_file
+from pdfsum.pipeline.files import place_new, sha256_file
 
 
 def add_case(
@@ -35,6 +35,7 @@ def add_case(
     if kind not in KINDS:
         raise CasesError(f"Unknown kind {kind!r}. Use one of: {', '.join(KINDS)}.")
     manifest = evals_dir / "manifest.yaml"
+    loaded = manifest.read_bytes() if manifest.exists() else b""
     cases = load_manifest(manifest)
     dataset_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dataset_dir, prefix=".adding-") as folder:
@@ -54,8 +55,13 @@ def add_case(
             pages=pages,
         )
         target = dataset_dir / case.filename
-        copy.replace(target)
+        try:
+            place_new(copy, target)
+        except FileExistsError as exc:
+            raise CasesError(f"{target} has just appeared. Run the command again.") from exc
     try:
+        if manifest.read_bytes() != loaded:
+            raise CasesError(f"{manifest} was changed meanwhile. Run the command again.")
         save_manifest(manifest, [*cases, case])
     except BaseException:
         target.unlink(missing_ok=True)
