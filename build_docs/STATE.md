@@ -204,3 +204,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `director-change-002` (fact 3 says "suitable" Directors; first must-not line now names the directors still being sought). Reviewed: 3 of 33.
 - 2026-12-26: **User approved** the answer key `tricky-001` (facts 1 and 3 shortened: no served date, plaintiff names or first filing date). Reviewed: 4 of 33.
 - 2026-12-26: **User approved** the answer key `tricky-002` (fact 2 without the number of agreements, fact 5 without the announcement date). Reviewed: 5 of 33.
+- 2026-12-26: **User approved** the answer key `quarterly-002` (fact 2 without "operating the Ekati mine", fact 5 without 40%, reclamation trap reworded). Reviewed: 6 of 33.
