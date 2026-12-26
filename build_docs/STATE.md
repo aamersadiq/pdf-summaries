@@ -220,3 +220,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `exploration-004` (facts 2 and 8 shortened, the two unconfirmed-timing facts joined, the reserves line removed from must-not). Reviewed: 19 of 33.
 - 2026-12-26: **User approved** the answer key `presentation-001` (facts 1, 3, 6 and 8 shortened, the A$0.48m of contracted increases removed as a fact). Reviewed: 20 of 33.
 - 2026-12-26: **User approved** the answer key `presentation-002` (renewal options, the accounting explanation and the IC3SW capex range removed). Reviewed: 21 of 33.
+- 2026-12-26: **User approved** the answer key `exploration-002` (facts 2, 3, 5 and 7 shortened). Reviewed: 22 of 33.
