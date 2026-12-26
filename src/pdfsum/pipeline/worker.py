@@ -6,12 +6,13 @@ claim's lock time comes from the database clock, and a long transaction would sh
 The database is always updated before a file is moved (see ``reconcile``).
 
 A stop (SIGTERM, SIGINT) starts nothing new. The current document, or judge call, may go on for
-``STOP_GRACE_SECONDS``. Then its model call is cut and the document is given back (``_give_back``).
+``STOP_GRACE_SECONDS``. Then its model call is cut and the document is given back
+(``_end_attempt``).
 """
 
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -34,7 +35,7 @@ from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed, DuplicateSuccess, LostClaim
 from pdfsum.db.evals import save_check_results
 from pdfsum.db.llm_calls import record_calls
-from pdfsum.db.schema import ReviewState
+from pdfsum.db.schema import DocStatus, ReviewState
 from pdfsum.evals.online import Judge, judge_next, should_judge
 from pdfsum.limits import LOCK_RENEW_SECONDS
 from pdfsum.llm.base import CallStopped, LLMClient, PermanentLLMError, TransientLLMError
@@ -55,7 +56,14 @@ from pdfsum.review.service import FAKE_MODEL
 from pdfsum.review.sync import ReviewSync
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord, summarise_document
-from pdfsum.tracing.tracer import NOOP_HANDLE, NoopTracer, SpanHandle, TraceHandle, Tracer
+from pdfsum.tracing.tracer import (
+    NOOP_HANDLE,
+    NoopTracer,
+    Outcome,
+    SpanHandle,
+    TraceHandle,
+    Tracer,
+)
 
 log = structlog.get_logger()
 
@@ -189,7 +197,13 @@ class LLMSummariser:
 
 
 class _CallsNotRecorded(Exception):
-    """Writing the ``llm_calls`` or check rows of a finished summary failed (internal)."""
+    """The ``llm_calls`` or check rows of a finished summary cannot be written, and it is not the
+    database's doing (internal)."""
+
+
+def _db_error(exc: Exception) -> str:
+    """The driver's name for a database error. Not its text: that can hold the row's data."""
+    return type(getattr(exc, "orig", None) or exc).__name__
 
 
 class ProviderNotReady(Exception):
@@ -688,17 +702,19 @@ class Worker:
 
         return progress
 
-    def _record_calls_in(self, conn: Connection, claimed: Claimed, saved: SavedSummary) -> None:
+    def _record_calls_in(
+        self, conn: Connection, claimed: Claimed, calls: Sequence[CallRecord]
+    ) -> None:
         """Write the calls inside the caller's transaction. Errors propagate."""
-        if not saved.calls:
+        if not calls:
             return
         tokens_in, tokens_out, cost = record_calls(
-            conn, claimed.id, saved.calls, self.settings.prompt_version, self._prices
+            conn, claimed.id, list(calls), self.settings.prompt_version, self._prices
         )
         log.info(
             "llm_calls_recorded",
             stage="record",
-            calls=len(saved.calls),
+            calls=len(calls),
             input_tokens=tokens_in,
             output_tokens=tokens_out,
             cost_usd=str(cost),
@@ -739,50 +755,24 @@ class Worker:
         move the file.
 
         The summary and its calls commit together, so nothing is published without its calls.
-        If they cannot be written, the document is not saved and the attempt fails as
-        transient. If the save finds the claim lost, the transaction rolls back and the calls
-        are written on their own, because the model was paid for.
+        If the database fails, the summary is saved once more (``_save_again``). If the calls
+        cannot be written for another reason, the attempt fails as transient. If the save finds
+        the claim lost, the transaction rolls back and the calls are written on their own,
+        because the model was paid for.
         """
         dest = self.settings.processed_dir
         target = target_path(path, dest, claimed.id)
+        judge = self._wants_judge(saved)
+
+        def save() -> str:
+            return self._save(claimed, trace, target, n_pages, saved, judge=judge)
+
         try:
-            with trace.span("save") as step, self.engine.begin() as conn:
-                try:
-                    self._record_calls_in(conn, claimed, saved)
-                except Exception as exc:
-                    raise _CallsNotRecorded(str(exc)) from exc
-                try:
-                    repo.save_success(
-                        conn,
-                        claimed.id,
-                        claimed_attempts=claimed.attempts,
-                        summary_json=saved.summary_json,
-                        summary_markdown=saved.markdown,
-                        announcement_type=saved.announcement_type,
-                        page_count=n_pages,
-                        model=saved.model,
-                        prompt_version=saved.prompt_version,
-                        review_state=saved.review_state.value,
-                        review_reasons=saved.review_reasons,
-                        judge=self._wants_judge(saved),
-                    )
-                    status = "success"
-                    repo.set_file_path(conn, claimed.id, target)
-                    try:
-                        save_check_results(conn, claimed.id, saved.check_results)
-                    except Exception as exc:
-                        raise _CallsNotRecorded(f"check results: {exc}") from exc
-                except DuplicateSuccess:
-                    original = self._success_with_same_content(conn, claimed.id)
-                    repo.mark_duplicate_of_success(
-                        conn,
-                        claimed.id,
-                        claimed_attempts=claimed.attempts,
-                        duplicate_of=original,
-                        file_path=target,
-                    )
-                    status = "duplicate"
-                step.update(status=status, review_state=saved.review_state.value)
+            try:
+                status: str | None = save()
+            except SQLAlchemyError as exc:
+                log.warning("save_interrupted", stage="save", error=_db_error(exc), exc_info=True)
+                status = self._save_again(claimed, trace, target, saved, save)
         except _CallsNotRecorded as exc:
             log.error("llm_calls_not_recorded", stage="save", error=str(exc), exc_info=True)
             self._record_calls(claimed, saved)  # best effort: nothing is published here
@@ -792,6 +782,8 @@ class Worker:
             log.warning("claim_lost", stage="save")
             trace.finish("claim_lost", error="another worker reclaimed the document")
             self._record_calls(claimed, saved)
+            return
+        if status is None:
             return
         log.info("document_saved", stage="save", status=status, page_count=n_pages)
         trace.update(announcement_type=saved.announcement_type)
@@ -804,6 +796,96 @@ class Worker:
         with trace.span("move") as step, self.engine.connect() as conn:
             moved = complete_move(conn, claimed.id, path, dest) if target != path else path
             self._trace_move(trace, step, moved)
+
+    def _save(
+        self,
+        claimed: Claimed,
+        trace: TraceHandle,
+        target: Path,
+        n_pages: int,
+        saved: SavedSummary,
+        *,
+        judge: bool,
+    ) -> str:
+        """The one transaction of a finished summary. Returns ``success`` or ``duplicate``.
+
+        The fenced write comes first: if it finds the claim lost, nothing else is written.
+        """
+        with trace.span("save") as step, self.engine.begin() as conn:
+            try:
+                repo.save_success(
+                    conn,
+                    claimed.id,
+                    claimed_attempts=claimed.attempts,
+                    summary_json=saved.summary_json,
+                    summary_markdown=saved.markdown,
+                    announcement_type=saved.announcement_type,
+                    page_count=n_pages,
+                    model=saved.model,
+                    prompt_version=saved.prompt_version,
+                    review_state=saved.review_state.value,
+                    review_reasons=saved.review_reasons,
+                    judge=judge,
+                )
+                status = "success"
+                repo.set_file_path(conn, claimed.id, target)
+            except DuplicateSuccess:
+                original = self._success_with_same_content(conn, claimed.id)
+                repo.mark_duplicate_of_success(
+                    conn,
+                    claimed.id,
+                    claimed_attempts=claimed.attempts,
+                    duplicate_of=original,
+                    file_path=target,
+                )
+                status = "duplicate"
+            try:
+                self._record_calls_in(conn, claimed, saved.calls)
+                if status == "success":
+                    save_check_results(conn, claimed.id, saved.check_results)
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:
+                raise _CallsNotRecorded(str(exc)) from exc
+            step.update(status=status, review_state=saved.review_state.value)
+        return status
+
+    def _save_again(
+        self,
+        claimed: Claimed,
+        trace: TraceHandle,
+        target: Path,
+        saved: SavedSummary,
+        save: Callable[[], str],
+    ) -> str | None:
+        """The database failed during the save. The summary is paid for and still in memory, so
+        save it once more; if that fails too, end the attempt, with its calls.
+
+        Returns the status of the saved row, or None if the attempt was ended. A commit whose
+        answer was lost may have been applied. Then the next fenced write finds the claim gone
+        before it writes anything, and the row shows whose doing that was.
+        """
+        try:
+            try:
+                return save()
+            except SQLAlchemyError as exc:
+                error = _db_error(exc)
+                log.error("save_failed", stage="save", error=error, exc_info=True)
+            self._end_attempt(
+                claimed, trace, f"not_saved: {error}", permanent=False, calls=saved.calls
+            )
+            return None
+        except LostClaim:
+            with self.engine.connect() as conn:
+                row = repo.find_by_id(conn, claimed.id)
+            if (
+                row is None
+                or row.status not in (DocStatus.success, DocStatus.duplicate)
+                or (row.attempts, row.file_path) != (claimed.attempts, str(target))
+            ):
+                raise
+            log.info("save_was_applied", stage="save", status=str(row.status))
+            return str(row.status)
 
     def _post_scores(self, trace_id: str | None, results: list[CheckResult]) -> None:
         """One score per check, on the trace. Postgres has the results already."""
@@ -836,50 +918,74 @@ class Worker:
         assert original is not None and original.id != document_id
         return UUID(str(original.id))
 
-    def _give_back(self, claimed: Claimed, trace: TraceHandle, error: str) -> None:
-        """A stop used up its time: put the document back as it was before this attempt.
-
-        This is the last write for the document, because the next claim gets the same attempt
-        number. By now nothing else of the attempt can write: the summariser returns only when
-        all its section threads have ended, and the calls that were made are recorded.
-        """
-        try:
-            with self.engine.begin() as conn:
-                repo.give_back(conn, claimed.id, claimed_attempts=claimed.attempts)
-        except LostClaim:
-            log.warning("claim_lost", stage="stop")
-            trace.finish("claim_lost", error="another worker reclaimed the document")
-            return
-        except Exception:
-            trace.finish("stopped", error=error)
-            raise  # the row stays ``processing`` until its lock runs out
-        trace.finish("stopped", error=error)
-        log.info("document_given_back", stage="stop", error=error)
-
     def _fail(self, claimed: Claimed, trace: TraceHandle, error: str, *, permanent: bool) -> None:
-        """The attempt gave no summary: count it, or give it back if a stop cut it short."""
-        if self._cutoff.is_cut:
-            # Whatever the error says: parts of the work were cut, so it proves nothing.
-            self._give_back(claimed, trace, error)
-            return
+        """The attempt gave no summary: end it. Its calls are recorded already."""
         try:
-            with self.engine.begin() as conn:
-                status = repo.record_failed_attempt(
-                    conn,
-                    claimed.id,
-                    error,
-                    self.settings.max_attempts,
-                    permanent,
-                    claimed_attempts=claimed.attempts,
-                )
+            self._end_attempt(claimed, trace, error, permanent=permanent)
         except LostClaim:
             log.warning("claim_lost", stage="fail")
             trace.finish("claim_lost", error="another worker reclaimed the document")
-            return
-        except Exception:
-            trace.finish("failed", error=error)  # the reason, not the database's trouble
+
+    def _end_attempt(
+        self,
+        claimed: Claimed,
+        trace: TraceHandle,
+        error: str,
+        *,
+        permanent: bool,
+        calls: Sequence[CallRecord] = (),
+    ) -> None:
+        """Count the failed attempt, or give the document back if a stop cut the attempt short.
+
+        ``calls`` are those not recorded yet; they go into the same transaction, after the fenced
+        write. Raises ``LostClaim`` if that finds the claim gone; then nothing was written.
+
+        A give-back puts the document as it was before this attempt. It is the last write for the
+        document, because the next claim gets the same attempt number. By now nothing else of the
+        attempt can write: the summariser returns only when all its section threads have ended.
+        """
+        # Whatever the error says: when parts of the work were cut, it proves nothing.
+        stopped = self._cutoff.is_cut
+        outcome: Outcome = "stopped" if stopped else "failed"
+        status = "pending"
+        try:
+            with self.engine.begin() as conn:
+                if stopped:
+                    repo.give_back(conn, claimed.id, claimed_attempts=claimed.attempts)
+                else:
+                    status = repo.record_failed_attempt(
+                        conn,
+                        claimed.id,
+                        error,
+                        self.settings.max_attempts,
+                        permanent,
+                        claimed_attempts=claimed.attempts,
+                    )
+                if calls:
+                    try:
+                        with conn.begin_nested():
+                            self._record_calls_in(conn, claimed, calls)
+                    except Exception:
+                        # Refused, not unreachable (then the commit fails too): the document must
+                        # not stay locked for it.
+                        log.exception("llm_calls_not_recorded", stage="record", calls=len(calls))
+        except LostClaim:
             raise
-        trace.finish("failed", error=error)
+        except Exception as exc:
+            trace.finish(outcome, error=error)  # the reason, not the database's trouble
+            # The row stays ``processing`` until its lock runs out.
+            log.error(
+                "document_left_locked",
+                document_id=str(claimed.id),
+                stage="fail",
+                reason=error,
+                error=_db_error(exc),
+            )
+            raise
+        trace.finish(outcome, error=error)
+        if stopped:
+            log.info("document_given_back", stage="stop", error=error)
+            return
         trace.update(will_retry=status == "pending")
         if status == "pending":
             log.warning("attempt_failed", stage="summarise", error=error, will_retry=True)
