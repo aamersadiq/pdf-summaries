@@ -201,3 +201,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User decided:** review the answer keys together in chat ("Yes, start"), one at a time, shortest first. Claude shows each key beside the PDF text and sets `reviewed: true` only after the user approves that key. First shown: `trading-halt-001`.
 - 2026-12-26: **User approved** the answer key `trading-halt-001` (with "trading as Augenium" removed). Reviewed: 1 of 33.
 - 2026-12-26: **User approved** the answer key `trading-halt-002` (with "NZX: MKR" removed). Reviewed: 2 of 33.
+- 2026-12-26: **User approved** the answer key `director-change-002` (fact 3 says "suitable" Directors; first must-not line now names the directors still being sought). Reviewed: 3 of 33.
