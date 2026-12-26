@@ -6,18 +6,15 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: results-004
-reviewed: false
+reviewed: true
 must_include:
 - id: revenue
-  fact: Revenue including charge-through sales increased 4.5% to $10.0 billion for the half year ended
-    31 October 2026.
+  fact: Revenue including charge-through sales increased 4.5% to $10.0 billion.
   figures:
   - 4.5%
   - $10.0 billion
-  - 31 October 2026
 - id: underlying-ebit
-  fact: Underlying EBIT decreased 1.1% to $237.6 million, hit by cost inflation above product inflation,
-    higher depreciation and lower joint venture income.
+  fact: Underlying EBIT decreased 1.1% to $237.6 million, hit by cost inflation above product inflation.
   figures:
   - 1.1%
   - $237.6 million
@@ -52,9 +49,8 @@ must_include:
   - 2.1%
   - 1.3%
 must_not_include:
-- The interim dividend was 8.5 cents per share (that was the prior period).
+- The interim dividend was 8.5 cents per share.
 - Underlying EBIT or underlying profit increased in the half.
 - Group sales grew in the first five weeks of 2H27 excluding tobacco.
-- Program Horizon is fully deployed (only the first of two stages has been released; the second is targeted
-  for the end of FY27).
-- Food EBIT increased (no growth in Food EBIT is reported).
+- Program Horizon is fully deployed.
+- Food EBIT increased.

@@ -212,3 +212,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `results-003` (a true statement in must-not reworded, facts 1 and 2 joined, dividend dates removed, CEO change and divisions added). Reviewed: 11 of 33.
 - 2026-12-26: **User approved** the answer key `results-006` (facts 3 and 8 shortened, true notes in brackets removed from must-not, NZ dollar trap added, old "not found" note deleted). Reviewed: 12 of 33.
 - 2026-12-26: **User approved** the answer key `capital-raising-005` (settlement date removed, the two fund allocations joined into one fact and called indicative). Reviewed: 13 of 33.
+- 2026-12-26: **User approved** the answer key `results-004` (period end date removed from fact 1, one reason kept in fact 2, true notes in brackets removed from must-not). Reviewed: 14 of 33.
