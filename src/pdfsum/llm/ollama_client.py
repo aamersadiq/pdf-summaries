@@ -21,6 +21,7 @@ from tenacity.wait import wait_base
 
 from pdfsum.config import Settings
 from pdfsum.llm import deadline
+from pdfsum.llm.answers import parse_answer
 from pdfsum.llm.base import (
     CallKind,
     CallMeta,
@@ -29,11 +30,13 @@ from pdfsum.llm.base import (
     LLMTimeoutError,
     PdfInput,
     PermanentLLMError,
+    ProviderBusy,
     SchemaError,
     T,
     TransientLLMError,
     Usage,
 )
+from pdfsum.llm.errors import http_error, safe_message
 from pdfsum.pdf.tools import page_texts, render_pages_png
 
 log = structlog.get_logger(__name__)
@@ -107,7 +110,7 @@ class OllamaClient:
         if response.done_reason == "length":
             raise SchemaError(raw, "the answer was cut off at the output token limit", call=call)
         try:
-            parsed = schema.model_validate_json(raw)
+            parsed = parse_answer(raw, schema)
         except ValidationError as exc:
             raise SchemaError(raw, str(exc), call=call) from exc
         return LLMResult(
@@ -131,10 +134,12 @@ class OllamaClient:
                     return limit.run(call)
                 except ollama.ResponseError as exc:
                     raise _map_response_error(exc) from exc
+                except httpx.ConnectTimeout as exc:  # nobody there: not a slow document
+                    raise ProviderBusy(f"connection: {safe_message(str(exc))}") from exc
                 except (httpx.TimeoutException, TimeoutError) as exc:
                     raise LLMTimeoutError(f"timeout: {exc}") from exc
                 except (httpx.TransportError, ConnectionError) as exc:
-                    raise TransientLLMError(f"connection: {exc}") from exc
+                    raise ProviderBusy(f"connection: {safe_message(str(exc))}") from exc
 
             retrying = Retrying(
                 retry=retry_if_exception(_is_retryable),
@@ -148,9 +153,7 @@ class OllamaClient:
 
 
 def _map_response_error(exc: ollama.ResponseError) -> Exception:
-    status = exc.status_code
-    if status >= 500:
-        return TransientLLMError(f"http {status}: {exc.error}")
-    if status == 413:
+    """A model that was never pulled gives a 404: Ollama cannot be used until it is."""
+    if exc.status_code == 413:
         return PermanentLLMError("too_large")
-    return PermanentLLMError(f"http_{status}")
+    return http_error(exc.status_code, safe_message(exc.error))

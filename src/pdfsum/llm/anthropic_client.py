@@ -28,6 +28,7 @@ from tenacity.wait import wait_base
 
 from pdfsum.config import Settings
 from pdfsum.llm import deadline
+from pdfsum.llm.answers import parse_answer
 from pdfsum.llm.base import (
     CallKind,
     CallMeta,
@@ -36,11 +37,13 @@ from pdfsum.llm.base import (
     LLMTimeoutError,
     PdfInput,
     PermanentLLMError,
+    ProviderBusy,
     SchemaError,
     T,
     TransientLLMError,
     Usage,
 )
+from pdfsum.llm.errors import http_error, is_about_billing, safe_message
 from pdfsum.pdf.tools import extract_pages
 
 log = structlog.get_logger(__name__)
@@ -65,6 +68,7 @@ class AnthropicClient:
         self, settings: Settings, *, sdk_client: anthropic.Anthropic | None = None
     ) -> None:
         self._settings = settings
+        self._secret = settings.anthropic_api_key.get_secret_value()  # never in a message
         self.max_pages = settings.max_pages_per_request
         self.max_concurrency = settings.max_concurrency
         self._client = sdk_client or anthropic.Anthropic(
@@ -122,7 +126,7 @@ class AnthropicClient:
         if response.stop_reason == "max_tokens":
             raise SchemaError(raw, "the answer was cut off at the output token limit", call=call)
         try:
-            parsed = schema.model_validate_json(raw)
+            parsed = parse_answer(raw, schema)
         except ValidationError as exc:
             raise SchemaError(raw, str(exc), call=call) from exc
         return LLMResult(
@@ -139,12 +143,17 @@ class AnthropicClient:
         if n_pages > self._settings.max_pages_per_request:
             return False
         pdf = PdfInput(pdf_path, 1, n_pages)
-        counted = self._with_retries(
-            lambda: self._client.messages.count_tokens(
-                model=self._settings.summary_model,
-                messages=self._messages("Summarise.", pdf),
+        try:
+            counted = self._with_retries(
+                lambda: self._client.messages.count_tokens(
+                    model=self._settings.summary_model,
+                    messages=self._messages("Summarise.", pdf),
+                )
             )
-        )
+        except PermanentLLMError as exc:
+            if exc.reason == "too_large":  # too large even to count, so it does not fit
+                return False
+            raise
         return counted.input_tokens < _TOKEN_HEADROOM * self._settings.summary_context_tokens
 
     # -- internals ------------------------------------------------------------------
@@ -178,7 +187,7 @@ class AnthropicClient:
                 try:
                     return limit.run(call)
                 except anthropic.APIError as exc:
-                    raise _map_error(exc) from exc
+                    raise _map_error(exc, self._secret) from exc
 
             retrying = Retrying(
                 retry=retry_if_exception(_is_retryable),
@@ -191,16 +200,25 @@ class AnthropicClient:
             return retrying(attempt)
 
 
-def _map_error(exc: anthropic.APIError) -> Exception:
+def _map_error(exc: anthropic.APIError, secret: str) -> Exception:
+    message = safe_message(_own_words(exc), secret)
     if isinstance(exc, anthropic.APITimeoutError):
-        return LLMTimeoutError(f"timeout: {exc}")
+        if isinstance(exc.__cause__, httpx2.ConnectTimeout):  # nobody there: not a slow document
+            return ProviderBusy(f"connection: {message}")
+        return LLMTimeoutError(f"timeout: {message}")
     if isinstance(exc, anthropic.APIConnectionError):
-        return TransientLLMError(f"connection: {exc}")
+        return ProviderBusy(f"connection: {message}")
     if isinstance(exc, anthropic.APIStatusError):
         status = exc.status_code
-        if status == 429 or status >= 500:
-            return TransientLLMError(f"http {status}: {exc.message}")
-        if status == 413 or (status == 400 and any(w in exc.message.lower() for w in _SIZE_WORDS)):
+        about_size = any(word in message.lower() for word in _SIZE_WORDS)
+        if status == 413 or (status == 400 and about_size and not is_about_billing(400, message)):
             return PermanentLLMError("too_large")
-        return PermanentLLMError(f"http_{status}")
-    return PermanentLLMError("api_error")
+        return http_error(status, message)
+    return PermanentLLMError(f"api_error: {message}")
+
+
+def _own_words(exc: anthropic.APIError) -> str:
+    """The message inside the answer, without the JSON round it."""
+    error = exc.body.get("error") if isinstance(exc.body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) and message else exc.message

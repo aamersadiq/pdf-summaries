@@ -8,6 +8,9 @@ The database is always updated before a file is moved (see ``reconcile``).
 A stop (SIGTERM, SIGINT) starts nothing new. The current document, or judge call, may go on for
 ``STOP_GRACE_SECONDS``. Then its model call is cut and the document is given back
 (``_end_attempt``).
+
+While the model provider is in trouble, no document is claimed for a while (``pause.py``).
+Everything that needs no model goes on.
 """
 
 import os
@@ -39,12 +42,20 @@ from pdfsum.db.llm_calls import record_calls, unrecorded
 from pdfsum.db.schema import DocStatus, ReviewState
 from pdfsum.evals.online import Judge, judge_next, should_judge
 from pdfsum.limits import LOCK_RENEW_SECONDS
-from pdfsum.llm.base import CallStopped, LLMClient, PermanentLLMError, TransientLLMError
+from pdfsum.llm.base import (
+    CallStopped,
+    LLMClient,
+    PermanentLLMError,
+    ProviderBusy,
+    ProviderUnavailable,
+    TransientLLMError,
+)
 from pdfsum.llm.costs import Prices, load_prices
 from pdfsum.llm.deadline import Cutoff
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count, page_texts
 from pdfsum.pipeline.files import StabilityTracker, sha256_file, target_path
+from pdfsum.pipeline.pause import ProviderPause
 from pdfsum.pipeline.reconcile import (
     complete_move,
     finish_stranded_input,
@@ -274,6 +285,9 @@ class Worker:
         self.judge = judge  # None: no summary is graded
         self._clock = clock
         self._tracker = StabilityTracker()
+        seconds = settings.provider_pause_seconds
+        self._pause = ProviderPause(seconds, clock, "summaries")
+        self._judge_pause = ProviderPause(seconds, clock, "judge")
         self._prices: Prices = summarise.prices if isinstance(summarise, LLMSummariser) else {}
         # Set by run_forever (SIGINT/SIGTERM): the tick ends after the current document.
         self.stop = threading.Event()
@@ -373,12 +387,12 @@ class Worker:
         A row is handled at most once per tick, so a transient failure waits for the next
         tick (about ``POLL_INTERVAL_SECONDS``) instead of using up every attempt at once.
         Once ``stop`` is set, no new row is claimed and no other file is moved (the next start
-        does that). With no document left to claim, one
-        saved summary may be graded (``_judge_one``).
+        does that). The same while the provider is in trouble (``ProviderPause``). With no
+        document left to claim, one saved summary may be graded (``_judge_one``).
         """
         self._discover()
         handled: set[UUID] = set()
-        while not self.stop.is_set():
+        while not self.stop.is_set() and not self._pause.active:
             with self.engine.begin() as conn:
                 claimed = repo.claim_next(
                     conn,
@@ -456,10 +470,17 @@ class Worker:
 
     def _judge_one(self) -> None:
         """Let the judge grade one saved summary, if one is due. It never raises."""
-        if self.judge is None or self.stop.is_set():
+        if self.judge is None or self.stop.is_set() or self._judge_pause.active:
             return
+        if self._pause.active and self._pause.is_busy:
+            return  # it is most likely the same provider, and a failed grading counts
         if judge_next(
-            self.engine, self.tracer, self.judge, self.settings, self._beat_unless_stopping
+            self.engine,
+            self.tracer,
+            self.judge,
+            self.settings,
+            self._beat_unless_stopping,
+            self._judge_pause.unavailable,
         ):
             self._next_sync = None  # a summary was taken down: into the review queue now
         self._beat()
@@ -619,11 +640,25 @@ class Worker:
             trace.finish("claim_lost", error="another worker reclaimed the document")
             self._record_calls(claimed, exc)
             return
+        except ProviderUnavailable as exc:
+            self._record_calls(claimed, exc)
+            if not self._cutoff.is_cut:
+                self._pause.unavailable(exc.reason)
+            error = f"{repo.LLM_UNAVAILABLE}: {exc.reason}"
+            self._fail(claimed, trace, error, permanent=False, counts=False)
+            return
+        except ProviderBusy as exc:
+            self._record_calls(claimed, exc)
+            if not self._cutoff.is_cut:
+                self._pause.busy(str(exc))
+            self._fail(claimed, trace, f"{repo.LLM_BUSY}: {exc}", permanent=False)
+            return
         except TransientLLMError as exc:
             self._record_calls(claimed, exc)
             self._fail(claimed, trace, f"llm_transient: {exc}", permanent=False)
             return
         except PermanentLLMError as exc:
+            self._pause.answered()
             self._record_calls(claimed, exc)
             self._fail(claimed, trace, f"llm_permanent: {exc}", permanent=True)
             return
@@ -639,6 +674,7 @@ class Worker:
                 claimed, trace, f"unexpected_error: {type(exc).__name__}: {exc}", permanent=False
             )
             return
+        self._pause.answered()
         # Every summariser is checked, whatever review state it claims. Output from the
         # fake model is never checked and never published: it is forced to ``pending_review``
         # with the fake reason, even if a real summariser was misconfigured with model "fake".
@@ -983,8 +1019,18 @@ class Worker:
         assert original is not None and original.id != document_id
         return UUID(str(original.id))
 
-    def _fail(self, claimed: Claimed, trace: TraceHandle, error: str, *, permanent: bool) -> None:
+    def _fail(
+        self,
+        claimed: Claimed,
+        trace: TraceHandle,
+        error: str,
+        *,
+        permanent: bool,
+        counts: bool = True,
+    ) -> None:
         """The attempt gave no summary: end it. Its calls are recorded already.
+
+        ``counts`` is False if it says nothing about the document (the provider cannot be used).
 
         If another PDF is at the document's path, that is the reason, whatever ``error`` says,
         and trying again is no use. The row then gives up its announcement ID: its content was
@@ -998,7 +1044,7 @@ class Worker:
         """
         swapped = self._was_swapped(claimed)
         if swapped:
-            error, permanent = f"{repo.FILE_CHANGED}: {claimed.asx_id}", True
+            error, permanent, counts = f"{repo.FILE_CHANGED}: {claimed.asx_id}", True, True
             if claimed.file_path.parent != self.settings.input_dir:
                 error += "; drop the PDF into input/ under its original name"
         damaged = error in repo.DAMAGED
@@ -1006,7 +1052,12 @@ class Worker:
             error = f"{error}: {claimed.asx_id}"
         try:
             self._end_attempt(
-                claimed, trace, error, permanent=permanent, release_id=swapped or damaged
+                claimed,
+                trace,
+                error,
+                permanent=permanent,
+                release_id=swapped or damaged,
+                counts=counts,
             )
         except LostClaim:
             log.warning("claim_lost", stage="fail")
@@ -1021,8 +1072,10 @@ class Worker:
         permanent: bool,
         calls: Sequence[CallRecord] = (),
         release_id: bool = False,
+        counts: bool = True,
     ) -> None:
-        """Count the failed attempt, or give the document back if a stop cut the attempt short.
+        """Count the failed attempt, or give the document back: if a stop cut the attempt short,
+        or if the attempt does not count (``counts``).
 
         ``calls`` are those not recorded yet; they go into the same transaction, after the fenced
         write. Raises ``LostClaim`` if that finds the claim gone; then nothing was written.
@@ -1038,8 +1091,13 @@ class Worker:
         unlogged = bool(calls)  # the log names the spend of calls without rows, once
         try:
             with self.engine.begin() as conn:
-                if stopped:
-                    repo.give_back(conn, claimed.id, claimed_attempts=claimed.attempts)
+                if stopped or not counts:
+                    repo.give_back(
+                        conn,
+                        claimed.id,
+                        claimed_attempts=claimed.attempts,
+                        error=None if stopped else error,
+                    )
                 else:
                     status = repo.record_failed_attempt(
                         conn,
@@ -1085,6 +1143,8 @@ class Worker:
             log.info("document_given_back", stage="stop", error=error)
             return
         trace.update(will_retry=status == "pending")
+        if not counts:
+            return  # the pause has logged it
         if status == "pending":
             log.warning("attempt_failed", stage="summarise", error=error, will_retry=True)
             return

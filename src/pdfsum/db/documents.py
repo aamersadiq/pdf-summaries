@@ -26,6 +26,10 @@ TERMINAL = (DocStatus.success, DocStatus.failed, DocStatus.duplicate)
 FILE_MISSING = "file_missing"
 FILE_CHANGED = "file_changed"  # another PDF was at its path; ": <the ID it gave up>", what to do
 
+# Start of ``last_error`` when the model provider was the trouble, not the document.
+LLM_UNAVAILABLE = "llm_unavailable"  # it cannot be used at all: the attempt is not counted
+LLM_BUSY = "llm_busy"
+
 # ``last_error`` of a row whose content is not a readable PDF; ": <the ID it gave up>".
 DAMAGED = ("corrupt", "no_pages")
 
@@ -442,11 +446,15 @@ def record_failed_attempt(
     return status
 
 
-def give_back(conn: Connection, doc_id: UUID, *, claimed_attempts: int) -> None:
-    """The worker had to stop before the attempt was over: as if it had never been made.
+def give_back(
+    conn: Connection, doc_id: UUID, *, claimed_attempts: int, error: str | None = None
+) -> None:
+    """The attempt does not count: the worker had to stop before it was over, or the provider
+    cannot be used at all.
 
-    ``pending`` again, the attempt not counted and ``last_error`` left as it is. Fenced like
-    ``save_success``: raises ``LostClaim`` if the row was reclaimed.
+    ``pending`` again, as if the attempt had never been made. ``error`` goes into ``last_error``;
+    without one that stays as it is. Fenced like ``save_success``: raises ``LostClaim`` if the
+    row was reclaimed.
 
     The next claim gets the same attempt number, so the fence no longer keeps this claim's own
     writes out. Call it when nothing of the attempt is running any more, and write nothing after.
@@ -458,7 +466,12 @@ def give_back(conn: Connection, doc_id: UUID, *, claimed_attempts: int) -> None:
             documents.c.status == DocStatus.processing,
             documents.c.attempts == claimed_attempts,
         )
-        .values(status=DocStatus.pending, attempts=claimed_attempts - 1, locked_until=None)
+        .values(
+            status=DocStatus.pending,
+            attempts=claimed_attempts - 1,
+            locked_until=None,
+            **({"last_error": error} if error is not None else {}),
+        )
     )
     if result.rowcount != 1:
         raise LostClaim(str(doc_id))

@@ -14,8 +14,9 @@ from pdfsum.llm.base import (
     LLMTimeoutError,
     PdfInput,
     PermanentLLMError,
+    ProviderBusy,
+    ProviderUnavailable,
     SchemaError,
-    TransientLLMError,
     Usage,
 )
 from pdfsum.llm.ollama_client import OllamaClient
@@ -96,7 +97,7 @@ def test_ollama_invalid_json_raises_schema_error(pdf: Path) -> None:
 
 def test_ollama_5xx_is_transient_and_retried(pdf: Path) -> None:
     server = Server(httpx.Response(503, json={"error": "busy"}))
-    with pytest.raises(TransientLLMError):
+    with pytest.raises(ProviderBusy):
         _generate(_client(server), pdf)
     assert len(server.requests) == 3
 
@@ -109,7 +110,7 @@ def test_ollama_connection_error_is_transient(pdf: Path) -> None:
     sdk = ollama.Client(host="http://ollama:11434", transport=httpx.MockTransport(boom))
     client = OllamaClient(settings, client=sdk)
     client._wait = wait_none()
-    with pytest.raises(TransientLLMError):
+    with pytest.raises(ProviderBusy):
         _generate(client, pdf)
 
 
@@ -177,11 +178,43 @@ def test_ollama_prompt_just_inside_context_is_accepted(pdf: Path) -> None:
 
 
 def test_ollama_4xx_is_permanent_without_retry(pdf: Path) -> None:
-    server = Server(httpx.Response(404, json={"error": "model not found"}))
+    server = Server(httpx.Response(400, json={"error": "bad option"}))
     with pytest.raises(PermanentLLMError) as info:
         _generate(_client(server), pdf)
-    assert info.value.reason == "http_404"
+    assert info.value.reason == "http_400: bad option"
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_ollama_a_missing_model_means_the_provider_cannot_be_used(pdf: Path, status: int) -> None:
+    server = Server(httpx.Response(status, json={"error": "model 'x' not found"}))
+    with pytest.raises(ProviderUnavailable) as info:
+        _generate(_client(server), pdf)
+    assert info.value.reason == f"http_{status}: model 'x' not found"
+    assert len(server.requests) == 1
+
+
+def test_ollama_too_many_requests_is_busy(pdf: Path) -> None:
+    server = Server(httpx.Response(429, json={"error": "slow down"}))
+    with pytest.raises(ProviderBusy):
+        _generate(_client(server), pdf)
+    assert len(server.requests) == 3
+
+
+def test_ollama_a_connect_that_times_out_is_busy(pdf: Path) -> None:
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("no route", request=request)
+
+    sdk = ollama.Client(host="http://ollama:11434", transport=httpx.MockTransport(unreachable))
+    client = OllamaClient(Settings(_env_file=None), client=sdk)
+    client._wait = wait_none()
+    with pytest.raises(ProviderBusy):
+        _generate(client, pdf)
+
+
+def test_ollama_a_nul_character_in_the_answer_is_dropped(pdf: Path) -> None:
+    server = Server(_reply(json.dumps({**GOOD, "headline": "XYZ\x00 raises"})))
+    assert _generate(_client(server), pdf).parsed.headline == "XYZ raises"
 
 
 def test_ollama_fits_uses_its_own_page_limit(pdf: Path) -> None:

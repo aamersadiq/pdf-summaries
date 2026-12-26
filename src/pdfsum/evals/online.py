@@ -8,6 +8,9 @@ raised; a failed attempt is tried again after a while, up to ``MAX_ATTEMPTS`` in
 ``keep_going`` is called right before each request. The worker beats its heartbeat there, and
 returns False once it has been told to stop: then no request is made. A request under way then
 is cut when the worker's time is up (``CallStopped``). Neither counts as an attempt.
+
+Nor does a call when the provider cannot be used at all (``ProviderUnavailable``: a bad key, no
+credit, an unknown model). ``on_unavailable`` is then told why, so that the worker waits.
 """
 
 import random
@@ -35,12 +38,13 @@ from pdfsum.db.judging import (
 from pdfsum.db.llm_calls import is_recorded, record_calls, unrecorded
 from pdfsum.db.schema import ReviewState
 from pdfsum.evals.judge import Faithfulness, judge_faithfulness
-from pdfsum.evals.judge_call import call_judge, shorten
+from pdfsum.evals.judge_call import call_judge
 from pdfsum.limits import CONNECT_TIMEOUT_SECONDS, LOCK_RENEW_SECONDS
 from pdfsum.llm.base import (
     CallStopped,
     LLMClient,
     PermanentLLMError,
+    ProviderUnavailable,
     SchemaError,
     TransientLLMError,
 )
@@ -50,6 +54,7 @@ from pdfsum.pdf.tools import PdfUnreadable, page_count
 from pdfsum.review.service import hold_for_review
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord
+from pdfsum.text import shorten
 from pdfsum.tracing.tracer import TraceHandle, Tracer
 
 log = structlog.get_logger()
@@ -109,6 +114,7 @@ def judge_next(
     judge: Judge,
     settings: Settings,
     keep_going: Callable[[], bool],
+    on_unavailable: Callable[[str], None],
 ) -> bool:
     """Grade the summary that is due longest, if any. True if that took it down. Never raises."""
     try:
@@ -120,7 +126,9 @@ def judge_next(
             claim = claim_for_judging(conn, judge_lock_seconds(settings), settings.max_attempts)
         if claim is None:
             return False
-        return judge_saved_document(engine, tracer, judge, settings, claim, keep_going)
+        return judge_saved_document(
+            engine, tracer, judge, settings, claim, keep_going, on_unavailable
+        )
     except Exception:
         log.exception("judge_failed", stage="judge")
         return False
@@ -133,6 +141,7 @@ def judge_saved_document(
     settings: Settings,
     claim: JudgeClaim,
     keep_going: Callable[[], bool],
+    on_unavailable: Callable[[str], None],
 ) -> bool:
     """One attempt to grade one claimed summary. True if it was taken down for review.
 
@@ -169,7 +178,9 @@ def judge_saved_document(
             trace.finish("stopped")
         else:
             trace.finish("failed", error=stored.reason)
-            trace.update(will_retry=stored.outcome == "again")
+            trace.update(will_retry=stored.outcome in ("again", "unavailable"))
+        if answer.unavailable:
+            on_unavailable(answer.reason)
     return stored.taken_down
 
 
@@ -188,6 +199,8 @@ class _Answer(NamedTuple):
     transaction."""
     stopped: bool = False
     """The worker had to stop before the call, or cut it: this was no attempt."""
+    unavailable: bool = False
+    """The provider cannot be used at all: no attempt either."""
 
 
 class _Stopping(Exception):
@@ -245,6 +258,8 @@ def _ask(
         return _Answer(stopped=True)
     if isinstance(error, CallStopped):
         return _Answer(stopped=True, call=call)
+    if isinstance(error, ProviderUnavailable):
+        return _Answer(reason=shorten(error.reason, _MAX_REASON), unavailable=True, call=call)
     if isinstance(error, PermanentLLMError):
         return _Answer(reason=shorten(error.reason, _MAX_REASON), permanent=True, call=call)
     if not isinstance(error, TransientLLMError | SchemaError):
@@ -256,7 +271,7 @@ def _ask(
 
 
 class _Stored(NamedTuple):
-    outcome: Literal["graded", "again", "not_graded", "summary_changed", "stopped"]
+    outcome: Literal["graded", "again", "not_graded", "summary_changed", "stopped", "unavailable"]
     reason: str = ""
     taken_down: bool = False
     review_state: str | None = None
@@ -322,7 +337,7 @@ def _store_or_retry(
         # The claim's lock runs out by itself; only then is the summary due again.
         return _Stored("stopped")
     try:
-        failed = _Answer(reason=reason, permanent=answer.permanent)
+        failed = _Answer(reason=reason, permanent=answer.permanent, unavailable=answer.unavailable)
         with engine.begin() as conn:
             stored = _write(conn, judge, settings, claim, failed, lock_claimed(conn, claim))
     except Exception:
@@ -353,6 +368,9 @@ def _write(
     if answer.stopped:
         give_back(conn, claim)
         return _Stored("stopped", review_state=review_state)
+    if answer.unavailable:
+        give_back(conn, claim)
+        return _Stored("unavailable", answer.reason, review_state=review_state)
     if answer.grade is None:
         if answer.permanent or claim.attempt >= settings.max_attempts:
             save_grade(conn, claim.id, None, _not_graded(judge, settings, answer.reason))

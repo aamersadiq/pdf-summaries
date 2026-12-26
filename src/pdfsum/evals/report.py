@@ -22,8 +22,8 @@ from pdfsum.evals.gate import (
     measures,
     show,
 )
-from pdfsum.evals.judge_call import shorten
 from pdfsum.evals.thresholds import Thresholds
+from pdfsum.text import shorten
 
 REPORTS_DIR = EVALS_DIR / "reports"
 _MAX_TEXT = 400

@@ -37,6 +37,14 @@ class LLMTimeoutError(TransientLLMError):
     """The request timed out. Adapters do not retry it: the worker's attempt counter does."""
 
 
+class ProviderBusy(TransientLLMError):
+    """The provider did not take the call, and the adapter's own tries are used up: too many
+    requests (429), its own trouble (5xx, 529), or no connection.
+
+    The attempt counts, but the next document would get the same answer, so the worker waits.
+    """
+
+
 class CallStopped(TransientLLMError):
     """The call was cut, or never started, because the worker has to stop. Never retried here.
 
@@ -48,6 +56,19 @@ class CallStopped(TransientLLMError):
     def __init__(self, message: str, *, tried: bool) -> None:
         super().__init__(message)
         self.tried = tried
+
+
+class ProviderUnavailable(LLMError):
+    """The provider cannot be used at all: a bad key, no credit, no permission or an unknown
+    model. A person has to put it right.
+
+    It says nothing about the document, so the attempt does not count. ``reason`` is ``http_401:``
+    (or another status) with the provider's own message, on one short line and without secrets.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class PermanentLLMError(LLMError):
@@ -134,7 +155,8 @@ class LLMResult[R: BaseModel]:
 
 
 class LLMClient(Protocol):
-    """One model provider. Raises ``TransientLLMError``, ``PermanentLLMError``, ``SchemaError``."""
+    """One model provider. Raises ``TransientLLMError`` (``ProviderBusy``, ``LLMTimeoutError``),
+    ``ProviderUnavailable``, ``PermanentLLMError`` and ``SchemaError``."""
 
     provider: str
     max_pages: int

@@ -25,12 +25,6 @@ class JudgeCall[R: BaseModel]:
     """For ``llm_calls``. None if the model was never called."""
 
 
-def shorten(text: str, limit: int) -> str:
-    """One line of a readable length."""
-    line = " ".join(text.split())
-    return line if len(line) <= limit else line[: limit - 3] + "..."
-
-
 def call_judge[R: BaseModel](
     ask: Callable[[Callable[[str], None]], LLMResult[R]],
     trace: SpanHandle,

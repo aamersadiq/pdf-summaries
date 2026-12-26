@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, func, or_, select
 
+from pdfsum.db.documents import LLM_BUSY, LLM_UNAVAILABLE
 from pdfsum.db.schema import DocStatus, ReviewState, documents
 
 RECENT = timedelta(hours=24)
@@ -31,6 +32,12 @@ class Stuck(NamedTuple):
     """None if the row has no lock time at all."""
 
 
+class HeldUp(NamedTuple):
+    id: UUID
+    name: str
+    reason: str
+
+
 class Status(NamedTuple):
     counts: dict[DocStatus, int]
     """Every status, those without a document too."""
@@ -44,12 +51,18 @@ class Status(NamedTuple):
     """Documents in ``processing`` whose lock has run out or is missing."""
     stuck_documents: list[Stuck]
     """Those stuck longest, at most ``LISTED``."""
+    held_up: int
+    """``pending`` documents whose last try ended because of the model provider."""
+    held_up_documents: list[HeldUp]
+    """The first in line, at most ``LISTED``."""
+    provider_unavailable: bool
+    """One of them says that the provider cannot be used until a person has put that right."""
 
     @property
     def needs_attention(self) -> bool:
-        """A document failed recently, or a review is late."""
+        """A document failed recently, a review is late, or the provider cannot be used."""
         late = self.oldest_wait is not None and self.oldest_wait > RECENT
-        return self.failed_recently > 0 or late
+        return self.failed_recently > 0 or late or self.provider_unavailable
 
 
 def read_status(conn: Connection) -> Status:
@@ -91,6 +104,22 @@ def read_status(conn: Connection) -> Status:
         .order_by(documents.c.locked_until.nulls_first(), documents.c.id)
         .limit(LISTED)
     ).all()
+    unavailable = documents.c.last_error.startswith(f"{LLM_UNAVAILABLE}:")
+    provider = (
+        documents.c.status == DocStatus.pending,
+        or_(unavailable, documents.c.last_error.startswith(f"{LLM_BUSY}:")),
+    )
+    held_up = conn.execute(
+        select(func.count().label("n"), func.count().filter(unavailable).label("unavailable"))
+        .select_from(documents)
+        .where(*provider)
+    ).one()
+    held_up_documents = conn.execute(
+        select(documents.c.id, documents.c.original_name, documents.c.last_error)
+        .where(*provider)
+        .order_by(unavailable.desc(), documents.c.created_at, documents.c.id)
+        .limit(LISTED)
+    ).all()
     return Status(
         counts={status: found.get(status, 0) for status in DocStatus},
         waiting=waiting.n,
@@ -103,4 +132,7 @@ def read_status(conn: Connection) -> Status:
             select(func.count()).select_from(documents).where(*expired)
         ).scalar_one(),
         stuck_documents=[Stuck(row.id, row.original_name, row.expired_for) for row in stuck],
+        held_up=held_up.n,
+        held_up_documents=[HeldUp(*row) for row in held_up_documents],
+        provider_unavailable=held_up.unavailable > 0,
     )

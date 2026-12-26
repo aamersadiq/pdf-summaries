@@ -24,10 +24,9 @@ from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
 from pdfsum.db.status import Status, read_status
-from pdfsum.evals import gate_commands  # noqa: F401 - adds run, runs and accept to eval_app
+from pdfsum.evals import gate_commands  # noqa: F401 - adds run, rescore, runs and accept to eval_app
 from pdfsum.evals.commands import eval_app
 from pdfsum.evals.interrupt import signal_handlers
-from pdfsum.evals.judge_call import shorten
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import EnvChanged
 from pdfsum.init_env import init_env as write_env
@@ -40,6 +39,7 @@ from pdfsum.review.service import (
     apply_decision,
     summary_code,
 )
+from pdfsum.text import shorten
 from pdfsum.tracing.tracer import Tracer
 
 app = typer.Typer(help="Summarise ASX announcement PDFs.", no_args_is_help=True)
@@ -182,7 +182,9 @@ def process(
     stopped = stop.is_set() and result.status == DocStatus.pending
     if stopped:
         typer.echo("Stopped before it was done. It is pending again, and the worker picks it up.")
-    if stopped or result.status == DocStatus.failed:
+    elif result.status == DocStatus.pending:
+        typer.echo("It is pending, and the worker tries it again.")
+    if result.status in (DocStatus.pending, DocStatus.failed):
         raise typer.Exit(1)
 
 
@@ -246,7 +248,8 @@ def status(
         bool,
         typer.Option(
             "--exit-code",
-            help="Exit 1 if a document failed in the last 24 hours, or a review waits longer.",
+            help="Exit 1 if a document failed in the last 24 hours, a review waits longer, "
+            "or the model provider cannot be used.",
         ),
     ] = False,
 ) -> None:
@@ -310,6 +313,15 @@ def _show_status(found: Status) -> None:
         since = "no lock time" if stuck.expired_for is None else f"{_age(stuck.expired_for)} ago"
         typer.echo(f"  {stuck.id}  {stuck.name}  {since}")
     _show_more(found.stuck - len(found.stuck_documents))
+    typer.echo(f"Waiting for the model provider: {found.held_up}")
+    for held in found.held_up_documents:
+        typer.echo(f"  {held.id}  {held.name}  {shorten(held.reason, _MAX_REASON)}")
+    _show_more(found.held_up - len(found.held_up_documents))
+    if found.provider_unavailable:
+        typer.echo(
+            "  The provider cannot be used, so no document is summarised. Put that right in .env "
+            'or in the account (see "The worker" in the README). Nothing is lost.'
+        )
 
 
 def _show_more(count: int) -> None:

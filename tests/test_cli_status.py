@@ -234,3 +234,20 @@ def test_status_says_what_went_wrong(
 
     monkeypatch.setattr(cli, "read_status", fail)
     assert words in _one_line(_status())
+
+
+def test_documents_held_up_by_the_provider_are_shown_with_the_reason(db: Engine) -> None:
+    _add(db, DocStatus.pending, "new.pdf")
+    busy = _add(db, DocStatus.pending, "busy.pdf", last_error="llm_busy: http_529: overloaded")
+    result = _status("--exit-code")
+    assert result.exit_code == 0, result.output  # it goes on by itself
+    assert _line(result.output, "Waiting for the model") == "Waiting for the model provider: 1"
+    assert _line(result.output, str(busy)) == f"{busy}  busy.pdf  llm_busy: http_529: overloaded"
+    assert "cannot be used" not in result.output
+
+    held = _add(db, DocStatus.pending, "a.pdf", last_error="llm_unavailable: http_401: bad key")
+    result = _status("--exit-code")
+    assert result.exit_code == 1
+    assert _line(result.output, "Waiting for the model") == "Waiting for the model provider: 2"
+    assert _line(result.output, str(held)).endswith("llm_unavailable: http_401: bad key")
+    assert "The provider cannot be used, so no document is summarised." in result.output

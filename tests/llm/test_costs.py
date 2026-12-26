@@ -2,8 +2,10 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from pdfsum.config import Settings
+from pdfsum.llm import costs
 from pdfsum.llm.base import Usage
 from pdfsum.llm.costs import Prices, cost_usd, load_prices
 
@@ -33,6 +35,19 @@ def test_cost_is_quantised_to_six_places() -> None:
 
 def test_cost_unknown_model_is_zero() -> None:
     assert cost_usd("nope", Usage(1_000_000, 1_000_000, 0), PRICES) == Decimal("0")
+
+
+def test_a_model_without_a_price_is_named_in_the_log_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(costs, "_warned", set())
+    with capture_logs() as logs:
+        for model in ("new-model", "new-model", "other-model", "test-model"):
+            cost_usd(model, Usage(1, 1, 0), PRICES, provider="anthropic")
+        cost_usd("local", Usage(1, 1, 0), PRICES, provider="ollama")  # free: nothing to say
+        cost_usd("fake", Usage(1, 1, 0), PRICES, provider="fake")
+    assert [(e["event"], e["log_level"], e["model"]) for e in logs] == [
+        ("model_has_no_price", "warning", "new-model"),
+        ("model_has_no_price", "warning", "other-model"),
+    ]
 
 
 def test_cost_ollama_model_is_zero_even_if_priced() -> None:

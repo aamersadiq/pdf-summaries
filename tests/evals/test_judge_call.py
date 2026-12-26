@@ -7,9 +7,10 @@ from typing import Any
 import pytest
 from tests.evals import run_helpers as h
 
-from pdfsum.evals.judge_call import call_judge, shorten
+from pdfsum.evals.judge_call import call_judge
 from pdfsum.llm.base import CallMeta, LLMTimeoutError, PermanentLLMError, Usage
 from pdfsum.llm.costs import load_prices
+from pdfsum.text import shorten
 from pdfsum.tracing.tracer import NoopHandle
 
 PRICES = load_prices(h.ROOT / "config" / "prices.yaml")

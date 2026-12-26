@@ -20,7 +20,7 @@ from pdfsum.evals.budget import Budget
 from pdfsum.evals.cases import EvalCase, Facts, facts_sha256, item_id, verify_dataset
 from pdfsum.evals.gate import NOT_RUN, CaseResult, CheckStatus
 from pdfsum.evals.judge import Coverage, Faithfulness, judge_coverage, judge_faithfulness
-from pdfsum.evals.judge_call import call_judge, shorten
+from pdfsum.evals.judge_call import call_judge
 from pdfsum.evals.online import FAITHFULNESS, describe_unsupported
 from pdfsum.llm.base import (
     LLMClient,
@@ -33,6 +33,7 @@ from pdfsum.llm.costs import Prices
 from pdfsum.pdf.tools import PdfUnreadable, page_texts
 from pdfsum.summarise.schema import Summary
 from pdfsum.summarise.summariser import CallRecord, summarise_document
+from pdfsum.text import shorten
 from pdfsum.tracing.tracer import Experiment, TraceHandle, Tracer
 
 _MAX_REASON = 300

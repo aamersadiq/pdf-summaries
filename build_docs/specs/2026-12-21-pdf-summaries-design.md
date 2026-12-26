@@ -168,7 +168,8 @@ The numbered steps below give the full rules behind each box.
 
 | Error | Handling |
 |---|---|
-| Rate limit, overloaded, 5xx, timeout | Retry inside the attempt with exponential backoff and jitter (the SDK's retries plus our own cap). If the attempt still fails, the row goes back to `pending` until `MAX_ATTEMPTS` (default 3) is reached, then `failed`. |
+| Bad key, no credit, no permission, unknown model (added 2026-12-26) | The attempt does not count: the row goes back to `pending` and no file is moved. The worker logs what to do and starts no document for `PROVIDER_PAUSE_SECONDS` (default 300), then tries again. |
+| Rate limit, overloaded, 5xx, timeout | Retry inside the attempt with exponential backoff and jitter (the SDK's retries plus our own cap). If the attempt still fails, the row goes back to `pending` until `MAX_ATTEMPTS` (default 3) is reached, then `failed`. Except for a timeout, the worker then waits before it starts another document: 5 minutes, then 30 (added 2026-12-26). |
 | Password-protected, corrupt or zero-page PDF | `failed` immediately; move to `failed/`. (revised 2026-12-24 by the user: PDFs that open without a password are processed) |
 | Request too large even after splitting | Split smaller (halve `SECTION_PAGES`) once, then `failed`. |
 | Model output doesn't match the schema | Re-ask once with the validation error, then count it as a failed attempt. |

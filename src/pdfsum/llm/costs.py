@@ -4,9 +4,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TypedDict
 
+import structlog
 import yaml
 
 from pdfsum.llm.base import Usage
+
+log = structlog.get_logger(__name__)
 
 _MILLION = Decimal(1_000_000)
 _SIX_PLACES = Decimal("0.000001")
@@ -20,6 +23,9 @@ class ModelPrice(TypedDict):
     output: Decimal
     cache_read: Decimal
 
+
+_FREE_PROVIDERS = ("ollama", "fake")
+_warned: set[str] = set()  # models without a price that the log has named
 
 Prices = dict[str, ModelPrice]
 
@@ -41,9 +47,19 @@ def load_prices(path: Path) -> Prices:
 
 
 def cost_usd(model: str, usage: Usage, prices: Prices, *, provider: str | None = None) -> Decimal:
-    """Cost in USD, to 6 places. Zero for an unknown model or any Ollama call."""
+    """Cost in USD, to 6 places. Zero for any Ollama call, and for a model without a price; that
+    is logged once per model, because the totals are then too low."""
     price = prices.get(model)
-    if price is None or provider == "ollama":
+    if provider == "ollama":
+        return Decimal("0")
+    if price is None:
+        if provider not in _FREE_PROVIDERS and model not in _warned:
+            _warned.add(model)
+            log.warning(
+                "model_has_no_price",
+                model=model,
+                hint="Its calls are recorded as US$0. Add its prices to PRICES_FILE.",
+            )
         return Decimal("0")
     total = (
         usage.input_tokens * price["input"]

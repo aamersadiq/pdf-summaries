@@ -16,8 +16,9 @@ from pdfsum.llm.base import (
     LLMTimeoutError,
     PdfInput,
     PermanentLLMError,
+    ProviderBusy,
+    ProviderUnavailable,
     SchemaError,
-    TransientLLMError,
     Usage,
 )
 from pdfsum.summarise.schema import Summary
@@ -98,7 +99,7 @@ def test_anthropic_lowercases_enum_from_model(pdf: Path) -> None:
 
 def test_anthropic_maps_529_to_transient_after_three_tries(pdf: Path) -> None:
     server = Server(_err(529, "overloaded"))
-    with pytest.raises(TransientLLMError):
+    with pytest.raises(ProviderBusy, match="^http_529: overloaded$"):
         _generate(_client(server), pdf)
     assert len(server.requests) == 3
 
@@ -120,7 +121,7 @@ def test_anthropic_connection_error_is_transient(pdf: Path) -> None:
     )
     client = AnthropicClient(settings, sdk_client=sdk)
     client._wait = wait_none()
-    with pytest.raises(TransientLLMError):
+    with pytest.raises(ProviderBusy, match="^connection: "):
         _generate(client, pdf)
 
 
@@ -140,11 +141,78 @@ def test_anthropic_400_size_message_is_too_large(pdf: Path) -> None:
 
 
 def test_anthropic_other_4xx_is_permanent_without_retry(pdf: Path) -> None:
-    server = Server(_err(401, "bad key"))
+    server = Server(_err(422, "messages:\n  bad shape"))
     with pytest.raises(PermanentLLMError) as info:
         _generate(_client(server), pdf)
-    assert info.value.reason == "http_401"
+    assert info.value.reason == "http_422: messages: bad shape"
     assert len(server.requests) == 1
+
+
+CREDIT = "Your credit balance is too low to access the Anthropic API."
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (400, CREDIT),
+        (400, "You have reached your specified API usage limits, which exceed your plan."),
+        (401, "invalid x-api-key"),
+        (402, "billing problem"),
+        (403, "Your API key does not have permission"),
+        (404, "model: claude-nope"),
+    ],
+)
+def test_anthropic_a_provider_that_cannot_be_used_is_said_so(
+    pdf: Path, status: int, message: str
+) -> None:
+    server = Server(_err(status, message))
+    with pytest.raises(ProviderUnavailable) as info:
+        _generate(_client(server), pdf)
+    assert info.value.reason == str(info.value) == f"http_{status}: {message}"
+    assert len(server.requests) == 1
+    with pytest.raises(ProviderUnavailable):  # the size check is a request too
+        _client(server).fits_single_request(pdf, 2)
+
+
+def test_anthropic_the_message_is_short_and_never_holds_a_key(pdf: Path) -> None:
+    key = "sk-ant-api03-abcDEF_123456789"
+    server = Server(_err(401, f"bad key k3y-of-another-shape or {key}, Bearer {key}\n" + "x" * 500))
+    client = _client(server)
+    client._secret = "k3y-of-another-shape"
+    with pytest.raises(ProviderUnavailable) as info:
+        _generate(client, pdf)
+    reason = info.value.reason
+    assert "sk-ant" not in reason and "k3y" not in reason and "\n" not in reason
+    assert reason.startswith("http_401: bad key [hidden]") and len(reason) <= 220
+
+
+def test_anthropic_an_error_that_is_not_json_keeps_its_text(pdf: Path) -> None:
+    server = Server(httpx2.Response(503, text="<h1>Bad\ngateway</h1>"))
+    with pytest.raises(ProviderBusy, match="Bad gateway"):
+        _generate(_client(server), pdf)
+
+
+def test_a_connect_that_times_out_is_the_provider_not_the_document(pdf: Path) -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectTimeout("no route", request=request)
+
+    sdk = anthropic.Anthropic(
+        api_key="k",
+        max_retries=0,
+        http_client=httpx2.Client(transport=httpx2.MockTransport(unreachable)),
+    )
+    client = AnthropicClient(Settings(_env_file=None), sdk_client=sdk)
+    client._wait = wait_none()
+    with pytest.raises(ProviderBusy, match="^connection: "):
+        _generate(client, pdf)
+
+
+def test_a_nul_character_in_the_answer_is_dropped(pdf: Path) -> None:
+    """Postgres cannot store one: the save would fail, and the call be paid for three times."""
+    text = json.dumps({**GOOD, "headline": "XYZ\x00 raises \\u0000 $25m"})
+    assert "\\u0000" in text
+    result = _generate(_client(Server(_ok(text))), pdf)
+    assert result.parsed.headline == "XYZ raises \\u0000 $25m"  # that one is plain text
 
 
 def test_anthropic_invalid_json_raises_schema_error(pdf: Path) -> None:
@@ -200,6 +268,14 @@ def test_fits_uses_token_count_and_context_headroom(pdf: Path, tokens: int, expe
     assert str(server.requests[0].url).endswith("/messages/count_tokens")
 
 
+@pytest.mark.parametrize(
+    ("status", "message"), [(413, "request_too_large"), (400, "prompt is too long: 1200000 tokens")]
+)
+def test_too_large_to_count_does_not_fit(pdf: Path, status: int, message: str) -> None:
+    client = _client(Server(_err(status, message)))
+    assert client.fits_single_request(pdf, 2) is False
+
+
 def test_anthropic_timeout_is_transient_and_not_retried(pdf: Path) -> None:
     calls: list[int] = []
 
@@ -232,7 +308,7 @@ def test_anthropic_refusal_says_what_the_call_used(pdf: Path) -> None:
 
 def test_anthropic_error_without_an_answer_used_nothing(pdf: Path) -> None:
     with pytest.raises(PermanentLLMError) as info:
-        _generate(_client(Server(_err(401))), pdf)
+        _generate(_client(Server(_err(422))), pdf)
     assert info.value.call is None
 
 

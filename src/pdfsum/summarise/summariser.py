@@ -26,6 +26,8 @@ from pdfsum.llm.base import (
     LLMResult,
     PdfInput,
     PermanentLLMError,
+    ProviderBusy,
+    ProviderUnavailable,
     SchemaError,
     T,
     TransientLLMError,
@@ -78,6 +80,12 @@ class _TooLarge(Exception):
 
 class _GivenUp(Exception):
     """Internal: another section failed, or the summary was interrupted: this one makes no call."""
+
+
+def _not_the_provider(error: BaseException) -> int:
+    if isinstance(error, ProviderUnavailable):
+        return 0
+    return 1 if isinstance(error, ProviderBusy) else 2
 
 
 def _call_name(
@@ -246,7 +254,7 @@ class _Ctx:
                     f"{prompt}\n\nYour previous answer was not valid: {exc.error}\n"
                     "Return only JSON that matches the schema."
                 )
-            except (TransientLLMError, PermanentLLMError) as exc:
+            except (TransientLLMError, PermanentLLMError, ProviderUnavailable) as exc:
                 used = exc.call if isinstance(exc, PermanentLLMError) else None
                 error_type = type(exc).__name__
                 generation.fail(str(exc), error_type, call=used, cost_usd=self._cost(used))
@@ -358,17 +366,19 @@ class _Ctx:
                 records.extend(calls)
 
         too_large = False
-        first_error: BaseException | None = None
+        errors: list[BaseException] = []
         notes: list[SectionNotes] = []
         for parsed, error in outcomes:
             if isinstance(error, PermanentLLMError) and error.reason == "too_large":
                 too_large = True
-            elif error is not None and first_error is None:
-                first_error = error
+            elif error is not None:
+                errors.append(error)
             if parsed is not None:
                 notes.append(parsed)
-        if first_error is not None:
-            raise first_error
+        if errors:
+            # Trouble with the provider first: it decides whether the attempt counts and whether
+            # the worker waits. Else the first section's.
+            raise min(errors, key=_not_the_provider)
         if too_large:
             raise _TooLarge
         return notes
