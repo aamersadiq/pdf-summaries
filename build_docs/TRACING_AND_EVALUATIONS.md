@@ -202,7 +202,7 @@ Code: `src/pdfsum/tracing/` (`tracer.py` is the interface and the do-nothing tra
 These run inside the worker after every summary. They're plain code: fast, free and repeatable.
 
 **Format** (code: `check_format` in `src/pdfsum/checks/checks.py`)
-- `headline` is not empty and is at most 120 characters.
+- `headline` is not empty and is at most 120 characters. Models count characters badly: with prompt `v1`, 4 of 33 Claude headlines had 121 to 131. Prompt `v2` asks for about 12 words and at most 15; the check itself is unchanged.
 - There are 3–6 `key_points`.
 - There are at most 6 `key_figures`, and each one's page is between 1 and the page count.
 - Documents up to `LONG_DOC_PAGES` (20) have no `sections` (the summariser also empties them and logs `sections_dropped`; the check still flags any that remain). Longer ones have 3–7 sections, each with 2–5 points.

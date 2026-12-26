@@ -189,22 +189,23 @@ def test_long_doc_flag_passed_in_prompt(n_pages: int, expected: str) -> None:
     assert f"has {n_pages} pages" in fake.calls[0].prompt
 
 
+@pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("name", ["summarise", "section", "combine"])
-def test_every_template_placeholder_is_filled(name: str) -> None:
-    template = load_prompt(name, "v1", PROMPTS)
+def test_every_template_placeholder_is_filled(name: str, version: str) -> None:
+    template = load_prompt(name, version, PROMPTS)
     assert re.findall(r"{[a-z_]+}", template), "template has placeholders"
     n = 60
     if name == "section":
         fake = FakeLLMClient([notes(1, 10), notes(11, 12), summary()], max_pages=10)
-        summarise_document(PDF, 12, fake, "m", make_settings())
+        summarise_document(PDF, 12, fake, "m", make_settings(prompt_version=version))
         prompt = fake.calls[0].prompt
     elif name == "combine":
         fake = FakeLLMClient([notes(1, 10), notes(11, 12), summary()], max_pages=10)
-        summarise_document(PDF, 12, fake, "m", make_settings())
+        summarise_document(PDF, 12, fake, "m", make_settings(prompt_version=version))
         prompt = fake.calls[-1].prompt
     else:
         fake = FakeLLMClient([summary()])
-        summarise_document(PDF, n, fake, "m", make_settings())
+        summarise_document(PDF, n, fake, "m", make_settings(prompt_version=version))
         prompt = fake.calls[0].prompt
     # no template placeholder is left; JSON braces from the notes are not placeholders
     assert not re.findall(r"{(?:page_count|long_doc|first_page|last_page)}", prompt)
