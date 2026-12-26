@@ -46,13 +46,34 @@ _OTHER_UNIT = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+# Item numbers, as in ASX's Appendix 5B. They look like amounts under a heading unit.
+_GAP = r"[^\S\n]"
+_ITEM = r"\d{1,2}(?:\.\d{1,2})*(?!\d|[.,]\d)(?:\([a-z]\))*"
+_ALSO = (
+    rf"{_GAP}*(?:(?:,|\+|&|and\b|or\b|to\b){_GAP}*(?:items?{_GAP}+)?{_ITEM}"
+    rf"|[-\u2013]{_GAP}*(?=\d\.\d){_ITEM})"
+)
+_ITEM_NUMBER = re.compile(
+    rf"""
+    # At the start of a line and followed by words: "5.1 Bank", "8. Estimated", "8.2 (Payments".
+    ^(?:{_GAP}|\))*{_ITEM}[.)]?{_GAP}+(?:[-\u2013\u2014]{_GAP}+)?\(?(?=[^\W\d_])
+    # Later in a line only as "1.2 Payments": one digit, a point and a capital. "89.2 Costs" stays.
+  | (?<=\s)[1-9]\.\d{{1,2}}{_GAP}+\(?(?=(?-i:[A-Z]))
+    # "item 4.6", "items 8.1 to 8.3". "Significant items 12.5 8.1" is a row of amounts.
+  | \bitem{_GAP}+{_ITEM}(?:{_ALSO})*
+  | \bitems{_GAP}+{_ITEM}(?:{_ALSO})+
+    """,
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+)
+
 
 def table_values(text: str, figures: Sequence[Figure]) -> set[Decimal]:
     """The added readings of the ``figures`` found in one page's ``text``.
 
     A unit with a figure after it on its line belongs to that row: it covers the figures up to
     the next unit. A unit with none is a heading: it covers the later lines, up to the next line
-    with a money unit. Never call this with more than one page: a heading ends with its page.
+    with a money unit, but not item numbers ("5.1 Bank balances 15 9"). Never call this with
+    more than one page: a heading ends with its page.
     """
     values: set[Decimal] = set()
     heading: Decimal | None = None
@@ -65,11 +86,13 @@ def table_values(text: str, figures: Sequence[Figure]) -> set[Decimal]:
             if line.start() <= figure.start < line.end()
             and not any(_is_part_of(unit, figure) for unit in money)
         ]
+        items = list(_ITEM_NUMBER.finditer(text, line.start(), line.end()))
         for figure in row:
             before = [unit for unit in (*money, *others) if unit.end() <= figure.start]
             unit = max(before, key=lambda mark: mark.start(), default=None)
             if unit is None:
-                scale = heading if figure.bare and not money else None
+                is_item = any(item.start() <= figure.start < item.end() for item in items)
+                scale = heading if figure.bare and not money and not is_item else None
             else:
                 scale = _scale(unit) if figure.unscaled else None
             if scale is not None:

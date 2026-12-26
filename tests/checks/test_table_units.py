@@ -283,6 +283,90 @@ def test_a_row_with_its_own_unit_is_not_under_the_heading_unit() -> None:
     assert not _passes("Earnings of $11.5m", page)
 
 
+# --- item numbers under a heading unit (ruling R102) ----------------------------------------
+
+Q001_P5 = """$US\u2019000
+1. Cash flows from operating activities
+144 144 1.1 Receipts from customers
+1.2 Payments for
+ (c) production (60) (60)
+"""
+Q001_P8 = """8. Estimated cash available for future operating activities $US\u2019000
+8.2 (Payments for exploration & evaluation classified as investing
+activities) (item 2.1(d))
+8.6 Total available funding (item 8.4 + item 8.5) 260
+8.7 Estimated quarters of funding available (item 8.6 divided by
+item 8.3) 1.53
+ 8.8.1 Does the entity expect that it will continue
+"""
+
+
+@pytest.mark.parametrize(
+    "amount, lines",
+    [
+        ("$5.1k", "5.1 Bank balances 260 61"),
+        ("$8,000", "8. Estimated cash available"),
+        ("$8,000", "8 Estimated cash available"),
+        ("$8.2k", "8.2 (Payments for exploration"),
+        ("$7.1k", "7.1 - Relates to short terms loans"),
+        ("$8.8k", " 8.8.1 Does the entity expect"),
+        ("$13.5k", ")13.5 Proceeds from borrowings 380 380"),
+        ("$1.1k", "144 144 1.1 Receipts from customers"),
+        ("$1.2k", "1.1 Receipts from customers 1.2 Payments for (175) (175)"),
+        ("$4.6k", "quarter (should equal item 4.6 above)"),
+        ("$8.4k", "Total (item 8.4 + item 8.5) 65"),
+        ("$8.5k", "Total (item 8.4 + item 8.5) 65"),
+        ("$8.1k", "Sum of items 8.1 to 8.3"),
+        ("$8.3k", "Sum of items 8.1 to 8.3"),
+        ("$8.3k", "Sum of items 8.1-8.3"),
+        ("$6.2k", "shown in items 6.1 or 6.2, your report"),
+        ("$1,000", "associates included in item 1"),
+        ("$2.1k", "activities) (item 2.1(d))"),
+    ],
+)
+def test_an_item_number_is_not_money(amount: str, lines: str) -> None:
+    assert not _passes(f"Paid {amount}", f"$A\u2019000\n{lines}")
+
+
+@pytest.mark.parametrize(
+    "amount, lines",
+    [
+        ("$260k and $61k", "5.1 Bank balances 260 61"),
+        ("$380k", ")13.5 Proceeds from borrowings 380 380"),
+        ("$144k", "144 144 1.1 Receipts from customers"),
+        ("$65k", "8.6 Total available funding (item 8.4 + item 8.5) 65"),
+        ("$81,000", "associates included in item 1\n81"),
+        ("$5.1k and $4.9k", "5.1 4.9"),
+        ("$5.1k", "5.1"),
+        ("$45k", "5.4 Other 45"),
+        ("$12.5k and $8.1k", "Significant items 12.5 8.1"),  # no reference: a row of amounts
+        ("$4.2k and $3.9k", "Revenue 4.2 3.9 up on last year"),
+        ("$89.2k", "Revenue 89.2 Costs 51.4"),
+    ],
+)
+def test_the_amounts_beside_item_numbers_stay(amount: str, lines: str) -> None:
+    assert _passes(f"Received {amount}", f"$A\u2019000\n{lines}")
+
+
+def test_item_numbers_in_the_real_appendix_5b() -> None:
+    assert _passes("Receipts of $144k and production outflow of $60k", Q001_P5)
+    assert _passes("Funding of $260k", Q001_P8)
+    for amount in ("$1,000", "$1.1k", "$1.2k"):
+        assert not _passes(f"Paid {amount}", Q001_P5)
+    for amount in ("$8,000", "$2.1k", "$8.2k", "$8.4k", "$8.5k", "$8.6k", "$8.3k", "$8.8k"):
+        assert not _passes(f"Paid {amount}", Q001_P8)
+
+
+@pytest.mark.parametrize("line", ["65 Cash at bank", "Revenue 6.5 Costs 3.9"])
+def test_known_limit_an_amount_that_looks_like_an_item_number(line: str) -> None:
+    assert not _passes("Amounts of $65k", f"$A\u2019000\n{line}")
+    assert not _passes("Amounts of $6.5k", f"$A\u2019000\n{line}")
+
+
+def test_a_row_unit_is_not_changed_by_the_item_rule() -> None:
+    assert _passes("Revenue of $4.2m", "Revenue ($m) 4.2 Up on last year")
+
+
 # --- rule 4: which figures ---------------------------------------------------------------
 
 
@@ -397,7 +481,8 @@ def test_a_key_figure_counts_only_on_its_pages(page: int, status: str) -> None:
     [
         ("A loss of $15.0m", OFX),  # the "% change" column has no mark of its own
         ("Operating income of $3,000", XERO),  # a note number with a space before it
-        ("Paid $5.1k", US1_P7),  # an item number under a heading unit
+        ("Paid $3,000", US1_P5),  # "(3.months)" under a heading unit
+        ("Paid $60k", "Results $m\nRent $'000\nRepayable within 60 days"),
     ],
 )
 def test_known_limits_that_pass(point: str, page: str) -> None:
