@@ -118,6 +118,24 @@ buy now
 !the buy now pay later
 !its buy now, pay later
 !its buy now pay later
+!buy now, pay later product
+!buy now pay later product
+!buy now, pay later products
+!buy now pay later products
+!buy now, pay later provider
+!buy now pay later provider
+!buy now, pay later providers
+!buy now pay later providers
+!buy now, pay later platform
+!buy now pay later platform
+!buy now, pay later service
+!buy now pay later service
+!buy now, pay later services
+!buy now pay later services
+!buy now, pay later sector
+!buy now pay later sector
+!buy now, pay later volumes
+!buy now pay later volumes
 
 attractive
 compelling
