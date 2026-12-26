@@ -15,7 +15,7 @@
 - pytest, Testcontainers, Ruff and mypy.
 - Docker Compose.
 
-**Spec:** [build_docs/specs/2026-12-21-pdf-summaries-design.md](../specs/2026-12-21-pdf-summaries-design.md) and, for the local stack, [build_docs/specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-self-contained-stack-design.md) (amended 2026-12-22: Task 0.3 redone, Dockerfile moved to 0.3). Read with [ARCHITECTURE.md](../ARCHITECTURE.md), [TECH_STACK.md](../TECH_STACK.md) and [TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md).
+**Spec:** [build_docs/specs/2026-12-21-pdf-summaries-design.md](../specs/2026-12-21-pdf-summaries-design.md) and, for the local stack, [build_docs/specs/2026-12-22-self-contained-stack-design.md](../specs/2026-12-22-self-contained-stack-design.md) (amended 2026-12-22: Task 0.3 redone, Dockerfile moved to 0.3). Read with [ARCHITECTURE.md](../../docs/ARCHITECTURE.md), [TECH_STACK.md](../../docs/TECH_STACK.md) and [TRACING_AND_EVALUATIONS.md](../../docs/TRACING_AND_EVALUATIONS.md).
 
 ## Phases and gates
 

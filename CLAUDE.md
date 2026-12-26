@@ -2,16 +2,16 @@
 
 ## ⚠️ Keep STATE, STATUS and all living docs current at all costs
 
-- **At the start of every session:** read `build_docs/STATE.md` and `build_docs/STATUS.md` before doing anything else, and resume from STATE's "Next step". Read `build_docs/ARCHITECTURE.md` before changing anything about how the system is built.
+- **At the start of every session:** read `build_docs/STATE.md` and `build_docs/STATUS.md` before doing anything else, and resume from STATE's "Next step". Read `docs/ARCHITECTURE.md` before changing anything about how the system is built.
 - **`build_docs/STATUS.md`:** the build stage (Spec → Plan → Build → Test → Release). Update it the moment the stage changes or a stage's state changes.
 - **`build_docs/STATE.md`:** where our interaction stands. It records what the user decided, what Claude proposed, open questions, the next step, and a dated log.
 - **When to update STATE.md:**
   - after every user decision or answer;
   - after every completed step (a doc written, a task done, a commit);
   - before ending a turn in which anything changed.
-- **`build_docs/TRACING_AND_EVALUATIONS.md`:** update it in the same change as anything that alters traces, checks, judge prompts, scores, thresholds or the review flow.
-- **`build_docs/TECH_STACK.md`:** every technology in use and why. Update it in the same change that adds, swaps or upgrades a library, tool, service or model.
-- **`build_docs/ARCHITECTURE.md`:** how the system is built *right now* (components, stack, data model, config, interfaces, diagrams). Update it, and the diagrams in `build_docs/diagrams/`, in the same change as anything that alters the system: a new component, table, column, setting or interface. Code and ARCHITECTURE.md must never disagree.
+- **`docs/TRACING_AND_EVALUATIONS.md`:** update it in the same change as anything that alters traces, checks, judge prompts, scores, thresholds or the review flow.
+- **`docs/TECH_STACK.md`:** every technology in use and why. Update it in the same change that adds, swaps or upgrades a library, tool, service or model.
+- **`docs/ARCHITECTURE.md`:** how the system is built *right now* (components, stack, data model, config, interfaces, diagrams). Update it, and the diagrams in `build_docs/diagrams/`, in the same change as anything that alters the system: a new component, table, column, setting or interface. Code and ARCHITECTURE.md must never disagree.
 - **Update `Last updated` in every living doc you touch.**
 - Assume the session can end at any moment. If STATE.md isn't current, the next session starts blind. This rule takes priority over finishing the current step quickly.
 
@@ -34,10 +34,10 @@ See `build_docs/STATUS.md` (stage) and `build_docs/STATE.md` (where we are, next
 
 ## Documentation location
 
-All build documentation goes under `build_docs/`, **not** `docs/`:
-- `build_docs/ARCHITECTURE.md`: a living doc describing how the whole system is built now.
-- `build_docs/TECH_STACK.md`: a living list of every technology in use, marked decided or proposed.
-- `build_docs/TRACING_AND_EVALUATIONS.md`: a living doc covering tracing, Langfuse, the evaluation layers and gate, the score catalogue and human review.
+The three docs about how the app works live in `docs/` (user decision, 2026-12-26). All other build documentation goes under `build_docs/`:
+- `docs/ARCHITECTURE.md`: a living doc describing how the whole system is built now.
+- `docs/TECH_STACK.md`: a living list of every technology in use, marked decided or proposed.
+- `docs/TRACING_AND_EVALUATIONS.md`: a living doc covering tracing, Langfuse, the evaluation layers and gate, the score catalogue and human review.
 - `build_docs/diagrams/`: editable draw.io SVGs (`*.drawio.svg`). Use these for diagrams, never text sketches. Architecture diagrams follow the C4 model (level 1 context, level 2 containers, level 3 components). Put a plain "How to read the diagram" text under each diagram, so it can be understood from the text alone. Update that text (every copy) in the same change as the diagram.
 - Specs and designs (dated, one per piece of work; the why and the agreed behaviour): `build_docs/specs/YYYY-MM-DD-<topic>-design.md`. They link to ARCHITECTURE.md rather than repeating structure.
 - Implementation plans: `build_docs/plans/YYYY-MM-DD-<topic>-plan.md`

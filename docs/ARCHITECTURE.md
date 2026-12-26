@@ -1,9 +1,9 @@
 # PDF Summaries: Architecture
 
-How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `specs/`.
+How the system fits together **right now**. This is a living document: update it, and the diagrams, whenever the system changes. The reasons behind each piece of work live in the dated design docs in `build_docs/specs/`.
 
 Last updated: 2026-12-26
-Covers: v1 pipeline (design: [specs/2026-12-21-pdf-summaries-design.md](specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
+Covers: v1 pipeline (design: [build_docs/specs/2026-12-21-pdf-summaries-design.md](../build_docs/specs/2026-12-21-pdf-summaries-design.md)). The read-only API is planned, not built.
 
 ## 1. Overview
 
@@ -24,7 +24,7 @@ Dashed means later or local-only. Each box says its name, its type in [brackets]
 
 ### 1.1 Level 1: system context
 
-![C4 level 1: system context](diagrams/c4-1-context.drawio.svg)
+![C4 level 1: system context](../build_docs/diagrams/c4-1-context.drawio.svg)
 
 **How to read the diagram.**
 - **PDF Summaries** is the whole system, as one box.
@@ -37,9 +37,9 @@ Dashed means later or local-only. Each box says its name, its type in [brackets]
 
 ### 1.2 Level 2: containers
 
-![C4 level 2: containers](diagrams/c4-2-containers.drawio.svg)
+![C4 level 2: containers](../build_docs/diagrams/c4-2-containers.drawio.svg)
 
-**How to read the diagram.** The dashed boundary is our system. Everything inside it runs in one Docker Compose project. This is the self-contained stack from [specs/2026-12-22-self-contained-stack-design.md](specs/2026-12-22-self-contained-stack-design.md); §7 lists its services.
+**How to read the diagram.** The dashed boundary is our system. Everything inside it runs in one Docker Compose project. This is the self-contained stack from [build_docs/specs/2026-12-22-self-contained-stack-design.md](../build_docs/specs/2026-12-22-self-contained-stack-design.md); §7 lists its services.
 - **Worker:** the program that does the work. Every 30 seconds it looks in `input/`, then summarises, checks and files each new PDF.
 - **PDF folders:** where PDFs arrive (`input/`) and where they end up (`processed/` or `failed/`). They sit under one parent folder, `data/` by default (§6, `PDF_DATA_DIR`).
 - **Database (PostgreSQL):** the official record: each document, its summary and status, every model call, and every check result.
@@ -50,7 +50,7 @@ Dashed means later or local-only. Each box says its name, its type in [brackets]
 
 ### 1.3 Level 3: components of the pdfsum app
 
-![C4 level 3: components](diagrams/c4-3-components.drawio.svg)
+![C4 level 3: components](../build_docs/diagrams/c4-3-components.drawio.svg)
 
 **How to read the diagram.** The dashed boundary is the pdfsum app (the worker and the CLI share one codebase). Each light-blue box is a Python package under `src/pdfsum/`, named in [brackets].
 - **Worker loop:** the centre. On each scan it asks **Scanner and register** to find new, fully copied PDFs and record them. It then takes one waiting document at a time and runs the steps.
@@ -67,7 +67,7 @@ Dashed means later or local-only. Each box says its name, its type in [brackets]
 
 How one PDF moves through the system, with every decision point. It also marks what each step sends to Langfuse, and where the programmatic checks, the LLM judge and the human judge come in (details in the design, §6.1, and [TRACING_AND_EVALUATIONS.md](TRACING_AND_EVALUATIONS.md)):
 
-![Process flow](diagrams/process-flow.drawio.svg)
+![Process flow](../build_docs/diagrams/process-flow.drawio.svg)
 
 **How to read the diagram.**
 

@@ -5,7 +5,7 @@ How we see what the system did, how we judge whether its summaries are good, and
 Last updated: 2026-12-26
 Status: built. What is still open is in §8. Decisions made with the user are marked *(user)*.
 
-Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
+Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](../build_docs/specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
 ---
 
@@ -24,7 +24,7 @@ New to LLM systems? These are the terms this document uses.
 
 The process flow below marks where each kind of check happens and what each step sends to Langfuse:
 
-![Process flow with tracing and checks](diagrams/process-flow.drawio.svg)
+![Process flow with tracing and checks](../build_docs/diagrams/process-flow.drawio.svg)
 
 **How to read the diagram.**
 

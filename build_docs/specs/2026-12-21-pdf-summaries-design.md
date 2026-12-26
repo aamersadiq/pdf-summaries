@@ -66,7 +66,7 @@ The readers are people browsing announcements who want to know quickly what an a
 
 ## 6. Design
 
-This section covers how the pipeline **behaves**. How the system is built, and the current state of the parts this section names, is in [ARCHITECTURE.md](../ARCHITECTURE.md): components, tech stack, data model and statuses, tracing, configuration, operation and the later API. That document is kept current; this one records the design as agreed.
+This section covers how the pipeline **behaves**. How the system is built, and the current state of the parts this section names, is in [ARCHITECTURE.md](../../docs/ARCHITECTURE.md): components, tech stack, data model and statuses, tracing, configuration, operation and the later API. That document is kept current; this one records the design as agreed.
 
 ### 6.1 Processing flow
 
@@ -112,7 +112,7 @@ One PDF from arrival to done, with every decision point. The diagram also marks 
    - re-run: summarised again, as a new attempt with a new trace.
 10. **LLM judge** (purple, its own trace `judge-summary`, score `faithfulness`). It grades 5% of saved summaries chosen at random, plus every scanned PDF. Held summaries are sampled like published ones (the picture shows only the published path). It runs later, when no new PDF is waiting. A score of 3 or below unpublishes the summary and sends it to the human judge; if a person has already approved or rejected it, their decision stands.
 
-Every score is also saved in Postgres, which is the official record; Langfuse is where people look. A Langfuse outage never fails a document. Not shown: the offline test set, which must pass before any prompt or model change ([TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md) §3.4).
+Every score is also saved in Postgres, which is the official record; Langfuse is where people look. A Langfuse outage never fails a document. Not shown: the offline test set, which must pass before any prompt or model change ([TRACING_AND_EVALUATIONS.md](../../docs/TRACING_AND_EVALUATIONS.md) §3.4).
 
 The numbered steps below give the full rules behind each box.
 
@@ -179,7 +179,7 @@ Every failure records `last_error` (type and message) on the row. Failed files g
 
 ### 6.4 Evaluation
 
-> **Full detail is in [TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md)**: the checks, the judge, the test set, the gate thresholds, the score catalogue and the failure modes. Where the two differ, that document is the more detailed and current one.
+> **Full detail is in [TRACING_AND_EVALUATIONS.md](../../docs/TRACING_AND_EVALUATIONS.md)**: the checks, the judge, the test set, the gate thresholds, the score catalogue and the failure modes. Where the two differ, that document is the more detailed and current one.
 
 **Automatic checks: every summary, in production**
 1. **Format:** the JSON is valid against the schema, `key_points` has 3–6 items, and the headline is at most about 120 characters. Long documents have 3–7 sections of 2–5 points each; short documents have none. A summary marked unreadable fails if the PDF has text, and so does a web address, link or HTML tag that the PDF's text does not have (added 2026-12-26). The numbers and tone checks cover the section points too.
@@ -206,7 +206,7 @@ A failed check sets `needs_review=true`, records the reason in `review_reasons`,
 
 ### 6.5 Review of flagged summaries (decided by the user)
 
-> Full detail, including the reviewer's view, sync rules and edge cases, is in [TRACING_AND_EVALUATIONS.md](../TRACING_AND_EVALUATIONS.md) §4.
+> Full detail, including the reviewer's view, sync rules and edge cases, is in [TRACING_AND_EVALUATIONS.md](../../docs/TRACING_AND_EVALUATIONS.md) §4.
 
 A summary that fails any automatic check, or gets a judge faithfulness score of 3 or below, is **held back**: it is not published until a person approves it.
 

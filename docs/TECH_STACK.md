@@ -114,7 +114,7 @@ Last updated: 2026-12-26
 | Choice | Status |
 |---|---|
 | **uv on the developer's machine**, for quick lint and type checks and for unit tests | Optional alternative (Claude, 2026-12-22). Only Langfuse and the app database can be reached from there; Ollama is not published |
-| A **`test` compose service**, so anyone with only Docker runs the tests, lint and type checks with one command (`docker compose run --rm test`). The same command will run in CI later. Details: [stack design](specs/2026-12-22-self-contained-stack-design.md) §4.1 | **Decided** (user, 2026-12-22); built in Task 0.3 |
+| A **`test` compose service**, so anyone with only Docker runs the tests, lint and type checks with one command (`docker compose run --rm test`). The same command will run in CI later. Details: [stack design](../build_docs/specs/2026-12-22-self-contained-stack-design.md) §4.1 | **Decided** (user, 2026-12-22); built in Task 0.3 |
 | A **dev container** (`.devcontainer/`, a `dev` service in `compose.yaml`, VS Code launch configs): VS Code (Dev Containers extension) opens the project inside the stack's network, to run, test and debug with only Docker and VS Code installed. Chosen over publishing Postgres and Ollama to the host. | **Decided** (user, 2026-12-23); built in Task 1.7 |
 
 The developer's own Python version doesn't matter. For example, this machine has 3.14, and uv reads `.python-version` and uses 3.12.

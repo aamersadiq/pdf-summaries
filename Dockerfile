@@ -67,7 +67,7 @@ COPY .vscode/launch.json .vscode/settings.json ./.vscode/
 COPY README.md ./
 # The committed test-set files (the PDFs are excluded by .dockerignore).
 COPY evals ./evals
-COPY build_docs/ARCHITECTURE.md ./build_docs/
+COPY docs/ARCHITECTURE.md docs/TECH_STACK.md ./docs/
 RUN chown -R pdfsum:pdfsum /app
 USER pdfsum
 ENV MYPY_CACHE_DIR=/tmp/mypy_cache \

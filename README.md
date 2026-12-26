@@ -143,7 +143,7 @@ A placeholder from the fake summariser (`LLM_PROVIDER=fake`) cannot be approved,
 
 ## The test set
 
-30–50 real announcements with an answer key each (`facts.yaml`), used to pass or fail a prompt or model change ([TRACING_AND_EVALUATIONS.md](build_docs/TRACING_AND_EVALUATIONS.md) §3.4). The PDFs stay outside git, in `evals/dataset/` (or the folder `EVAL_DATA_DIR` names in `.env`). Git holds `evals/manifest.yaml` and `evals/cases/<case_id>/facts.yaml`.
+30–50 real announcements with an answer key each (`facts.yaml`), used to pass or fail a prompt or model change ([TRACING_AND_EVALUATIONS.md](docs/TRACING_AND_EVALUATIONS.md) §3.4). The PDFs stay outside git, in `evals/dataset/` (or the folder `EVAL_DATA_DIR` names in `.env`). Git holds `evals/manifest.yaml` and `evals/cases/<case_id>/facts.yaml`.
 
 The commands run in the one-shot `eval` service, which a plain `up` never starts.
 
@@ -188,7 +188,7 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker stop <name>
    ```
 
-   The calls that ended stay recorded, and the run shows as unfinished. `docker stop` gives it 30 seconds for that; the save itself normally takes less than one. If the database is down or hangs, the save gives up after at most about 16 seconds and the cost of the current case is printed instead ([details](build_docs/TRACING_AND_EVALUATIONS.md), §3.4).
+   The calls that ended stay recorded, and the run shows as unfinished. `docker stop` gives it 30 seconds for that; the save itself normally takes less than one. If the database is down or hangs, the save gives up after at most about 16 seconds and the cost of the current case is printed instead ([details](docs/TRACING_AND_EVALUATIONS.md), §3.4).
 
    > **Warning:** `docker compose stop` and `docker compose down` do not stop a run in progress. They stop the database under it while it goes on calling the model, so the cost of its current case is not recorded. Stop the run first.
 
@@ -198,7 +198,7 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
    docker compose run --rm eval rescore <run_id>
    ```
 
-   It uses the summaries and the judge's marks saved in that run, and makes a new run with its own report. The old run stays as it was. It is refused if the test set has changed since ([details](build_docs/TRACING_AND_EVALUATIONS.md), §3.4).
+   It uses the summaries and the judge's marks saved in that run, and makes a new run with its own report. The old run stays as it was. It is refused if the test set has changed since ([details](docs/TRACING_AND_EVALUATIONS.md), §3.4).
 
 6. **Accept a run** that passed. Later runs are compared with it:
 
@@ -278,4 +278,4 @@ The database tests use Testcontainers, so they need Docker but never touch the r
 
 ## Docs
 
-Build documentation is in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, `ARCHITECTURE.md` for how it is built, `TRACING_AND_EVALUATIONS.md` for how summaries are checked, `TECH_STACK.md`, and the specs and plans.
+How the app works is in [`docs/`](docs/): [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built, [TRACING_AND_EVALUATIONS.md](docs/TRACING_AND_EVALUATIONS.md) for how summaries are checked, and [TECH_STACK.md](docs/TECH_STACK.md). The build records are in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, the specs, the plans and the diagrams.

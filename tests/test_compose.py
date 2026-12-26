@@ -286,7 +286,7 @@ def test_documented_remove_everything_command_reaches_every_volume() -> None:
     So the one documented command names every profile: then the dev container,
     `dev-venv` and (with `COMPOSE_PROFILES` empty) `ollama-models` go too.
     """
-    for doc in (ROOT / "README.md", ROOT / "build_docs" / "ARCHITECTURE.md"):
+    for doc in (ROOT / "README.md", ROOT / "docs" / "ARCHITECTURE.md"):
         text = doc.read_text(encoding="utf-8")
         assert REMOVE_EVERYTHING in text, doc.name
         assert "`docker compose down -v --remove-orphans`" not in text, doc.name
@@ -301,8 +301,8 @@ def test_compose_dev_yaml_is_gone_and_nothing_references_it() -> None:
         "compose.langfuse.yaml",
         "Dockerfile",
         "README.md",
-        "build_docs/ARCHITECTURE.md",
-        "build_docs/TECH_STACK.md",
+        "docs/ARCHITECTURE.md",
+        "docs/TECH_STACK.md",
         ".devcontainer/devcontainer.json",
     ]
     for name in files:

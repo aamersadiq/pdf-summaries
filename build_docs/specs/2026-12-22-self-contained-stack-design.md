@@ -2,7 +2,7 @@
 
 Date: 2026-12-22
 Status: **Approved by the user (2026-12-22)**, including the designer's calls in §7
-Builds on: [2026-12-21-pdf-summaries-design.md](2026-12-21-pdf-summaries-design.md). How the system is built now: [ARCHITECTURE.md](../ARCHITECTURE.md), updated when this is built.
+Builds on: [2026-12-21-pdf-summaries-design.md](2026-12-21-pdf-summaries-design.md). How the system is built now: [ARCHITECTURE.md](../../docs/ARCHITECTURE.md), updated when this is built.
 
 ## 1. Intent
 

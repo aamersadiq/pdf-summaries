@@ -1,4 +1,4 @@
-"""Table definitions (SQLAlchemy Core). See build_docs/ARCHITECTURE.md section 4."""
+"""Table definitions (SQLAlchemy Core). See docs/ARCHITECTURE.md section 4."""
 
 import enum
 import uuid

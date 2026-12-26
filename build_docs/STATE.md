@@ -46,7 +46,7 @@ Last updated: 2026-12-26
 - **Low volume; a few minutes per summary is fine.** One worker, one document at a time. Answered 2026-12-21.
 - **Summary length scales with the document.** Up to 20 pages: headline, 3–6 points and key figures. Over 20 pages: the same, plus 3–7 sections of 2–5 points (design §6.3). Answered 2026-12-21.
 - The test set's "must include" facts are **drafted by the model**, then checked by a person.
-- Build docs live in `build_docs/` (specs in `specs/`, plans in `plans/`).
+- `ARCHITECTURE.md`, `TECH_STACK.md` and `TRACING_AND_EVALUATIONS.md` live in `docs/` (user, 2026-12-26). The other build docs live in `build_docs/` (specs in `specs/`, plans in `plans/`, diagrams in `diagrams/`).
 - `STATUS.md` and this `STATE.md` must be kept current.
 - **Local development uses Ollama with free models** (default model `lfm3-vl:2b-q4_K_M`, chosen by the user 2026-12-24, replacing `bonsai-2:9b`); production uses Claude. Answered 2026-12-21. Claude's calls: local model `qwen3.8:27b` (fits this machine's 31 GB RAM but is slow) or `bonsai-2:9b` (faster, lower quality); pages are sent to Ollama as images plus text, at most 10 per request; the eval gate counts only on Claude.
 - A living `TECH_STACK.md` lists all technology; keep it current.
@@ -260,3 +260,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **Merged into `main` on this computer** (user decision), 2,346 tests pass there. Next question to the user: hold scanned PDFs.
 - 2026-12-26: Found `main` on GitHub at f5dc531, pushed from VS Code on this computer 15 seconds after the merge; told the user. The history holds none of the secrets in `.env`.
 - 2026-12-26: User: scanned PDFs are not used; no change made. Next question: hosting.
+- 2026-12-26: Moved the three living docs from `build_docs/` to `docs/` at the user's request; links, `CLAUDE.md`, the README, the Docker test image and the tests follow. Older log lines, the plan's task lists and the Gate 6 log keep the old paths as history. The hosting question is still open.
