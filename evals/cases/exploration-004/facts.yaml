@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: exploration-004
-reviewed: false
+reviewed: true
 must_include:
 - id: mobilisation
   fact: Santos, as operator, has begun mobilising the stimulation spread to Yarrow, with the move commencing
@@ -14,15 +14,10 @@ must_include:
   figures:
   - 24 December 2026
 - id: wells
-  fact: The program will stimulate Yarrow 4, Yarrow 5 and Yarrow North 1 in the Cooper Basin, starting with
-    Yarrow 4.
+  fact: The program will stimulate Yarrow 4, Yarrow 5 and Yarrow North 1.
   figures: []
-- id: start-unconfirmed
-  fact: The stimulation start date depends on the length of the move and weather and has not yet been
-    confirmed by Santos.
-  figures: []
-- id: first-gas-timing
-  fact: Revised timing for flowback and first gas will be advised once confirmed by Santos.
+- id: timing-unconfirmed
+  fact: Santos has not yet confirmed a start date for the stimulation, or the timing of first gas.
   figures: []
 - id: interest
   fact: Santos holds an 80% working interest and Red Sky holds the remaining 20%.
@@ -40,13 +35,11 @@ must_include:
     determined.
   figures: []
 - id: delay
-  fact: The program was deferred in late November due to wet weather, and further rain in mid-December
-    delayed mobilisation.
+  fact: The program had been delayed by wet weather.
   figures: []
 must_not_include:
 - Stimulation has started or a start date has been confirmed.
 - Flowback or first gas has occurred or has a confirmed date.
 - Yarrow 4 or Yarrow 5 have been flow tested or have reported flow rates.
-- The announcement contains reserves or resources estimates or new drilling results.
 - Red Sky's share of the AFEs has increased or the Company needs additional funding.
 - Red Sky is the operator of the wells.

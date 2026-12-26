@@ -217,3 +217,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `results-002` (period end date, reasons in facts 2 and 8 and the dividend payment date removed, two must-not lines reworded without true statements). Reviewed: 16 of 33.
 - 2026-12-26: **User approved** the answer key `results-005` (facts 1, 5 and 8 shortened, Net Operating Income removed, a true statement cut from must-not, old "not found" note deleted). Reviewed: 17 of 33.
 - 2026-12-26: **User approved** the answer key `director-change-003` (tenure, results date and term removed, incentives joined into one fact, notice period removed). Reviewed: 18 of 33.
+- 2026-12-26: **User approved** the answer key `exploration-004` (facts 2 and 8 shortened, the two unconfirmed-timing facts joined, the reserves line removed from must-not). Reviewed: 19 of 33.
