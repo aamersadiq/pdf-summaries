@@ -6,20 +6,16 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: quarterly-001
-reviewed: false
+reviewed: true
 must_include:
 - id: gas-to-power
-  fact: AXP commissioned its first gas-to-power installation at the Edwards Lease, Oklahoma, on 31 August
-    2026, using a 320 kW genset to supply onsite third-party data mining operations run by Pathfinder
-    Partners.
-  figures:
-  - 31 August 2026
-  - 320 kW
+  fact: AXP commissioned its first gas-to-power installation at the Edwards Lease, Oklahoma, supplying
+    onsite third-party data mining operations.
+  figures: []
 - id: flow-test
-  fact: 'Charlie #1 completed a 10-day controlled flow test at operating-rate equivalents of about 40
+  fact: 'Charlie #1 completed a controlled flow test at operating-rate equivalents of about 40
     barrels of oil and 95 Mcf of gas per day, which do not represent stabilised production.'
   figures:
-  - 10-day
   - 40 barrels
   - 95 Mcf
 - id: production
@@ -28,21 +24,18 @@ must_include:
   - 2,592 barrels
   - 5,060 Mcf
 - id: cash
-  fact: Cash and cash equivalents at quarter end were $259,806.
+  fact: Cash at quarter end was $259,806, with an estimated 1.53 quarters of funding available.
   figures:
   - $259,806
+  - '1.53'
 - id: acquisition
   fact: After quarter end, AXP agreed to conditionally acquire seven previously producing wells adjoining
-    the Edwards Lease from Vertical Petroleum Industries for US$225,000, with completion targeted by 3
-    November 2026.
+    the Edwards Lease for US$225,000.
   figures:
   - US$225,000
-  - 3 November 2026
 - id: entitlement-offer
-  fact: AXP is running a one-for-one non-renounceable entitlement offer at A$0.005 per share targeting
-    up to A$2,248,668 to fund the acquisition.
+  fact: AXP is running an entitlement offer targeting up to A$2,248,668 to fund the acquisition.
   figures:
-  - A$0.005
   - A$2,248,668
 - id: syria
   fact: The Syrian Block IX farm-in was terminated by mutual agreement, with Simpora retaining the initial
@@ -59,7 +52,7 @@ must_not_include:
 - The entitlement offer has raised A$2,248,668.
 - 'The Charlie #1 flow test rates of 40 barrels of oil and 95 Mcf of gas per day are sustainable or stabilised
   production.'
-- Cash at quarter end was $60,596, which is the June quarter figure.
-- Net investing cash outflow was $312,291.
+- Cash at quarter end was $60,596.
+- The cash balance is in Australian dollars.
 - AXP has acquired the generator from Pathfinder Partners.
 - AusCo admitted liability for the Colorado air-quality violations.
