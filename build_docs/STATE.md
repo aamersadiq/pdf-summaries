@@ -244,3 +244,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **The user accepted the re-scored second run as the baseline** (`eval accept`, by Aamer Sadiq), and prompt `v2` is the default: `config.py`, `.env.example`, `.env`, ARCHITECTURE. Eight tests named `v1` as the default and were updated. All tests pass; worker updated and healthy, provider still `ollama`; the 21 documents are unchanged. **Waiting for the user:** Gate 5.
 - 2026-12-26: **Gate 5 approved by the user.** Phase 6 started.
 - 2026-12-26: Task 6.1 (status command, clean stop, database time limits) is being built. **User decision:** the tone check holds a summary for "buy" only when it reads as advice ("a buy", "buy rating", "should buy"), not for the plain word. To be built as part of Task 6.1b, after 6.1.
+- 2026-12-26: **User decision:** "sell" and "hold" follow the same rule as "buy" in the tone check: only advice wording holds a summary. "Buy-back" must not trigger it. Part of Task 6.1b.
