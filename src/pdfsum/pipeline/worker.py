@@ -276,6 +276,8 @@ class Worker:
         self._cutoff = Cutoff()
         self._reviews = ReviewSync(engine, self.tracer, self._beat_unless_stopping)
         self._next_sync: float | None = None  # None: at the first chance
+        # Documents whose PDF is gone and that the log has named: not again on every tick.
+        self._missing_files: set[UUID] = set()
 
     # --- the loop ---
 
@@ -288,7 +290,7 @@ class Worker:
         ):
             folder.mkdir(parents=True, exist_ok=True)
         with self.engine.connect() as conn:
-            return reconcile_paths(conn, self.settings)
+            return reconcile_paths(conn, self.settings, missing=self._missing_files)
 
     @contextmanager
     def _stop_in_time(self, stop: threading.Event) -> Iterator[None]:
@@ -376,7 +378,7 @@ class Worker:
         # claim_next failed (no announcement ID, lock expired at the attempt cap).
         if not self.stop.is_set():
             with self.engine.connect() as conn:
-                retry_moves(conn, self.settings)
+                retry_moves(conn, self.settings, missing=self._missing_files)
         self._sync_reviews()
         self._judge_one()
         return len(handled)
@@ -405,7 +407,7 @@ class Worker:
             self._process(claimed)
         with self.engine.connect() as conn:
             if not self.stop.is_set():
-                retry_moves(conn, self.settings)
+                retry_moves(conn, self.settings, missing=self._missing_files)
             with conn.begin():
                 row = repo.find_by_id(conn, document_id)
         assert row is not None

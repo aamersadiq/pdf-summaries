@@ -1,8 +1,15 @@
 """Startup reconcile: every crash window between "row committed" and "file moved" is repaired."""
 
+import errno
+import os
+import shutil
+import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import Engine, insert
@@ -14,8 +21,14 @@ from pdfsum.db.schema import documents
 from pdfsum.pipeline import reconcile as reconcile_module
 from pdfsum.pipeline import register as register_module
 from pdfsum.pipeline.files import sha256_file
-from pdfsum.pipeline.reconcile import reconcile_paths
+from pdfsum.pipeline.reconcile import (
+    complete_move,
+    finish_stranded_input,
+    reconcile_paths,
+    retry_moves,
+)
 from pdfsum.pipeline.register import RegisterOutcome, register_file
+from pdfsum.pipeline.worker import Worker, fake_summarise
 
 pytestmark = pytest.mark.integration
 
@@ -334,3 +347,151 @@ def test_reconcile_files_a_found_pdf_by_the_row_s_status(
     assert right.read_bytes() == b"pdf" and names(folders.input_dir) == []
     assert len(names(folders.processed_dir)) + len(names(folders.failed_dir)) == 1
     assert _reconcile(db, folders) == 0
+
+
+# --- another process is moving the same file ---
+
+
+def _filed_row(db: Engine, folders: Settings, content: bytes) -> tuple[uuid.UUID, Path, Path]:
+    """A saved row that names its final path; its PDF is still in input/."""
+    doc_id = uuid.uuid4()
+    src = folders.input_dir / "a.pdf"
+    src.write_bytes(content)
+    target = folders.processed_dir / f"{doc_id}_a.pdf"
+    _add(
+        db,
+        id=doc_id,
+        status="success",
+        asx_announcement_id="02791234",
+        file_path=str(target),
+        content_sha256=sha256_file(src),
+    )
+    return doc_id, src, target
+
+
+@contextmanager
+def _slow_copy_elsewhere(
+    db: Engine, doc_id: uuid.UUID, src: Path, dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[[], None]]:
+    """Another process copies the PDF between two mounts and is half way. Call the yielded
+    function to let it finish."""
+
+    def link(_src: Any, target: Any) -> None:
+        if Path(target).exists():
+            raise FileExistsError(errno.EEXIST, "exists")
+        raise OSError(errno.EXDEV, "cross-device")
+
+    half, go_on = threading.Event(), threading.Event()
+    copy = shutil.copyfileobj
+
+    def slow(r: Any, w: Any, n: int = 0) -> None:
+        w.write(r.read(10))
+        w.flush()
+        half.set()
+        assert go_on.wait(10)
+        copy(r, w)
+
+    def other() -> None:
+        with db.connect() as conn:
+            complete_move(conn, doc_id, src, dest)
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(shutil, "copyfileobj", slow)
+    thread = threading.Thread(target=other)
+    thread.start()
+
+    def finish() -> None:
+        go_on.set()
+        thread.join(10)
+        assert not thread.is_alive()
+
+    try:
+        assert half.wait(10)
+        yield finish
+    finally:
+        finish()
+
+
+@pytest.mark.parametrize("by", ["worker", "scan"])
+def test_a_copy_under_way_in_another_process_ends_with_the_right_path(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    doc_id, src, target = _filed_row(db, folders, b"x" * 1000)
+    with (
+        _slow_copy_elsewhere(db, doc_id, src, folders.processed_dir, monkeypatch) as finish,
+        db.connect() as conn,
+    ):
+        if by == "worker":
+            assert complete_move(conn, doc_id, src, folders.processed_dir) is None
+        else:
+            assert finish_stranded_input(conn, folders, src)
+        assert retry_moves(conn, folders, missing=set()) == 0  # the same tick: not done yet
+        assert doc_row(db, doc_id)["file_path"] == str(src)  # true for now
+        finish()
+        with capture_logs() as logs:
+            assert retry_moves(conn, folders, missing=set()) == 1  # the next tick
+    assert not src.exists() and target.read_bytes() == b"x" * 1000
+    assert [r["file_path"] for r in all_rows(db)] == [str(target)]
+    assert not [e for e in logs if e["log_level"] == "error"]
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["after hashing", "while hashing"])
+@pytest.mark.parametrize("by", ["worker", "scan"])
+def test_a_source_removed_while_it_is_compared(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch, by: str, partial: bool
+) -> None:
+    """The other process finishes at that very moment."""
+    doc_id, src, target = _filed_row(db, folders, b"x" * 1000)
+    target.write_bytes(b"x" * (500 if partial else 1000))
+    compare = reconcile_module._is_same_content
+
+    def finished_meanwhile(a: Path, b: Path) -> bool:
+        same = compare(a, b) if partial else False
+        target.write_bytes(b"x" * 1000)
+        src.unlink(missing_ok=True)
+        return same if partial else compare(a, b)
+
+    monkeypatch.setattr(reconcile_module, "_is_same_content", finished_meanwhile)
+    with db.connect() as conn, capture_logs() as logs:
+        if by == "worker":
+            assert complete_move(conn, doc_id, src, folders.processed_dir) == target
+        else:
+            assert finish_stranded_input(conn, folders, src)
+    assert doc_row(db, doc_id)["file_path"] == str(target)
+    assert events(logs, "move_already_made") and not events(logs, "move_blocked")
+
+
+@pytest.mark.parametrize("at_target", [None, b"other bytes"])
+def test_a_truly_missing_file_is_reported_once(
+    db: Engine, folders: Settings, at_target: bytes | None
+) -> None:
+    doc_id = uuid.uuid4()
+    gone = folders.input_dir / "a.pdf"
+    _add(db, id=doc_id, status="success", asx_announcement_id="1", file_path=str(gone))
+    if at_target is not None:
+        (folders.processed_dir / f"{doc_id}_a.pdf").write_bytes(at_target)
+    missing: set[uuid.UUID] = set()
+    with db.connect() as conn, capture_logs() as logs:
+        for _ in range(3):
+            assert retry_moves(conn, folders, missing=missing) == 0
+    (line,) = events(logs, "document_file_missing")
+    assert (line["document_id"], line["log_level"]) == (str(doc_id), "error")
+    assert doc_row(db, doc_id)["file_path"] == str(gone)
+
+    # The file is back: moved if the target is free, and no longer noted as missing.
+    gone.write_bytes(b"pdf")
+    with db.connect() as conn:
+        assert retry_moves(conn, folders, missing=missing) == (at_target is None)
+    assert missing == set()
+
+
+def test_a_missing_file_is_reported_once_at_start_and_not_by_the_ticks(
+    db: Engine, folders: Settings
+) -> None:
+    _add(db, status="success", asx_announcement_id="1", file_path=str(folders.input_dir / "a.pdf"))
+    worker = Worker(folders, db, fake_summarise)
+    with capture_logs() as logs:
+        worker.startup()
+        worker.tick()
+        worker.tick()
+    assert len(events(logs, "document_file_missing")) == 1

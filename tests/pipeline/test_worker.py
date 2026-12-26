@@ -482,7 +482,7 @@ def test_run_forever_reconciles_before_the_first_scan(
 ) -> None:
     order: list[str] = []
 
-    def reconcile(_conn: Any, _settings: Settings) -> int:
+    def reconcile(_conn: Any, _settings: Settings, **_kwargs: Any) -> int:
         order.append("reconcile")
         return 0
 

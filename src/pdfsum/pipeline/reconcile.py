@@ -17,6 +17,8 @@ worker starts, before the first scan, and repairs each such window
     left alone.
 (d) A move failed and the row was pointed back at the file in ``input/`` (a finished row in
     ``input/``). The move is retried here and on every tick; a failure is logged as an error.
+    If the move failed because another process was copying the same file, that process
+    finishes it and the next tick sets the row to the target.
 (e) A hard crash during the copy fallback of ``move_into`` left a partial file at the
     target. The move refuses to overwrite it; the error names both paths and the source is
     left in place, with the row pointing at it. An operator removes the partial file, and
@@ -76,14 +78,16 @@ def complete_move(conn: Connection, document_id: UUID, src: Path, dest_dir: Path
     try:
         return move_into(src, dest_dir, document_id)
     except OSError as exc:
-        if _moved_already(src, target):
-            log.info("move_already_made", document_id=str(document_id), target=str(target))
-            return target
         blocked = isinstance(exc, FileExistsError)
         if blocked and _is_same_content(src, target):
             # The copy fallback finished but the process died before removing the source.
             src.unlink(missing_ok=True)
             log.info("move_finished", document_id=str(document_id), target=str(target))
+            return target
+        # Asked last: the other process may have finished during the comparison. If it finishes
+        # after this, the row names a file that is gone, and ``retry_moves`` corrects it.
+        if _moved_already(src, target):
+            log.info("move_already_made", document_id=str(document_id), target=str(target))
             return target
         log.error(
             "move_blocked" if blocked else "move_failed",
@@ -122,6 +126,13 @@ def _is_same_content(a: Path, b: Path) -> bool:
         return False
 
 
+def _holds(path: Path, sha256: str) -> bool:
+    try:
+        return path.is_file() and sha256_file(path) == sha256
+    except OSError:
+        return False
+
+
 def move_recorded(conn: Connection, document_id: UUID, src: Path, dest_dir: Path) -> Path | None:
     """Record the target in the row, then move the file there (database first).
 
@@ -138,20 +149,43 @@ def move_recorded(conn: Connection, document_id: UUID, src: Path, dest_dir: Path
     return complete_move(conn, document_id, src, dest_dir)
 
 
-def retry_moves(conn: Connection, settings: Settings) -> int:
+def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | None = None) -> int:
     """(d) Finished rows whose file is still in ``input/``: move each file where it belongs.
 
     This also files rows that ``claim_next`` failed (``missing_announcement_id``,
-    ``lock_expired``), whose files were never moved. Returns the number moved.
+    ``lock_expired``), whose files were never moved.
+
+    A file that is gone from ``input/`` may have been moved by another process that was still
+    copying when this row was pointed back. If the target holds the document, the row is set to
+    it. If not, the file is missing: an error, logged once while its id is in ``missing``, which
+    the caller keeps between ticks. Without ``missing`` the caller reports missing files itself.
+    Returns the number of rows put right.
     """
     with conn.begin():
         rows = repo.terminal_rows_in_folder(conn, settings.input_dir)
     moved = 0
     for row in rows:
         src = Path(row.file_path)
+        dest = destination(settings, row.status)
         if not src.exists():
-            continue  # reported by reconcile_paths as missing
-        if move_recorded(conn, row.id, src, destination(settings, row.status)) is not None:
+            target = target_path(src, dest, row.id)
+            if _holds(target, row.content_sha256):
+                with conn.begin():
+                    repo.set_file_path(conn, row.id, target)
+                log.info("move_already_made", document_id=str(row.id), target=str(target))
+                moved += 1
+            elif missing is not None and row.id not in missing:
+                missing.add(row.id)
+                log.error(
+                    "document_file_missing",
+                    document_id=str(row.id),
+                    file_path=row.file_path,
+                    status=str(row.status),
+                )
+            continue
+        if missing is not None:
+            missing.discard(row.id)
+        if move_recorded(conn, row.id, src, dest) is not None:
             moved += 1
     return moved
 
@@ -200,6 +234,9 @@ def finish_stranded_input(
     for row in rows:
         target = Path(row.file_path)
         if not _is_same_content(path, target):
+            if _moved_already(path, target):  # another process was copying, and is done now
+                log.info("move_already_made", document_id=str(row.id), target=str(target))
+                return True
             log.error(
                 "move_blocked",
                 document_id=str(row.id),
@@ -228,7 +265,7 @@ def _search_other_folders(row: Row[Any], settings: Settings) -> Path | None:
     return None
 
 
-def _repair_missing(conn: Connection, settings: Settings) -> int:
+def _repair_missing(conn: Connection, settings: Settings, missing: set[UUID]) -> int:
     with conn.begin():
         rows = repo.all_file_rows(conn)
     named: set[str] = set()
@@ -242,6 +279,7 @@ def _repair_missing(conn: Connection, settings: Settings) -> int:
             continue
         found = _search_other_folders(row, settings)
         if found is None or str(found) in named:
+            missing.add(row.id)
             log.error(
                 "document_file_missing",
                 document_id=str(row.id),
@@ -328,15 +366,18 @@ def _orphan(conn: Connection, path: Path, *, delete_stale: bool) -> None:
     )
 
 
-def reconcile_paths(conn: Connection, settings: Settings) -> int:
+def reconcile_paths(
+    conn: Connection, settings: Settings, *, missing: set[UUID] | None = None
+) -> int:
     """Repair every row whose file is not where ``file_path`` says. Returns the number repaired.
 
     Runs at startup, before the first scan. One bad file is logged and skipped; it never
-    stops the rest. Rows whose file cannot be found anywhere are logged as errors.
+    stops the rest. Rows whose file cannot be found anywhere are logged as errors,
+    and their ids are added to ``missing``, so that ``retry_moves`` does not log them again.
     """
     repaired = retry_moves(conn, settings)
     repaired += _input_side(conn, settings)
-    repaired += _repair_missing(conn, settings)
+    repaired += _repair_missing(conn, settings, missing if missing is not None else set())
     _orphans(conn, settings)
     log.info("reconcile_done", repaired=repaired)
     return repaired
