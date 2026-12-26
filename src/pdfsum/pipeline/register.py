@@ -1,6 +1,5 @@
 """Register: decide what a new file is, record it, and file it away."""
 
-import contextlib
 import enum
 import uuid
 from pathlib import Path
@@ -14,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus
-from pdfsum.pipeline.files import move_into, sha256_file
+from pdfsum.pipeline.files import OtherContent, move_into, remove_copy, sha256_file
 from pdfsum.pipeline.ids import parse_announcement_id
 
 log = structlog.get_logger()
@@ -78,18 +77,20 @@ def register_file(conn: Connection, path: Path, settings: Settings) -> tuple[Reg
     else:
         raise RuntimeError(f"could not register {path.name}: kept losing races")
 
-    final_path = path
+    moved_to: Path | None = None
     if target is not None:
         try:
-            final_path = move_into(path, target, document_id)
+            moved_to = move_into(path, target, document_id, sha)
+        except OtherContent:
+            # Replaced since it was hashed. The new file stays for the next scan.
+            log.error("document_file_missing", document_id=str(document_id), file_path=str(path))
         except OSError:
             _restore_path(conn, document_id, path)
             raise
-    if old_path is not None and old_path != path:
-        # Safe: the old failed copy has the same SHA-256 as the new file, which
-        # is still in input/ and now recorded as pending. No content is lost.
-        with contextlib.suppress(FileNotFoundError):
-            old_path.unlink()
+    # The old failed copy goes only if it is one: the row may name a path in input/ where a
+    # different PDF is by now. The new file, now recorded as pending, must hold the content too.
+    if old_path is not None and old_path != path and not remove_copy(old_path, path, sha):
+        log.warning("old_copy_kept", document_id=str(document_id), file=str(old_path))
     if outcome is RegisterOutcome.ALREADY_REGISTERED:
         return outcome, document_id
     log.info(
@@ -97,7 +98,7 @@ def register_file(conn: Connection, path: Path, settings: Settings) -> tuple[Reg
         outcome=outcome.value,
         document_id=str(document_id),
         file=path.name,
-        moved_to=str(final_path) if target is not None else None,
+        moved_to=str(moved_to) if moved_to is not None else None,
         asx_announcement_id=parsed.asx_id,
         reason=parsed.reason,
     )
@@ -123,7 +124,10 @@ def _decide(
         # Already registered (a NEW or RETRY_RESET file stays in input/ and is seen
         # again on the next scan). Do nothing: no row, no move. A finished row with other
         # content is another document whose own file is gone: this file is new.
-        if known.status not in repo.TERMINAL or known.content_sha256 == sha:
+        # So is the PDF of a row that failed because it was gone: that row is retried.
+        if known.status not in repo.TERMINAL or (
+            known.content_sha256 == sha and not repo.waits_for_drop(known)
+        ):
             return RegisterOutcome.ALREADY_REGISTERED, known.id, None, None
     new_id = uuid.uuid4()
 

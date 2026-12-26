@@ -1,5 +1,6 @@
 """File helpers: hashing, spotting finished copies, and moving files."""
 
+import contextlib
 import errno
 import hashlib
 import os
@@ -82,37 +83,105 @@ def target_path(src: Path, dest_dir: Path, document_id: UUID) -> Path:
     return dest_dir / name
 
 
-def move_into(src: Path, dest_dir: Path, document_id: UUID) -> Path:
+class OtherContent(Exception):
+    """The file at a document's path is not that document: its SHA-256 is another one."""
+
+
+def holds(path: Path, sha256: str) -> bool:
+    """True if ``path`` is there and has this content. A file that cannot be read does not."""
+    try:
+        return path.is_file() and sha256_file(path) == sha256
+    except OSError:
+        return False
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    """Changes when a file is replaced or written to. (Not the inode: some bind mounts and shares
+    give a file a new one.)"""
+    st = path.stat()
+    return st.st_size, st.st_mtime_ns
+
+
+def remove_copy(path: Path, kept: Path, sha256: str) -> bool:
+    """Delete ``path`` only if it has this content and ``kept``, another file, has it too.
+
+    Returns True if ``path`` is gone afterwards, False if it was left alone. Every PDF the app
+    deletes goes through here or through ``move_into``.
+    """
+    try:
+        before = _stamp(path)
+        if not holds(kept, sha256) or sha256_file(path) != sha256:
+            return False
+        if os.path.samefile(path, kept) and path.stat().st_nlink < 2:
+            return False  # one file under two spellings of its name, not two copies
+        if _stamp(path) != before:
+            return False  # another file took its place while it was read
+        path.unlink()
+    except FileNotFoundError:
+        return not path.exists()
+    return True
+
+
+def place_new(src: Path, target: Path) -> bool:
+    """Give ``target`` the content of ``src``. Raises ``FileExistsError`` rather than overwrite.
+
+    Returns True if both are now names of one file (a hard link), False if it was copied.
+
+    A plain check-then-``rename`` is not safe because on Linux ``rename`` silently replaces an
+    existing file, and another process could create the target between the check and the rename.
+    ``os.link`` fails atomically if the target exists. If hard links are not possible (another
+    drive, or a share or bind mount that refuses them), the target is created with
+    ``open(..., "xb")``, which is also atomic and never overwrites, and fsynced.
+    """
+    try:
+        os.link(src, target)
+    except OSError as exc:
+        if isinstance(exc, FileExistsError) or exc.errno not in _NO_HARD_LINK_ERRNOS:
+            raise
+        _copy_into_place(src, target)
+        return False
+    return True
+
+
+def move_into(src: Path, dest_dir: Path, document_id: UUID, sha256: str) -> Path:
     """Move ``src`` to ``target_path(src, dest_dir, document_id)`` and return the new path.
 
-    Never overwrites: raises ``FileExistsError`` if a different file is already
-    at the target. A plain check-then-``rename`` is not safe because on Linux
-    ``rename`` silently replaces an existing file, and another process could
-    create the target between the check and the rename. ``os.link`` fails
-    atomically if the target exists, so we hard-link to the new name, then
-    remove the old one.
+    Never overwrites: raises ``FileExistsError`` if a different file is already at the target.
+    Never moves or deletes another document: raises ``OtherContent`` if ``src`` does not have
+    this SHA-256. People can replace a file in ``input/`` at any moment, so the target is
+    checked too, and ``src`` is removed only if it is still the file that was read. If another
+    one took its place, that one stays for the next scan.
 
     Safe to retry after a crash. If the process died between the link and the
     unlink, ``src`` and the target are the same file; the retry just removes
-    ``src`` and returns the target.
-
-    If hard links are not possible (another drive, or a share or bind mount
-    that refuses them), we create the target with ``open(..., "xb")``, which
-    is also atomic and never overwrites, copy into it, and fsync it before
-    removing ``src``, so a power cut cannot lose the file.
+    ``src`` and returns the target. A copy is fsynced before ``src`` is removed,
+    so a power cut cannot lose the file.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = target_path(src, dest_dir, document_id)
+    before = _stamp(src)
+    if sha256_file(src) != sha256:
+        raise OtherContent(f"another document is at {src}")
     try:
-        os.link(src, target)
+        linked = place_new(src, target)
     except FileExistsError:
         if not os.path.samefile(src, target):
             raise
-    except OSError as exc:
-        if exc.errno not in _NO_HARD_LINK_ERRNOS:
-            raise
-        _copy_into_place(src, target)
-    src.unlink()
+        linked = True
+    placed = sha256_file(target)
+    if placed != sha256:  # replaced after it was read
+        if not linked:
+            target.unlink()  # our own copy, made a moment ago under a name that was free
+        elif not remove_copy(target, src, placed):  # it may be the last one: a person must look
+            log.error("other_pdf_at_target", file=str(target))
+        raise OtherContent(f"another document is at {src}")
+    try:
+        if _stamp(src) == before:
+            src.unlink()
+        else:
+            log.warning("source_replaced", file=str(src), moved_to=str(target))
+    except FileNotFoundError:
+        pass  # another process has removed it: the document is at the target
     return target
 
 
@@ -127,7 +196,8 @@ def _copy_into_place(src: Path, target: Path) -> None:
             w.close()
             target.unlink(missing_ok=True)  # never leave a partial file behind
             raise
-    shutil.copystat(src, target)
+    with contextlib.suppress(OSError):  # times and mode only; some mounts refuse to set them
+        shutil.copystat(src, target)
     _fsync_dir(target.parent)
 
 

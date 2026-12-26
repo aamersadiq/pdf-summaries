@@ -29,6 +29,7 @@ from pdfsum.evals.commands import eval_app
 from pdfsum.evals.interrupt import signal_handlers
 from pdfsum.evals.judge_call import shorten
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
+from pdfsum.init_env import EnvChanged
 from pdfsum.init_env import init_env as write_env
 from pdfsum.logging import configure_logging
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
@@ -66,7 +67,11 @@ def init_env(
     if not example.exists():
         typer.echo(f"Cannot find {example}.", err=True)
         raise typer.Exit(1)
-    result = write_env(path, example)
+    try:
+        result = write_env(path, example)
+    except EnvChanged as exc:
+        typer.echo(f"{exc} Run the command again.", err=True)
+        raise typer.Exit(1) from exc
     values = result.values
     typer.echo(f"Wrote {path}.")
     typer.echo(f"Langfuse: http://localhost:{values.get('LANGFUSE_WEB_PORT', '3000')}")
@@ -205,6 +210,8 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
         return "No document has that id."
     if row.status != DocStatus.failed:
         return f"The document is {row.status}. Only failed documents can be retried."
+    if repo.waits_for_drop(row) and not Path(row.file_path).exists():
+        return f"Its own PDF is gone ({row.last_error}). Drop it into input/ again."
     if row.asx_announcement_id is None:
         return (
             f"The document has no announcement ID ({row.last_error}). "

@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from pdfsum import init_env as init_env_module
 from pdfsum.cli import app
-from pdfsum.init_env import SECRET_KEYS
+from pdfsum.init_env import SECRET_KEYS, EnvChanged, init_env
 
 ENV_EXAMPLE = Path(__file__).parent.parent / ".env.example"
 runner = CliRunner()
@@ -143,3 +143,21 @@ def test_init_env_leaves_postgres_host_port_empty_so_compose_uses_its_default(
 ) -> None:
     runner.invoke(app, ["init-env", "--path", str(env_path)])
     assert _values(env_path)["POSTGRES_HOST_PORT"] == ""
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_init_env_never_overwrites_a_file_that_was_edited_meanwhile(
+    env_path: Path, monkeypatch: pytest.MonkeyPatch, exists: bool
+) -> None:
+    if exists:
+        env_path.write_text("A=1\n", encoding="utf-8")
+    app_ids = init_env_module._app_ids
+
+    def edited(folder: Path) -> dict[str, str]:
+        env_path.write_text("MINE=1\n", encoding="utf-8")
+        return app_ids(folder)
+
+    monkeypatch.setattr(init_env_module, "_app_ids", edited)
+    with pytest.raises(EnvChanged):
+        init_env(env_path, env_path.with_name(".env.example"))
+    assert env_path.read_text(encoding="utf-8") == "MINE=1\n"

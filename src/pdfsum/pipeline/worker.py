@@ -67,8 +67,6 @@ from pdfsum.tracing.tracer import (
 
 log = structlog.get_logger()
 
-FILE_MISSING = "file_missing"
-FILE_CHANGED = "file_changed"
 TOO_MANY_PAGES = "too_many_pages"
 # The idle wait wakes this often to touch the heartbeat (and to notice a stop sooner).
 _BEAT_SECONDS = 5.0
@@ -239,7 +237,11 @@ def make_summarise(settings: Settings) -> SummariseFn:
 def clear_heartbeat(settings: Settings) -> None:
     """Remove the heartbeat file, so the healthcheck fails until the loop beats again."""
     try:
-        settings.heartbeat_file.unlink(missing_ok=True)
+        if settings.heartbeat_file.stat().st_size:  # the worker only ever makes an empty one
+            raise OSError("not a heartbeat file: it is not empty")
+        settings.heartbeat_file.unlink()
+    except FileNotFoundError:
+        pass
     except OSError as exc:
         log.warning("heartbeat_clear_failed", file=str(settings.heartbeat_file), error=str(exc))
 
@@ -477,7 +479,10 @@ class Worker:
                         continue  # a pending file waits in input/; the claim checks its hash
                     if rows:  # finished: is this its file (a failed move), or a different PDF?
                         sha = sha256_file(path)
-                        if any(row.content_sha256 == sha for row in rows):
+                        if any(
+                            row.content_sha256 == sha and not repo.waits_for_drop(row)
+                            for row in rows
+                        ):
                             continue  # ``retry_moves`` files it
                     if finish_stranded_input(conn, self.settings, path):
                         continue
@@ -563,12 +568,11 @@ class Worker:
         self._trace_claim(claimed, trace)
         try:
             if sha256_file(path) != claimed.content_sha256:
-                # Swapped after it was registered. The scan registers the PDF that is there now.
-                self._fail(claimed, trace, FILE_CHANGED, permanent=True)
+                self._fail(claimed, trace, repo.FILE_CHANGED, permanent=False)
                 return
             n_pages = page_count(path)
         except FileNotFoundError:
-            self._fail(claimed, trace, FILE_MISSING, permanent=True)
+            self._fail(claimed, trace, repo.FILE_MISSING, permanent=True)
             return
         except PdfUnreadable as exc:
             self._fail(claimed, trace, exc.reason, permanent=True)
@@ -629,7 +633,7 @@ class Worker:
                 saved = self._run_checks(self.summarise, path, n_pages, saved, step)
         if self._was_swapped(claimed):  # the summary may be about the other PDF
             self._record_calls(claimed, saved)
-            self._fail(claimed, trace, FILE_CHANGED, permanent=True)
+            self._fail(claimed, trace, repo.FILE_CHANGED, permanent=False)
             return
         self._save_and_file(claimed, trace, path, n_pages, saved)
 
@@ -958,9 +962,18 @@ class Worker:
         return UUID(str(original.id))
 
     def _fail(self, claimed: Claimed, trace: TraceHandle, error: str, *, permanent: bool) -> None:
-        """The attempt gave no summary: end it. Its calls are recorded already."""
+        """The attempt gave no summary: end it. Its calls are recorded already.
+
+        If another PDF is at the document's path, that is the reason, whatever ``error`` says,
+        and trying again is no use. The row then gives up its announcement ID: its content was
+        never a finished document (often a copy that stalled half way), and the scan registers
+        the PDF that is there now.
+        """
+        swapped = self._was_swapped(claimed)
+        if swapped:
+            error, permanent = f"{repo.FILE_CHANGED}: {claimed.asx_id}", True
         try:
-            self._end_attempt(claimed, trace, error, permanent=permanent)
+            self._end_attempt(claimed, trace, error, permanent=permanent, release_id=swapped)
         except LostClaim:
             log.warning("claim_lost", stage="fail")
             trace.finish("claim_lost", error="another worker reclaimed the document")
@@ -973,6 +986,7 @@ class Worker:
         *,
         permanent: bool,
         calls: Sequence[CallRecord] = (),
+        release_id: bool = False,
     ) -> None:
         """Count the failed attempt, or give the document back if a stop cut the attempt short.
 
@@ -1000,6 +1014,7 @@ class Worker:
                         self.settings.max_attempts,
                         permanent,
                         claimed_attempts=claimed.attempts,
+                        release_id=release_id,
                     )
                 if calls:
                     try:

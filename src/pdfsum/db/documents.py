@@ -22,6 +22,17 @@ log = structlog.get_logger()
 _LIVE = (DocStatus.success, DocStatus.pending, DocStatus.processing)
 # A row whose journey is over: its file belongs in processed/ or failed/.
 TERMINAL = (DocStatus.success, DocStatus.failed, DocStatus.duplicate)
+# ``last_error`` of a row whose own PDF was not there when it was needed.
+FILE_MISSING = "file_missing"
+FILE_CHANGED = "file_changed"  # another PDF was at its path; ": <announcement ID it gave up>"
+
+
+def waits_for_drop(row: Row[Any]) -> bool:
+    """True for a row that failed because its PDF was gone or swapped. If that PDF turns up in
+    ``input/`` again, it is a new drop to retry, not a file to put away."""
+    return row.status == DocStatus.failed and (row.last_error or "").startswith(
+        (FILE_MISSING, FILE_CHANGED)
+    )
 
 
 def find_by_file_path(conn: Connection, file_path: Path) -> list[Row[Any]]:
@@ -378,11 +389,14 @@ def record_failed_attempt(
     permanent: bool,
     *,
     claimed_attempts: int,
+    release_id: bool = False,
 ) -> Literal["pending", "failed"]:
     """Record a failed attempt. Returns the new status.
 
     ``failed`` if permanent or the attempts have reached ``max_attempts``, else ``pending``
-    (the row will be claimed again). For ``failed``, ``completed_at`` is the time it failed. Raises
+    (the row will be claimed again). ``release_id`` (only with ``permanent``) gives up the
+    announcement ID, so another document can have it. For ``failed``, ``completed_at`` is the
+    time it failed. Raises
     ``LostClaim`` if the row is not ``processing`` or its ``attempts`` differ from
     ``claimed_attempts`` (it was reclaimed); the row is unchanged.
     """
@@ -402,6 +416,7 @@ def record_failed_attempt(
             last_error=error,
             locked_until=None,
             completed_at=case((final, func.now()), else_=None),
+            **({"asx_announcement_id": None} if release_id else {}),
         )
         .returning(documents.c.status)
     )

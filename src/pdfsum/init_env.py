@@ -59,10 +59,15 @@ class InitResult:
     values: dict[str, str] = field(default_factory=dict)
 
 
+class EnvChanged(Exception):
+    """Somebody else wrote the file while it was being completed."""
+
+
 def init_env(path: Path, example: Path) -> InitResult:
     """Create or complete `path` from `example`. A value that is already set is never changed."""
     source = path if path.exists() else example
-    lines = source.read_text(encoding="utf-8").splitlines()
+    text = source.read_text(encoding="utf-8")
+    lines = text.splitlines()
     present = {line.partition("=")[0] for line in lines if "=" in line}
     # A key that an older .env lacks is added from the example, so upgrades keep working.
     if source is path:
@@ -86,6 +91,9 @@ def init_env(path: Path, example: Path) -> InitResult:
             line = f"{key}={value}"
         out.append(line)
 
+    now = path.read_text(encoding="utf-8") if path.exists() else None
+    if now != (text if source is path else None):
+        raise EnvChanged(f"{path} was changed meanwhile and is left as it is.")
     _write_private(path, "\n".join(out) + "\n")
     return result
 

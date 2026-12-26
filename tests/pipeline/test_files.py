@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -6,7 +7,16 @@ from uuid import uuid4
 import pytest
 from structlog.testing import capture_logs
 
-from pdfsum.pipeline.files import StabilityTracker, move_into, sha256_file, target_path
+from pdfsum.pipeline import files as files_module
+from pdfsum.pipeline.files import (
+    OtherContent,
+    StabilityTracker,
+    move_into,
+    place_new,
+    remove_copy,
+    sha256_file,
+    target_path,
+)
 
 
 def test_sha256_known_value(tmp_path: Path) -> None:
@@ -98,7 +108,7 @@ def test_move_into_prefixes_id(tmp_path: Path) -> None:
     dest = tmp_path / "processed"
     dest.mkdir()
     doc_id = uuid4()
-    new = move_into(src, dest, doc_id)
+    new = move_into(src, dest, doc_id, sha256_file(src))
     assert new == dest / f"{doc_id}_a.pdf"
     assert new.read_bytes() == b"data"
     assert not src.exists()
@@ -107,7 +117,7 @@ def test_move_into_prefixes_id(tmp_path: Path) -> None:
 def test_move_into_creates_missing_dest_dir(tmp_path: Path) -> None:
     src = tmp_path / "a.pdf"
     src.write_bytes(b"data")
-    new = move_into(src, tmp_path / "failed", uuid4())
+    new = move_into(src, tmp_path / "failed", uuid4(), sha256_file(src))
     assert new.exists()
 
 
@@ -120,7 +130,7 @@ def test_move_into_refuses_overwrite(tmp_path: Path) -> None:
     existing = dest / f"{doc_id}_a.pdf"
     existing.write_bytes(b"old")
     with pytest.raises(FileExistsError):
-        move_into(src, dest, doc_id)
+        move_into(src, dest, doc_id, sha256_file(src))
     assert existing.read_bytes() == b"old"
     assert src.read_bytes() == b"new"
 
@@ -133,7 +143,7 @@ def test_move_into_retry_after_crash_between_link_and_unlink(tmp_path: Path) -> 
     doc_id = uuid4()
     target = dest / f"{doc_id}_a.pdf"
     os.link(src, target)  # the state a crash leaves behind
-    assert move_into(src, dest, doc_id) == target
+    assert move_into(src, dest, doc_id, sha256_file(src)) == target
     assert not src.exists()
     assert target.read_bytes() == b"data"
 
@@ -150,7 +160,7 @@ def test_move_into_falls_back_to_copy(
     src.write_bytes(b"data")
     dest = tmp_path / "processed"
     doc_id = uuid4()
-    new = move_into(src, dest, doc_id)
+    new = move_into(src, dest, doc_id, sha256_file(src))
     assert new.read_bytes() == b"data"
     assert not src.exists()
     assert [p.name for p in dest.iterdir()] == [new.name]
@@ -172,7 +182,7 @@ def test_fallback_refuses_overwrite_and_keeps_src(
     existing = dest / f"{doc_id}_a.pdf"
     existing.write_bytes(b"old")
     with pytest.raises(FileExistsError):
-        move_into(src, dest, doc_id)
+        move_into(src, dest, doc_id, sha256_file(src))
     assert existing.read_bytes() == b"old"
     assert src.read_bytes() == b"new"
     assert [p.name for p in dest.iterdir()] == [existing.name]
@@ -188,7 +198,7 @@ def test_unrelated_oserror_is_not_swallowed(
     src = tmp_path / "a.pdf"
     src.write_bytes(b"data")
     with pytest.raises(OSError, match="denied"):
-        move_into(src, tmp_path / "processed", uuid4())
+        move_into(src, tmp_path / "processed", uuid4(), sha256_file(src))
     assert src.exists()
 
 
@@ -244,6 +254,108 @@ def test_move_into_does_not_prefix_twice(tmp_path: Path) -> None:
     failed.mkdir()
     src = failed / f"{doc_id}_a.pdf"
     src.write_bytes(b"data")
-    new = move_into(src, tmp_path / "processed", doc_id)
+    new = move_into(src, tmp_path / "processed", doc_id, sha256_file(src))
     assert new == tmp_path / "processed" / f"{doc_id}_a.pdf"
     assert new.read_bytes() == b"data"
+
+
+# --- nothing is deleted or overwritten without proof that it is the right file ---
+
+OWN = hashlib.sha256(b"own").hexdigest()
+LINKS = pytest.mark.parametrize("links", [True, False], ids=["hard link", "copy"])
+
+
+def _refuse_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_link(*_a: object, **_k: object) -> None:
+        raise OSError(errno.EXDEV, "no link")
+
+    monkeypatch.setattr("pdfsum.pipeline.files.os.link", no_link)
+
+
+def _swap(src: Path) -> None:
+    """Another PDF takes the place of ``src``, as a finished copy or a rename does."""
+    new = src.with_name("incoming")
+    new.write_bytes(b"another PDF")
+    os.replace(new, src)
+
+
+def test_move_into_does_not_touch_another_file(tmp_path: Path) -> None:
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"another PDF")
+    with pytest.raises(OtherContent):
+        move_into(src, tmp_path / "out", uuid4(), OWN)
+    assert src.read_bytes() == b"another PDF" and not list((tmp_path / "out").iterdir())
+
+
+@LINKS
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_pdf_that_arrives_during_the_move_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, links: bool, when: str
+) -> None:
+    """It takes the source's place just before or just after the file is linked or copied."""
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"own")
+    if not links:
+        _refuse_links(monkeypatch)
+    place = files_module.place_new
+
+    def swapped(a: Path, b: Path) -> bool:
+        if when == "before":
+            _swap(src)
+        linked = place(a, b)
+        if when == "after":
+            _swap(src)
+        return linked
+
+    monkeypatch.setattr(files_module, "place_new", swapped)
+    doc_id = uuid4()
+    out = tmp_path / "out"
+    if when == "before":
+        with pytest.raises(OtherContent):
+            move_into(src, out, doc_id, OWN)
+        assert not list(out.iterdir())
+    else:
+        assert move_into(src, out, doc_id, OWN).read_bytes() == b"own"
+    assert src.read_bytes() == b"another PDF"
+
+
+@LINKS
+def test_place_new_never_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, links: bool
+) -> None:
+    if not links:
+        _refuse_links(monkeypatch)
+    src, target = tmp_path / "a", tmp_path / "b"
+    src.write_bytes(b"new")
+    target.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        place_new(src, target)
+    assert target.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize(
+    ("path", "kept", "removed"),
+    [
+        (b"own", b"own", True),
+        (b"another PDF", b"own", False),
+        (b"own", b"another PDF", False),  # then it is the last one
+        (b"own", None, False),
+        (None, b"own", True),
+    ],
+)
+def test_remove_copy(tmp_path: Path, path: bytes | None, kept: bytes | None, removed: bool) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    for file, content in ((a, path), (b, kept)):
+        if content is not None:
+            file.write_bytes(content)
+    assert remove_copy(a, b, OWN) is removed
+    assert a.exists() is (path is not None and not removed)
+    assert b.exists() is (kept is not None)
+
+
+def test_remove_copy_keeps_a_file_that_is_the_kept_one_itself(tmp_path: Path) -> None:
+    a = tmp_path / "a"
+    a.write_bytes(b"own")
+    assert remove_copy(a, a, OWN) is False and a.exists()
+    os.link(a, tmp_path / "b")  # two names of one file: one may go
+    assert remove_copy(a, tmp_path / "b", OWN) is True and (tmp_path / "b").exists()

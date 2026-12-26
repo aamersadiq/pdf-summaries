@@ -22,7 +22,7 @@ from pdfsum.config import Settings
 from pdfsum.db.schema import documents
 from pdfsum.pipeline import reconcile as reconcile_module
 from pdfsum.pipeline import register as register_module
-from pdfsum.pipeline.files import sha256_file
+from pdfsum.pipeline.files import holds, sha256_file
 from pdfsum.pipeline.reconcile import (
     complete_move,
     finish_stranded_input,
@@ -459,16 +459,16 @@ def test_a_source_removed_while_it_is_compared(
     doc_id, src, target = _filed_row(db, folders, b"x" * 1000)
     target.write_bytes(b"x" * (500 if partial else 1000))
     sha = sha256_file(src)
-    compare = reconcile_module._holds
+    compare = holds
 
     def finished_meanwhile(path: Path, sha256: str) -> bool:
         same = compare(path, sha256) if partial else False
         target.write_bytes(b"x" * 1000)
         src.unlink(missing_ok=True)
-        monkeypatch.setattr(reconcile_module, "_holds", compare)
+        monkeypatch.setattr(reconcile_module, "holds", compare)
         return same
 
-    monkeypatch.setattr(reconcile_module, "_holds", finished_meanwhile)
+    monkeypatch.setattr(reconcile_module, "holds", finished_meanwhile)
     with db.connect() as conn, capture_logs() as logs:
         if by == "worker":
             assert complete_move(conn, doc_id, src, folders.processed_dir, sha) == target
@@ -653,3 +653,111 @@ def test_an_unreadable_file_is_a_failed_move_not_a_missing_file(
         assert retry_moves(conn, folders, missing=set()) == 0
     assert events(logs, "move_failed") and not events(logs, "document_file_missing")
     assert doc_row(db, doc_id)["file_path"] == str(src)
+
+
+# --- the reviewer's sequences ---
+
+
+def _worker(db: Engine, folders: Settings) -> Worker:
+    return Worker(folders, db, fake_summarise)
+
+
+def _contents(folders: Settings) -> dict[str, Path]:
+    return {
+        sha256_file(p): p
+        for folder in (folders.input_dir, folders.processed_dir, folders.failed_dir)
+        for p in folder.iterdir()
+    }
+
+
+def test_a_retry_reset_does_not_delete_another_pdf(db: Engine, folders: Settings) -> None:
+    """A failed row names input/X.pdf. Its PDF comes back under another name, and a different
+    PDF called X.pdf arrives just before the scan that registers it."""
+    x = make_text_pdf(folders.input_dir / NAME, ["the original"])
+    data = x.read_bytes()
+    worker = _worker(db, folders)
+    worker._discover()
+    worker._discover()
+    x.unlink()
+    worker.tick()
+    assert all_rows(db)[0]["last_error"] == "file_missing"
+    (folders.input_dir / "02791234.pdf").write_bytes(data)
+    worker.tick()
+    make_text_pdf(x, ["a different document"])
+    new = sha256_file(x)
+    with capture_logs() as logs:
+        for _ in range(3):
+            worker.tick()
+    assert new in _contents(folders)
+    assert events(logs, "old_copy_kept")
+    assert new in {r["content_sha256"] for r in all_rows(db)}
+
+
+def test_a_copy_that_stalled_is_summarised_once_it_is_whole(db: Engine, folders: Settings) -> None:
+    x = make_text_pdf(folders.input_dir / NAME, ["whole document"])
+    whole = x.read_bytes()
+    x.write_bytes(whole[:300])
+    worker = _worker(db, folders)
+    worker._discover()
+    worker._discover()
+    x.write_bytes(whole)
+    for _ in range(3):
+        worker.tick()
+    half, done = all_rows(db)
+    assert (half["status"], half["last_error"]) == ("failed", "file_changed: 02791234")
+    assert half["asx_announcement_id"] is None
+    assert (done["status"], done["asx_announcement_id"]) == ("success", "02791234")
+    assert Path(done["file_path"]).read_bytes() == whole
+
+
+@pytest.mark.parametrize("lost", ["file_missing", "file_changed"])
+def test_the_right_pdf_is_retried_at_its_first_drop(
+    db: Engine, folders: Settings, lost: str
+) -> None:
+    x = make_text_pdf(folders.input_dir / NAME, ["right"])
+    right = x.read_bytes()
+    worker = _worker(db, folders)
+    worker._discover()
+    worker._discover()
+    x.unlink()
+    if lost == "file_changed":
+        x.write_bytes(b"not a pdf")
+        _process_only(worker)
+        x.unlink()
+    else:
+        worker.tick()
+    (row,) = all_rows(db)
+    assert row["status"] == "failed" and row["last_error"].startswith(lost)
+    x.write_bytes(right)
+    for _ in range(3):
+        worker.tick()
+    (row,) = all_rows(db)
+    assert (row["status"], row["asx_announcement_id"]) == ("success", "02791234")
+    assert Path(row["file_path"]).read_bytes() == right and not x.exists()
+    assert names(folders.failed_dir) == []
+
+
+def _process_only(worker: Worker) -> None:
+    """A tick that ends before its next scan would see the other file."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(worker, "_discover", lambda: None)
+        worker.tick()
+
+
+def test_the_old_row_does_not_take_back_an_id_that_is_in_use(db: Engine, folders: Settings) -> None:
+    x = make_text_pdf(folders.input_dir / NAME, ["first"])
+    first = x.read_bytes()
+    worker = _worker(db, folders)
+    worker._discover()
+    worker._discover()
+    make_text_pdf(x, ["second"])
+    for _ in range(3):
+        worker.tick()
+    assert [r["status"] for r in all_rows(db)] == ["failed", "success"]
+    x.write_bytes(first)
+    for _ in range(3):
+        worker.tick()
+    old, second, third = all_rows(db)
+    assert old["asx_announcement_id"] is None and second["asx_announcement_id"] == "02791234"
+    assert third["last_error"] == "announcement_id_conflict: 02791234"
+    assert second["status"] == "success"

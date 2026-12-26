@@ -41,7 +41,14 @@ from sqlalchemy import Connection, Row
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus
-from pdfsum.pipeline.files import move_into, sha256_file, target_path
+from pdfsum.pipeline.files import (
+    OtherContent,
+    holds,
+    move_into,
+    remove_copy,
+    sha256_file,
+    target_path,
+)
 
 log = structlog.get_logger()
 
@@ -70,10 +77,6 @@ def _point_at(conn: Connection, document_id: UUID, path: Path) -> None:
         log.error("file_path_update_failed", document_id=str(document_id), exc_info=True)
 
 
-class _OtherContent(Exception):
-    """The file at a document's old path is not that document (internal)."""
-
-
 def complete_move(
     conn: Connection, document_id: UUID, src: Path, dest_dir: Path, sha256: str
 ) -> Path | None:
@@ -86,20 +89,19 @@ def complete_move(
     """
     target = target_path(src, dest_dir, document_id)
     try:
-        if sha256_file(src) != sha256:
-            raise _OtherContent(f"another document is at {src}")
-        return move_into(src, dest_dir, document_id)
-    except (OSError, _OtherContent) as exc:
+        return move_into(src, dest_dir, document_id, sha256)
+    except (OSError, OtherContent) as exc:
         blocked = isinstance(exc, FileExistsError)
-        if blocked and _holds(target, sha256):
+        if blocked and holds(target, sha256):
             # The copy fallback finished but the process died before removing the source.
-            src.unlink(missing_ok=True)
+            if not remove_copy(src, target, sha256):
+                log.warning("source_replaced", file=str(src), moved_to=str(target))
             log.info("move_finished", document_id=str(document_id), target=str(target))
             return target
         # Asked last: the other process may have finished during the comparison. If it finishes
         # after this, the row names a file that is gone, and ``retry_moves`` corrects it.
-        gone = isinstance(exc, _OtherContent) or not src.exists()
-        if gone and _holds(target, sha256):
+        gone = isinstance(exc, OtherContent) or not src.exists()
+        if gone and holds(target, sha256):
             log.info("move_already_made", document_id=str(document_id), target=str(target))
             return target
         if gone:
@@ -120,14 +122,6 @@ def _existed_before(src: Path, target: Path) -> bool:
     """True if ``src`` was there before ``target`` was written (so it is the copy's source)."""
     try:
         return src.stat().st_ctime <= target.stat().st_ctime
-    except OSError:
-        return False
-
-
-def _holds(path: Path, sha256: str) -> bool:
-    """True if ``path`` is there and has this content. A file that cannot be read does not."""
-    try:
-        return path.is_file() and sha256_file(path) == sha256
     except OSError:
         return False
 
@@ -182,7 +176,7 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
             continue
         if not is_own:
             target = target_path(src, dest, row.id)
-            if _holds(target, row.content_sha256):
+            if holds(target, row.content_sha256):
                 with conn.begin():
                     repo.set_file_path(conn, row.id, target)
                 log.info("move_already_made", document_id=str(row.id), target=str(target))
@@ -202,6 +196,8 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
             continue
         if missing is not None:
             missing.discard(row.id)
+        if repo.waits_for_drop(row):
+            continue  # its PDF is back: the scan retries it
         if move_recorded(conn, row.id, src, dest, row.content_sha256) is not None:
             moved += 1
     return moved
@@ -223,6 +219,8 @@ def finish_stranded_input(
     be made, the file is registered too: the guard never falls back to deleting.
     (e) One whose target holds different bytes (a partial copy): point the row at this file
     and log the error; ``retry_moves`` then tries again on every tick.
+    A row that failed because its file was gone or swapped has no interrupted move: its PDF
+    has been dropped again, and registering it retries the row.
     Returns True if the file belonged to such a row (so it must not be registered again).
     """
     with conn.begin():
@@ -230,7 +228,11 @@ def finish_stranded_input(
     if not named:
         return False  # the common case: no need to hash the file here
     sha = sha256_file(path)
-    rows = [r for r in named if r.content_sha256 == sha and Path(r.file_path) != path]
+    rows = [
+        r
+        for r in named
+        if r.content_sha256 == sha and Path(r.file_path) != path and not repo.waits_for_drop(r)
+    ]
     for row in rows:
         target = Path(row.file_path)
         if not target.exists():
@@ -239,8 +241,7 @@ def finish_stranded_input(
             return True
     for row in rows:
         target = Path(row.file_path)
-        if startup and _holds(target, sha) and _existed_before(path, target):
-            path.unlink()
+        if startup and _existed_before(path, target) and remove_copy(path, target, sha):
             log.warning(
                 "leftover_copy_removed",
                 document_id=str(row.id),
@@ -250,10 +251,9 @@ def finish_stranded_input(
             return True
     for row in rows:
         target = Path(row.file_path)
-        if not _holds(target, sha):
-            if not path.exists() and _holds(
-                target, sha
-            ):  # another process was copying, and is done now
+        if not holds(target, sha):
+            # Another process was copying, and is done now.
+            if not path.exists() and holds(target, sha):
                 log.info("move_already_made", document_id=str(row.id), target=str(target))
                 return True
             log.error(
@@ -370,11 +370,9 @@ def _orphan(conn: Connection, path: Path, *, delete_stale: bool) -> None:
     if (
         delete_stale
         and row is not None
-        and sha256_file(path) == row.content_sha256
-        and _holds(Path(row.file_path), row.content_sha256)
-    ):
         # An old copy from a retry reset: the row's own file holds the same bytes.
-        path.unlink()
+        and remove_copy(path, Path(row.file_path), row.content_sha256)
+    ):
         log.info("stale_copy_removed", document_id=str(row.id), file=str(path), kept=row.file_path)
         return
     log.warning(

@@ -23,6 +23,7 @@ from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed
 from pdfsum.db.schema import ReviewState, documents
 from pdfsum.llm.base import PermanentLLMError, TransientLLMError
+from pdfsum.pdf.tools import PdfUnreadable
 from pdfsum.pipeline import worker as worker_module
 from pdfsum.pipeline.files import sha256_file
 from pdfsum.pipeline.register import register_file
@@ -809,11 +810,40 @@ def test_a_swapped_pdf_is_never_summarised_under_the_old_hash(
     row = doc_row(db, doc_id)
     assert (row["status"], row["last_error"], row["summary_json"]) == (
         "failed",
-        "file_changed",
+        "file_changed: 02791234",
         None,
     )
+    worker.summarise = fake_summarise
     worker.tick()  # the scan registers the PDF that is there now
     assert not src.exists()
     (new,) = [r for r in all_rows(db) if r["id"] != doc_id]
     assert sha256_file(Path(new["file_path"])) == new["content_sha256"] != row["content_sha256"]
-    assert new["last_error"] == "announcement_id_conflict: 02791234"
+    assert row["asx_announcement_id"] is None  # given up, so the new PDF can have it
+    assert (new["status"], new["asx_announcement_id"]) == ("success", "02791234")
+
+
+def test_a_pdf_that_breaks_while_it_is_replaced_does_not_keep_the_id(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new content arrives between the hash check and the page count."""
+    src = make_text_pdf(folders.input_dir / "BHP_02791234.pdf", ["first"])
+    with db.connect() as conn:
+        _, doc_id = register_file(conn, src, folders)
+
+    def half_written(path: Path) -> int:
+        path.write_bytes(b"half")
+        raise PdfUnreadable("corrupt", "half")
+
+    monkeypatch.setattr(worker_module, "page_count", half_written)
+    Worker(folders, db, fake_summarise).tick()
+    row = doc_row(db, doc_id)
+    assert (row["last_error"], row["asx_announcement_id"]) == ("file_changed: 02791234", None)
+
+
+def test_a_heartbeat_setting_that_names_a_real_file_deletes_nothing(folders: Settings) -> None:
+    folders.heartbeat_file = folders.input_dir / "a.pdf"
+    folders.heartbeat_file.write_bytes(b"pdf")
+    with capture_logs() as logs:
+        worker_module.clear_heartbeat(folders)
+    assert folders.heartbeat_file.read_bytes() == b"pdf"
+    assert events(logs, "heartbeat_clear_failed")
