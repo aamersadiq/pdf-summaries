@@ -1,15 +1,48 @@
 # AWS deployment
 
-Which AWS resources the app would use, what each one replaces from the local setup, and what it would cost.
+Two ways to run the app on AWS, which AWS resources each one uses, what they replace from the local setup, and what they cost.
 
 **Status: proposal, for the user to approve.** Nothing here has been created in AWS, and the app has not yet run there. How the app is built today is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Last updated: 2026-12-26
 
-**Choices this document assumes** (section 9 lists the ones that need your decision):
+**Choices option 2 assumes** (section 9 lists the ones that need your decision):
 - Region: Sydney (`ap-southeast-2`).
 - Containers run on **ECS Fargate**, AWS's service for running containers without looking after servers.
 - Everything is described in **Terraform** (infrastructure written as code), so one command can create it and one can remove it.
+
+## The two options
+
+| | Option 1: one server | Option 2: managed AWS services |
+|---|---|---|
+| **In short** | One rented Linux computer (EC2) runs today's Docker Compose setup | Each part runs on its own AWS service |
+| **Cost a month, before Claude usage** | **about US$143** | **about US$480 to 610** |
+| **Cost a year** | about US$1,700 | about US$5,700 to 7,300 |
+| **Work before it runs** | Little | More: Terraform, and testing with S3 |
+| **If something breaks** | Everything stops until someone fixes it | AWS restarts containers and backs up the database |
+| **Who looks after it** | You: updates, backups, security | Mostly AWS |
+| **Supported by Langfuse for real use** | **No**: its Compose setup is for local use and single test machines | Yes, with ClickHouse Cloud |
+| **Good for** | A trial | Real use, with a website depending on it |
+
+**Option 1 is cheaper**, by about US$335 to US$470 a month. Claude usage costs the same in both. The price difference pays for backups, recovery and less upkeep, so option 2 is the recommendation for real use.
+
+### Option 1: the resources
+
+| Resource | Size | US$ a month |
+|---|---|---:|
+| EC2 server, `t4g.xlarge` | 4 processors, 16 GB of memory, always on | 124 |
+| Disk (EBS gp3) | 100 GB: PDFs, databases and traces | 10 |
+| Daily disk backups (EBS snapshots) | Up to about 100 GB | 5 |
+| Public IP address | 1 | 4 |
+| Security group, IAM role | No open ports; administrators connect with AWS Session Manager | 0 |
+| **Total** | | **143** |
+
+- **To pay less:** switch the server off when it is not needed. The server part is charged only while it runs, so at 50 hours a week the total falls to about US$56 a month.
+- **Not tested yet:** `t4g` servers have ARM processors. Langfuse, ClickHouse, PostgreSQL, Redis and MinIO all publish ARM versions, but our own image has not been built for ARM. If that fails, `t3a.xlarge` (Intel/AMD type) costs about US$15 more.
+- **PDFs** are copied into the server's `input/` folder. There is no S3 bucket.
+- **Ollama is switched off.** Summaries come from Claude, as in option 2.
+
+**The rest of this document describes option 2**, except where it says otherwise.
 
 ## 1. The short list
 
@@ -218,7 +251,7 @@ US dollars a month, before tax, running all the time. Prices are AWS's list pric
 - **A second database copy** (Multi-AZ) adds about US$81.
 - **Most of this is Langfuse.** Its containers, cache, load balancer and trace store make up roughly US$290 to US$430 of the total.
 
-**A cheaper option:** one EC2 server running today's Docker Compose setup, for roughly US$140 a month (`t4g.xlarge`, 16 GB of memory, 100 GB disk; not checked in detail). It needs the least new work. But Langfuse supports its Compose setup only for local use and single test machines, you look after the server yourself, and if it fails everything stops until it is restored. So it suits a trial, not real use.
+Option 1, one server, costs about US$143 a month. See "The two options" at the top.
 
 ## 8. Work needed before go-live
 
@@ -238,7 +271,7 @@ US dollars a month, before tax, running all the time. Prices are AWS's list pric
 
 | Decision | Options | Recommendation |
 |---|---|---|
-| **Overall approach** | This design, or one EC2 server | This design for real use. One server only for a trial |
+| **Overall approach** | Option 1 (one server) or option 2 (managed services) | Option 2 for real use. Option 1 is cheaper, but only suits a trial |
 | **ClickHouse** | ClickHouse Cloud, or our own EC2 server | ClickHouse Cloud. Langfuse recommends it, and lists a single ClickHouse container as for development only. EC2 saves up to about US$130 a month, but you patch it and back it up |
 | **Second database copy** | Now or later | Later, with the website |
 | **Test environment** | None, always on, or switched off when idle | Switched off when idle |
