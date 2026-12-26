@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import Engine, Row, func, insert, select, text
 from tests.evals import run_helpers as h
-from tests.tracing.helpers import Broken, Recorder
+from tests.tracing.helpers import Broken, Recorder, hanging
 
 from pdfsum.config import Settings
 from pdfsum.db import eval_runs as db_runs
@@ -453,20 +453,21 @@ def test_a_model_name_with_a_colon_makes_a_plain_file_name(runner: Runner) -> No
 def test_langfuse_faults_do_not_change_the_result(runner: Runner) -> None:
     cases = [h.make_case(runner.settings, n) for n in (1, 2)]
     client: Any = Broken()
-    hanging = Recorder(wait_seconds=0.3)
-    slow: Any = hanging.client
-    slow.api.datasets.get = lambda *a, **k: time.sleep(5)
-    tracers: list[Tracer] = [
-        LangfuseTracer(client, review_queue="q"),
-        hanging.tracer,
-        h.BrokenTracer(),
-    ]
-    for tracer in tracers:
-        started = time.monotonic()
-        ended = runner(cases, h.good_models(2), tracer=tracer)
-        assert ended.gate.passed, ended.gate.reasons
-        assert runner.row(ended.run_id).passed is True
-        assert time.monotonic() - started < 5
+    slow = Recorder(wait_seconds=0.3)
+    with hanging() as hang:
+        slow_client: Any = slow.client
+        slow_client.api.datasets.get = hang
+        tracers: list[Tracer] = [
+            LangfuseTracer(client, review_queue="q"),
+            slow.tracer,
+            h.BrokenTracer(),
+        ]
+        for tracer in tracers:
+            started = time.monotonic()
+            ended = runner(cases, h.good_models(2), tracer=tracer)
+            assert ended.gate.passed, ended.gate.reasons
+            assert runner.row(ended.run_id).passed is True
+            assert time.monotonic() - started < 5
 
 
 # --- the baseline ---

@@ -22,6 +22,7 @@ from tests.tracing.helpers import (
     Broken,
     Recorder,
     attr,
+    hanging,
     level,
     meta,
     parent_name,
@@ -197,11 +198,11 @@ def test_a_dataset_that_is_not_there_is_said_once(rec: Recorder) -> None:
 def test_a_hanging_dataset_lookup_is_left_behind() -> None:
     rec = Recorder(wait_seconds=0.2)
     client: Any = rec.client
-    slow = SimpleNamespace(get=lambda *a, **k: time.sleep(3))
-    client.api = SimpleNamespace(datasets=slow)
-    started = time.monotonic()
-    made = rec.tracer.experiment(dataset="d", experiment_id="e", name="n", metadata={})
-    assert made.dataset_id is None and time.monotonic() - started < 2
+    with hanging() as hang:
+        client.api = SimpleNamespace(datasets=SimpleNamespace(get=hang))
+        started = time.monotonic()
+        made = rec.tracer.experiment(dataset="d", experiment_id="e", name="n", metadata={})
+        assert made.dataset_id is None and time.monotonic() - started < 2
 
 
 def test_trace_ids_are_random_even_for_the_same_attempt(rec: Recorder) -> None:
@@ -427,21 +428,19 @@ def test_only_well_formed_ids_are_passed_on(junk: Any) -> None:
 
 
 def test_a_hanging_sdk_call_is_cut_off() -> None:
-    def hang(*_a: Any, **_k: Any) -> None:
-        time.sleep(5)
-
-    client: Any = SimpleNamespace(
-        flush=hang,
-        shutdown=hang,
-        api=SimpleNamespace(annotation_queues=SimpleNamespace(list_queues=hang)),
-    )
-    tracer = LangfuseTracer(client, review_queue="q", wait_seconds=0.1)
-    start = time.monotonic()
-    with capture_logs() as logs:
-        tracer.add_to_review_queue("a" * 32)
-        tracer.flush()
-        tracer.shutdown()
-    assert time.monotonic() - start < 2
+    with hanging() as hang:
+        client: Any = SimpleNamespace(
+            flush=hang,
+            shutdown=hang,
+            api=SimpleNamespace(annotation_queues=SimpleNamespace(list_queues=hang)),
+        )
+        tracer = LangfuseTracer(client, review_queue="q", wait_seconds=0.1)
+        start = time.monotonic()
+        with capture_logs() as logs:
+            tracer.add_to_review_queue("a" * 32)
+            tracer.flush()
+            tracer.shutdown()
+        assert time.monotonic() - start < 2
     assert [e["op"] for e in logs] == ["add_to_review_queue", "flush", "shutdown"]
 
 

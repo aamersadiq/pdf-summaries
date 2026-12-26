@@ -1,3 +1,5 @@
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -28,6 +30,18 @@ def _no_real_langfuse(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_tracing_call_left_running() -> Iterator[None]:
+    """The tracer leaves a call that hangs behind in a thread. When it ends, it logs, and that
+    line would land in the log another test is reading. Use ``tests.tracing.helpers.hanging``."""
+    yield
+    deadline = time.monotonic() + 2
+    left = [t for t in threading.enumerate() if t.name.startswith("langfuse-")]
+    for thread in left:
+        thread.join(max(deadline - time.monotonic(), 0))
+    assert not [t.name for t in left if t.is_alive()]
 
 
 @pytest.fixture(scope="session")

@@ -1,7 +1,10 @@
 """A real Langfuse client whose spans stay in memory, and shortcuts to read them."""
 
 import json
+import threading
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,24 @@ from pdfsum.tracing.langfuse_tracer import LangfuseTracer
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "claude-sonnet-5-5"
 SOURCE = "Revenue was $5m. Profit was $1m. No dividend."
+
+
+@contextmanager
+def hanging() -> Iterator[Callable[..., None]]:
+    """An SDK call that does not answer. At the end it is let go and its threads are waited for,
+    so that what they log does not land in the log another test is reading."""
+    let_go = threading.Event()
+
+    def call(*_a: Any, **_k: Any) -> None:
+        let_go.wait(30)
+
+    try:
+        yield call
+    finally:
+        let_go.set()
+        for thread in threading.enumerate():
+            if thread.name.startswith("langfuse-"):
+                thread.join(10)
 
 
 def summary(points: list[str] | None = None) -> Summary:
