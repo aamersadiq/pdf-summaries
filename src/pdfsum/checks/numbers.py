@@ -151,7 +151,7 @@ _CURRENCY_RANGE_BEFORE = re.compile(
 # has one of these words, names no money and nothing counted or weighed, and after the "m" comes the
 # end, a mark or a word that goes with a length. A hyphen or slash may join on a unit: "15m-tonne".
 _LENGTH_WORD = re.compile(
-    r"\b(?:met(?:re|er)s?|downhole|(?<!in-)depths?|lengths?|thickness|widths?)\b", re.IGNORECASE
+    r"\b(?:downhole|(?<!in-)depths?|lengths?|thickness|widths?)\b", re.IGNORECASE
 )
 _AFTER_LENGTH = re.compile(
     r"\s*(?:\Z|(?![-/]\w)[^\w\s]|[-\u2013]\d"
@@ -167,10 +167,12 @@ _MONEY_WORD = re.compile(
     r"|assets|equity|warrants?|grant\w*|contract\w*|bonds?|leave|provision\w*)\b",
     re.IGNORECASE,
 )
+# "Meters" are devices. "Metres" is no length word either: it is part of "cubic metres".
 _COUNTED = re.compile(
     r"\b(?:tonn(?:es?|age)|(?<!/)k?t|mt|ounces?|m?oz|barrels?|bbls?|m*boe|kg|litres?|shares?"
     r"|shareholders?|CDIs?|options?|units?|security|securities|customers?|subscribers?"
-    r"|passengers?|people|users?)\b",
+    r"|passengers?|people|users?|cubic|square|bcm|resources?|reserves?|m?lbs?|[gpt]j|[mg]l"
+    r"|gallons?|meters?)\b",
     re.IGNORECASE,
 )
 
