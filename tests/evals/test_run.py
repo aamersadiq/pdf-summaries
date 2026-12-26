@@ -1,8 +1,9 @@
 """`pdfsum eval run` end to end: scripted models, a throwaway database, a tracer that remembers."""
 
 import signal
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -19,16 +20,19 @@ from pdfsum.db.llm_calls import record_case_calls
 from pdfsum.db.schema import documents, eval_results, eval_runs, llm_calls
 from pdfsum.evals import run as run_module
 from pdfsum.evals.baseline import load_baseline
+from pdfsum.evals.budget import Budget, BudgetReached
 from pdfsum.evals.case_run import CaseToRun
 from pdfsum.evals.run import EvalRun, problems_before, run_eval, usual_calls
 from pdfsum.llm.base import (
     CallMeta,
     LLMTimeoutError,
+    PdfInput,
     PermanentLLMError,
     TransientLLMError,
     Usage,
 )
 from pdfsum.llm.costs import load_prices
+from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.tracing.langfuse_tracer import LangfuseTracer
 from pdfsum.tracing.tracer import NoopTracer, Tracer
 
@@ -613,42 +617,92 @@ def test_a_refused_call_is_an_error(runner: Runner) -> None:
 # --- review round 1 ---
 
 
-def _split_that_spends_the_limit() -> list[h.Step]:
-    """Section 1 gives two unusable answers (US$0.004); section 2 is then refused."""
-    return [h.bad_answer(h.SONNET), h.bad_answer(h.SONNET)]
+class _SplitModel(FakeLLMClient):
+    """Sections 1 and 2 run at once, and every answer is unusable (US$0.002 each).
+
+    Section 1 is asked again. While that call is under way, section 2's answer uses up the
+    limit, so section 2 may not ask again. Then section 1 fails: its error comes out of the
+    summary and hides the refusal. Section 3 never starts.
+    """
+
+    def __init__(self, script: list[h.Step], refused: threading.Event) -> None:
+        super().__init__([*script, *[h.bad_answer(h.SONNET)] * 3], max_pages=1, max_concurrency=2)
+        self.provider = "anthropic"
+        self._refused = refused
+        self._asked_again = threading.Event()
+        self._first_done = False
+
+    def generate(self, *, pdf: PdfInput | None = None, **kw: Any) -> Any:
+        if kw["kind"] == "section" and pdf is not None:
+            if pdf.first_page == 2:
+                assert self._asked_again.wait(5)
+            elif self._first_done:
+                self._asked_again.set()
+                assert self._refused.wait(5)
+            self._first_done = True
+        return super().generate(pdf=pdf, **kw)
 
 
-def _split_settings(runner: Runner) -> None:
+@pytest.fixture
+def split_model(
+    runner: Runner, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[list[h.Step]], _SplitModel]:
     runner.settings.section_pages = 1
-    runner.settings.max_concurrency = 1
+    runner.settings.max_concurrency = 2
+    refused = threading.Event()
+    check = Budget.check
+
+    def spy(budget: Budget) -> None:
+        try:
+            check(budget)
+        except BudgetReached:
+            refused.set()
+            raise
+
+    monkeypatch.setattr(Budget, "check", spy)
+    return lambda script: _SplitModel(script, refused)
 
 
-def test_a_stop_hidden_behind_another_error_is_still_a_stop(runner: Runner) -> None:
+def test_a_stop_hidden_behind_another_error_is_still_a_stop(
+    runner: Runner, split_model: Callable[[list[h.Step]], _SplitModel]
+) -> None:
     """The last case, and unreviewed: nothing else would fail the run."""
-    _split_settings(runner)
     good = h.make_case(runner.settings, 1)
     split = h.make_case(runner.settings, 2, reviewed=False, pages=3)
-    models = h.ScriptedModels(
-        [h.summary(), *_split_that_spends_the_limit()], [h.grade(), h.cover()]
-    )
-    models.summary.max_pages = 1
+    models = h.ScriptedModels([], [h.grade(), h.cover()])
+    models.summary = split_model([h.summary()])
     tracer = h.SpyTracer()
     ended = runner([good, split], models, limit="0.014", tracer=tracer)
-    assert len(models.summary.calls) == 3
+    assert len(models.summary.calls) == 4
     assert not ended.gate.passed and "spending limit" in ended.gate.reasons[0]
     assert ended.not_run == ["results-002"]
     assert tracer.outcomes == ["evaluated", "stopped"]
     assert runner.row(ended.run_id).passed is False
-    assert len(runner.rows(llm_calls)) == 5
+    assert len(runner.rows(llm_calls)) == 6
 
 
-def test_a_hidden_stop_in_an_earlier_case_ends_the_run_there(runner: Runner) -> None:
-    _split_settings(runner)
+def test_a_hidden_stop_in_an_earlier_case_ends_the_run_there(
+    runner: Runner, split_model: Callable[[list[h.Step]], _SplitModel]
+) -> None:
     split = h.make_case(runner.settings, 1, reviewed=False, pages=3)
-    models = h.ScriptedModels(_split_that_spends_the_limit(), [])
+    models = h.ScriptedModels([], [])
+    models.summary = split_model([])
+    ended = runner([split, h.make_case(runner.settings, 2)], models, limit="0.004")
+    assert ended.not_run == ["results-001", "results-002"] and models.calls == 3
+    assert not ended.gate.passed and "spending limit" in ended.gate.reasons[0]
+
+
+def test_a_split_that_failed_before_a_call_was_refused_is_an_error(runner: Runner) -> None:
+    """One section at a time: the first fails, so the second is not even asked. The limit stops
+    the run at the next case."""
+    runner.settings.section_pages = 1
+    runner.settings.max_concurrency = 1
+    split = h.make_case(runner.settings, 1, reviewed=False, pages=3)
+    models = h.ScriptedModels([h.bad_answer(h.SONNET)] * 2, [])
     models.summary.max_pages = 1
     ended = runner([split, h.make_case(runner.settings, 2)], models, limit="0.004")
-    assert ended.not_run == ["results-001", "results-002"] and models.calls == 2
+    assert models.calls == 2 and ended.not_run == ["results-002"]
+    assert "did not fit" in str(ended.cases[0].error)
     assert not ended.gate.passed and "spending limit" in ended.gate.reasons[0]
 
 

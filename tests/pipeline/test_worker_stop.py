@@ -211,6 +211,7 @@ def test_the_calls_of_finished_sections_are_kept(
         give_back(*a, **kw)
 
     monkeypatch.setattr(repo, "give_back", spy)
+    real.stop_grace_seconds = 2  # time for every section to reach the model, on a busy machine too
     pdf = _drop(real, pages=4)
     notes = SectionNotes(first_page=1, last_page=1, facts=[])
     client = FirstThenSilent([notes], _client(real, silent), at_once)
@@ -266,12 +267,22 @@ def test_a_call_that_never_reached_the_model_has_no_row(
 def test_a_failed_section_does_not_count_when_the_others_were_cut(
     db: Engine, real: Settings, silent: SlowServer
 ) -> None:
+    """Two sections at once: one fails while the other is under way. The third never starts."""
+
+    class FailsMeanwhile(FirstThenSilent):
+        def generate(self, **kw: Any) -> LLMResult[T]:
+            if kw["pdf"].first_page == 1:
+                _wait_for(lambda: silent.requests == 1)
+                raise TransientLLMError("http 500")
+            return super().generate(**kw)
+
     pdf = _drop(real, pages=3)
-    client = FirstThenSilent([TransientLLMError("http 500")], _client(real, silent))
+    client = FailsMeanwhile([], _client(real, silent), 2)
     with _running(_worker(real, db, client)) as stop:
         _wait_for(lambda: silent.requests == 1)
         stop.set()
     _assert_given_back(db, pdf)
+    assert [c.outcome for c in _calls(db)] == ["TransientLLMError", "CallStopped"]
 
 
 def test_nothing_is_written_after_the_give_back(
