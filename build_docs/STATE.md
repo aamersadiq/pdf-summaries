@@ -210,3 +210,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `director-change-001` (fact 2 without the $28bn platform, fact 4 without superannuation, incentives joined into one fact, notice period removed). Reviewed: 9 of 33.
 - 2026-12-26: **User approved** the answer key `scanned-001` (fact 2 without "registered and beneficial holder", 1.41% rise and total votes removed, on-market purchase shortened). Reviewed: 10 of 33.
 - 2026-12-26: **User approved** the answer key `results-003` (a true statement in must-not reworded, facts 1 and 2 joined, dividend dates removed, CEO change and divisions added). Reviewed: 11 of 33.
+- 2026-12-26: **User approved** the answer key `results-006` (facts 3 and 8 shortened, true notes in brackets removed from must-not, NZ dollar trap added, old "not found" note deleted). Reviewed: 12 of 33.
