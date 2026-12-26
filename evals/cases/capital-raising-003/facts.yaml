@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: capital-raising-003
-reviewed: false
+reviewed: true
 must_include:
 - id: offer-size
   fact: Euro Manganese announced an equity raising of C$7.2 million (A$7.7 million), made up of a two-tranche
@@ -35,27 +35,24 @@ must_include:
   - C$1.8 million
 - id: loan-conversion
   fact: Completing the Offer satisfies the condition to convert Orion's ~US$24m outstanding loan into
-    a 2.29–2.46% revenue royalty on the Chvaletice Project, discharging the repayment obligation.
+    a 2.29–2.46% revenue royalty on the Chvaletice Project.
   figures:
   - ~US$24m
   - 2.29–2.46%
-- id: orion-shortfall
-  fact: Orion will take up any shortfall needed for the Offer to reach the minimum proceeds, up to US$1.75
-    million, subject to shareholder approval.
-  figures:
-  - US$1.75 million
-- id: orion-control
-  fact: On completion Orion is expected to hold about 28% of the company, or up to about 44% if it takes
-    the maximum shortfall, becoming a Control Person.
+- id: purpose
+  fact: The money will fund a strategic refresh, including the search for a strategic investor to fund a
+    feasibility study for the Chvaletice Project.
+  figures: []
+- id: orion-stake
+  fact: Orion is expected to hold about 28% of the company, or up to about 44% if it takes up the maximum
+    shortfall.
   figures:
   - 28%
   - 44%
 - id: conditions
-  fact: Tranche 2 and the SPP need shareholder approval at the AGSM on 27 January 2027, and the company
-    will do a 2-for-1 share consolidation before Tranche 2 completes.
+  fact: Tranche 2 and the SPP need shareholder approval at the AGSM on 27 January 2027.
   figures:
   - 27 January 2027
-  - 2-for-1
 must_not_include:
 - The Orion loan has already been converted into a royalty.
 - The full C$7.2 million has already been raised or Tranche 2 and the SPP are already approved.

@@ -230,3 +230,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `quarterly-003` (facts 1, 3, 4 and 6 shortened, a true statement cut from must-not, US dollar trap added). Reviewed: 29 of 33.
 - 2026-12-26: **User approved** the answer key `quarterly-004` (facts 1, 2, 4, 6 and 8 shortened, a true note in brackets removed from must-not, old "not found" note deleted). Reviewed: 30 of 33.
 - 2026-12-26: **User approved** the answer key `capital-raising-002` (all five must-not lines reworded as plain mistakes, facts 2, 6 and 8 shortened, conversion date and price range joined). Reviewed: 31 of 33.
+- 2026-12-26: **User approved** the answer key `capital-raising-003` (purpose of the money added, Orion shortfall and stake joined, facts 5 and 8 shortened). Reviewed: 32 of 33.
