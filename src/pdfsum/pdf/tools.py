@@ -170,10 +170,12 @@ def _render(path: Path, first: int, last: int, scale: float) -> list[bytes]:
             page = document[index]
             try:
                 bitmap = page.render(scale=scale)
-                pil_image = bitmap.to_pil()
-                buffer = io.BytesIO()
-                pil_image.save(buffer, format="PNG")
-                images.append(buffer.getvalue())
+                try:
+                    buffer = io.BytesIO()
+                    bitmap.to_pil().save(buffer, format="PNG")
+                    images.append(buffer.getvalue())
+                finally:
+                    bitmap.close()  # after the image is used: they can share memory
             finally:
                 page.close()
     except pypdfium2.PdfiumError as exc:

@@ -381,3 +381,25 @@ def test_a_pdf_that_another_process_filed_stays_where_it_is(
     other.tick()
     _assert_saved_once(setup, real)
     assert names(real.input_dir) == [] and names(real.failed_dir) == []
+
+
+def test_the_spend_is_logged_once_when_the_calls_and_the_commit_fail(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The calls are refused, and then the database goes away before the attempt is committed."""
+
+    def refused(conn: Any, *_a: Any) -> Any:
+        conn.exec_driver_sql("insert into llm_calls (kind) values (null)")
+
+    monkeypatch.setattr(worker_module, "record_calls", refused)
+
+    def gone(conn: Any) -> None:
+        row = conn.exec_driver_sql("select last_error from documents").first()
+        if row is not None and row.last_error == "not_saved: NotNullViolation":
+            raise RuntimeError("the connection is gone")
+
+    event.listen(setup.engine, "commit", gone)
+    with capture_logs() as logs, pytest.raises(RuntimeError):
+        setup.worker.tick()
+    assert events(logs, "document_left_locked")
+    _assert_spend_logged(logs)

@@ -961,6 +961,7 @@ class Worker:
         stopped = self._cutoff.is_cut
         outcome: Outcome = "stopped" if stopped else "failed"
         status = "pending"
+        unlogged = bool(calls)  # the log names the spend of calls without rows, once
         try:
             with self.engine.begin() as conn:
                 if stopped:
@@ -986,6 +987,7 @@ class Worker:
                             stage="record",
                             **unrecorded(calls, self._prices),
                         )
+                        unlogged = False
         except LostClaim:
             raise
         except Exception as exc:
@@ -998,7 +1000,7 @@ class Worker:
                 reason=error,
                 error=_db_error(exc),
             )
-            if calls:
+            if unlogged:
                 log.error(
                     "llm_calls_not_recorded", stage="record", **unrecorded(calls, self._prices)
                 )

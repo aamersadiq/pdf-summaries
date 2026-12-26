@@ -261,14 +261,19 @@ def test_only_one_thread_renders_at_a_time(tmp_path: Path, monkeypatch: pytest.M
     guard = threading.Lock()
     inside: list[int] = []
     most: list[int] = []
+    closed: list[bool] = []
 
-    class Page:
-        def render(self, scale: float) -> "Page":
-            time.sleep(0.05)
-            return self
-
+    class Bitmap:
         def to_pil(self) -> Image.Image:
             return Image.new("RGB", (1, 1))
+
+        def close(self) -> None:  # this calls PDFium too
+            closed.append(tools._PDFIUM.locked())
+
+    class Page:
+        def render(self, scale: float) -> Bitmap:
+            time.sleep(0.05)
+            return Bitmap()
 
         def close(self) -> None: ...
 
@@ -290,3 +295,4 @@ def test_only_one_thread_renders_at_a_time(tmp_path: Path, monkeypatch: pytest.M
         images = list(pool.map(lambda _: render_pages_png(pdf, 1, 1), range(4)))
     assert [len(made) for made in images] == [1] * 4
     assert max(most) == 1
+    assert closed == [True] * 4
