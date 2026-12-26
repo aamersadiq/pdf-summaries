@@ -137,7 +137,7 @@ The full list, with versions and the reason for each, is in [TECH_STACK.md](TECH
 
 | | Claude adapter (production) | Ollama adapter (local development) |
 |---|---|---|
-| PDF input | Native `document` block | Pages rendered to images (pypdfium2) plus page text |
+| PDF input | Native `document` block | Pages rendered to images (pypdfium2) plus page text. PDFium is not thread-safe, so sections render one at a time; their model calls still run side by side |
 | Pages per request | `MAX_PAGES_PER_REQUEST` (100) **and** the token count (`count_tokens`) under 80% of `SUMMARY_CONTEXT_TOKENS` | `OLLAMA_MAX_PAGES_PER_REQUEST` (5; on CPU a 5-page request takes about 3–5 minutes, safely inside the 600 s timeout) |
 | Structured output | Structured outputs (`output_config.format`, JSON schema; we validate the text ourselves and check `stop_reason` first) | `format` JSON schema |
 | Cost recorded | From the price table | 0 |

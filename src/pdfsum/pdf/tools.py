@@ -6,6 +6,7 @@ raw library error. Page numbers are 1-based and ranges are inclusive.
 
 import io
 import struct
+import threading
 import zlib
 from pathlib import Path
 from typing import Literal
@@ -17,6 +18,9 @@ from pypdf.errors import DependencyError, PyPdfError
 UnreadableReason = Literal["encrypted", "corrupt", "no_pages"]
 
 MIN_TEXT_CHARS_PER_PAGE = 20
+
+# PDFium is not thread-safe: two threads in it at once can crash the process or spoil an image.
+_PDFIUM = threading.Lock()
 
 # Joined letters that some PDFs give as one character, so that "five" is not found. Only these
 # seven: general Unicode folding (NFKC) would also turn "10\u00b2" into "102", a false number.
@@ -149,8 +153,13 @@ def extract_pages(path: Path, first: int, last: int) -> bytes:
 
 
 def render_pages_png(path: Path, first: int, last: int, scale: float = 1.5) -> list[bytes]:
-    """Render pages `first` to `last` as PNG images (pypdfium2)."""
+    """Render pages `first` to `last` as PNG images (pypdfium2). One thread at a time."""
     _check_range(first, last, page_count(path))
+    with _PDFIUM:
+        return _render(path, first, last, scale)
+
+
+def _render(path: Path, first: int, last: int, scale: float) -> list[bytes]:
     images: list[bytes] = []
     try:
         document = pypdfium2.PdfDocument(str(path))

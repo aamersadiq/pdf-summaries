@@ -1,8 +1,13 @@
+import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
+import pypdfium2
 import pytest
+from PIL import Image
 from pypdf import PageObject, PdfReader
 from pypdf.errors import DependencyError
 from reportlab.pdfbase import pdfmetrics
@@ -247,3 +252,41 @@ def test_render_rejects_bad_range(tmp_path: Path, first: int, last: int) -> None
 def test_render_unreadable_raises(tmp_path: Path) -> None:
     with pytest.raises(PdfUnreadable):
         render_pages_png(make_truncated_pdf(tmp_path / "h.pdf"), 1, 1)
+
+
+def test_only_one_thread_renders_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PDFium is not thread-safe: two threads in it at once crash the process or spoil an image.
+    Sections of a long PDF are rendered in several threads (``OLLAMA_MAX_CONCURRENCY``)."""
+    pdf = _text_pdf(tmp_path, 1)
+    guard = threading.Lock()
+    inside: list[int] = []
+    most: list[int] = []
+
+    class Page:
+        def render(self, scale: float) -> "Page":
+            time.sleep(0.05)
+            return self
+
+        def to_pil(self) -> Image.Image:
+            return Image.new("RGB", (1, 1))
+
+        def close(self) -> None: ...
+
+    class Document:  # not PDFium itself: it could crash the test run
+        def __init__(self, _path: str) -> None:
+            with guard:
+                inside.append(1)
+                most.append(len(inside))
+
+        def __getitem__(self, _index: int) -> Page:
+            return Page()
+
+        def close(self) -> None:
+            with guard:
+                inside.pop()
+
+    monkeypatch.setattr(pypdfium2, "PdfDocument", Document)
+    with ThreadPoolExecutor(4) as pool:
+        images = list(pool.map(lambda _: render_pages_png(pdf, 1, 1), range(4)))
+    assert [len(made) for made in images] == [1] * 4
+    assert max(most) == 1
