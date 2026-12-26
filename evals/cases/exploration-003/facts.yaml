@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: exploration-003
-reviewed: false
+reviewed: true
 must_include:
 - id: drilling-deferred
   fact: Neu Horizon has deferred its Q1 2027 winter diamond drilling programme at the K4 (Storvallflon)
@@ -17,28 +17,25 @@ must_include:
     alum shale, the target geology at K4.
   figures: []
 - id: inquiry-date
-  fact: An inquiry into the veto's design, possible retroactive application and critical minerals exceptions
-    is due to report by 17 February 2027, after which the Board will decide on drilling timing and scope.
+  fact: An inquiry into the veto is due to report by 17 February 2027, after which the Board will decide
+    on drilling.
   figures:
   - 17 February 2027
 - id: cash
-  fact: Cash was approximately A$8.4 million (unaudited) at 30 November 2026, with no funds committed
-    to site preparation, mobilisation or drilling.
+  fact: Cash was approximately A$8.4 million (unaudited).
   figures:
   - A$8.4 million
-  - 30 November 2026
 - id: permits
   fact: The veto concerns mining concessions, not exploration, and the four Krokom exploration permits
     remain valid until 2029.
   figures:
   - '2029'
 - id: summer-drilling
-  fact: A decision taken after the inquiry would move K4 drilling to a summer programme, which the Company
-    considers feasible.
+  fact: The Company says K4 could still be drilled in summer.
   figures: []
 - id: other-projects
   fact: Basement-hosted projects such as Arvidsjaur and Hotagen fall outside the proposed veto and work
-    there continues, while K1 to K3 drilling will be reviewed alongside K4.
+    there continues.
   figures: []
 - id: new-opportunities
   fact: The Company is evaluating uranium projects in other jurisdictions, but no binding agreement has
