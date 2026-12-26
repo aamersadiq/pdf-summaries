@@ -76,7 +76,9 @@ Last updated: 2026-12-26
 
 **Langfuse's footprint.** Its official Docker Compose setup runs 7 services: web, worker, AI Gateway, ClickHouse, MinIO (file storage), Redis and its own Postgres. We run six: the AI Gateway is removed, because the app does not use it. That's about 1 GB of images, and Langfuse recommends 16 GB of memory for a machine running it. On this 31 GB machine, Langfuse plus the 18 GB `qwen3.8:27b` model is tight. The default local model is small for that reason: `lfm3-vl:2b-q4_K_M` is about 1.5 GB (the earlier default, `bonsai-2:9b`, was about 6 GB).
 
-**Production.** Langfuse says its Docker Compose setup is for local use and single test machines only. Production needs its Kubernetes (Helm) or cloud-provider setup, which will be decided with production hosting (not yet in scope).
+**Production.** Langfuse says its Docker Compose setup is for local use and single test machines only. Production needs its Kubernetes (Helm) or cloud-provider setup, which will be decided with production hosting.
+
+**Production hosting: AWS, proposed (2026-12-26, not approved yet).** ECS on Fargate, S3 with S3 Files, RDS for PostgreSQL, ElastiCache (Valkey), ClickHouse Cloud, Secrets Manager, CloudWatch and Terraform. The resources, sizes, costs and open choices are in [AWS_DEPLOYMENT.md](AWS_DEPLOYMENT.md).
 
 ## Quality and testing
 

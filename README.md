@@ -278,4 +278,6 @@ The database tests use Testcontainers, so they need Docker but never touch the r
 
 ## Docs
 
-How the app works is in [`docs/`](docs/): [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built, [TRACING_AND_EVALUATIONS.md](docs/TRACING_AND_EVALUATIONS.md) for how summaries are checked, and [TECH_STACK.md](docs/TECH_STACK.md). The build records are in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, the specs, the plans and the diagrams.
+New to the code or to Python? Start with [PYTHON_GUIDE.md](docs/PYTHON_GUIDE.md).
+
+How the app works is in [`docs/`](docs/): [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built, [TRACING_AND_EVALUATIONS.md](docs/TRACING_AND_EVALUATIONS.md) for how summaries are checked, and [TECH_STACK.md](docs/TECH_STACK.md). [AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) proposes how to run it on AWS. The build records are in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, the specs, the plans and the diagrams.
