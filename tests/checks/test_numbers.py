@@ -1172,6 +1172,10 @@ def test_t58_what_is_not_the_same_metres_still_fails(value: str) -> None:
         "Gas in place at depth (GJ)",
         "Gas in place at depth (PJ)",
         "Gas in place at depth (TJ)",
+        "Gas in place at depth (Bcf)",
+        "Oil in place at depth (MMbbl)",
+        "Oil in place at depth (Mbbl)",
+        "Contained copper (klb) at depth",
     ],
 )
 def test_r110_a_key_figure_label_without_a_length_is_not_metres(label: str) -> None:

@@ -441,3 +441,79 @@ def test_an_interrupted_split_keeps_the_finished_sections() -> None:
     assert waited < 2.5
     time.sleep(0.2)
     assert len(fake.calls) == 2  # sections 3 and 4 were never sent
+
+
+# --- a section that fails for good ends the paid calls ---
+
+
+@pytest.mark.parametrize(
+    "error", [PermanentLLMError("refusal"), TransientLLMError("timeout: x"), RuntimeError("bug")]
+)
+def test_no_section_starts_after_one_has_failed(error: Exception) -> None:
+    fake = FakeLLMClient([notes(1, 1), error, notes(3, 3), notes(4, 4)], max_pages=1)
+    with pytest.raises(type(error)) as info:
+        summarise_document(PDF, 4, fake, "m", make_settings(section_pages=1, max_concurrency=1))
+    assert info.value is error
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize("reason", ["refusal", "too_large"])
+def test_a_section_is_not_asked_again_after_another_has_failed(reason: str) -> None:
+    """Section 1 gets an unusable answer when section 2 has failed already: no second question.
+    The error that ends the summary is section 2's."""
+    failed = threading.Event()
+    first_asked = threading.Semaphore(0)
+    asked: list[int] = []
+
+    class Client(FakeLLMClient):
+        def generate(self, *, pdf: PdfInput | None = None, **kw: Any) -> Any:
+            assert pdf is not None
+            asked.append(pdf.first_page)
+            if pdf.first_page == 1:
+                first_asked.release()
+                assert failed.wait(5)
+                time.sleep(0.2)  # until the failure is noted
+                raise SchemaError("x", "bad")
+            assert first_asked.acquire(timeout=5)
+            threading.Timer(0.05, failed.set).start()
+            raise PermanentLLMError(reason)
+
+    client = Client([], max_pages=1)
+    client.max_concurrency = 2
+    with pytest.raises(PermanentLLMError) as info:
+        summarise_document(PDF, 2, client, "m", make_settings(section_pages=1, max_concurrency=2))
+    assert info.value.reason == reason
+    # Too large: every section is tried once more at half the size (here 1 page again).
+    assert sorted(asked) == ([1, 2] if reason == "refusal" else [1, 1, 2, 2])
+    assert len(info.value.calls) == len(asked)
+
+
+def test_a_section_waiting_to_report_progress_makes_no_call_after_a_failure() -> None:
+    """The lock renewal can take a while; the other section fails meanwhile."""
+    failed = threading.Event()
+
+    class Client(FakeLLMClient):
+        def generate(self, *, pdf: PdfInput | None = None, **kw: Any) -> Any:
+            assert pdf is not None
+            pages.append(pdf.first_page)
+            threading.Timer(0.05, failed.set).start()
+            raise PermanentLLMError("refusal")
+
+    pages: list[int] = []
+    turn = threading.Lock()
+    seen: list[int] = []
+
+    def progress() -> None:
+        with turn:
+            seen.append(1)
+            second = len(seen) == 2
+        if second:
+            assert failed.wait(5)
+            time.sleep(0.2)
+
+    client = Client([], max_pages=1)
+    client.max_concurrency = 2
+    settings = make_settings(section_pages=1, max_concurrency=2)
+    with pytest.raises(PermanentLLMError):
+        summarise_document(PDF, 2, client, "m", settings, progress)
+    assert len(pages) == 1

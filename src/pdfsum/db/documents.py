@@ -144,11 +144,14 @@ class Claimed(NamedTuple):
 
 # Step 1: a lock that expired on a row already at the attempt cap means the worker died
 # (or ran past the TTL) on every try. Fail the row; never hand it out again.
+# In both steps a missing lock time counts as run out. No code writes one, but such a row
+# would otherwise stay ``processing`` for ever.
 _FAIL_EXHAUSTED = text(
     """
     UPDATE documents
     SET status = 'failed', last_error = :err, locked_until = NULL, completed_at = now()
-    WHERE status = 'processing' AND locked_until < now() AND attempts >= :max_attempts
+    WHERE status = 'processing' AND (locked_until IS NULL OR locked_until < now())
+      AND attempts >= :max_attempts
     RETURNING id
     """
 )
@@ -159,7 +162,8 @@ _CLAIM = text(
     """
     WITH next AS (
         SELECT id FROM documents
-        WHERE (status = 'pending' OR (status = 'processing' AND locked_until < now()))
+        WHERE (status = 'pending'
+               OR (status = 'processing' AND (locked_until IS NULL OR locked_until < now())))
           AND NOT (id = ANY(CAST(:exclude AS uuid[])))
           AND (CAST(:only AS uuid) IS NULL OR id = CAST(:only AS uuid))
         ORDER BY created_at, id
@@ -193,7 +197,7 @@ def claim_next(
     exclude: Collection[UUID] = (),
     only: UUID | None = None,
 ) -> Claimed | None:
-    """Claim one ``pending`` row, or a ``processing`` row whose lock has expired.
+    """Claim one ``pending`` row, or a ``processing`` row whose lock has expired or is missing.
 
     ``exclude`` skips rows (the worker passes the rows it already handled in this tick, so
     a transient failure waits for the next tick instead of using up every attempt at once).
@@ -292,6 +296,7 @@ def save_success(
     ``claimed_attempts`` is ``Claimed.attempts``. If the row was reclaimed since (attempts
     differ) or is not ``processing``, raises ``LostClaim`` and changes nothing.
     Raises ``DuplicateSuccess`` if another success has the same content.
+    This also keeps a person's approve or reject safe: only a held ``success`` row can get one.
     """
     state = ReviewState(review_state)
     try:

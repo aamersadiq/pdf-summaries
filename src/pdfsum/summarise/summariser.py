@@ -76,8 +76,8 @@ class _TooLarge(Exception):
     """Internal: a section call was too large (or the run was aborted because one was)."""
 
 
-class _Interrupted(Exception):
-    """Internal: the summary was given up while this section was waiting or under way."""
+class _GivenUp(Exception):
+    """Internal: another section failed, or the summary was interrupted: this one makes no call."""
 
 
 def _call_name(
@@ -170,7 +170,6 @@ class _Ctx:
         self.on_progress = on_progress
         self.trace = trace
         self.prices = prices
-        self.interrupted = Event()  # set when the summary is given up: no section may call again
         self.long_doc = "true" if n_pages > settings.long_doc_pages else "false"
 
     def _template(self, name: str) -> str:
@@ -190,14 +189,23 @@ class _Ctx:
         schema: type[T],
         section_index: int | None,
         pdf: PdfInput | None,
+        given_up: Event | None = None,
     ) -> T:
-        """One model call; on a ``SchemaError`` ask once more with the error appended."""
+        """One model call; on a ``SchemaError`` ask once more with the error appended.
+
+        Once ``given_up`` is set, no call is made: it raises ``_GivenUp``.
+        """
+
+        def go_on() -> None:
+            if given_up is not None and given_up.is_set():
+                raise _GivenUp
+
         page_range = (pdf.first_page, pdf.last_page) if pdf else None
         for attempt in (1, 2):
-            if self.interrupted.is_set():
-                raise _Interrupted
+            go_on()
             if self.on_progress:
                 self.on_progress()
+                go_on()  # it may have renewed the lock, which can take a while
             generation = self.trace.generation(
                 _call_name(kind, section_index, page_range),
                 model=self.model,
@@ -297,16 +305,18 @@ class _Ctx:
         )
 
     def _sections(self, records: list[CallRecord], size: int) -> list[SectionNotes]:
-        """Summarise every section in parallel. Results come back in section order."""
+        """Summarise every section in parallel. Results come back in section order.
+
+        Once one section has failed, the others make no new call: it would be paid for nothing.
+        Calls under way are waited for.
+        """
         template = self._template("section")
         ranges = split_ranges(self.n_pages, size)
-        abort = Event()  # set when one section is too large: the rest need not run
+        given_up = Event()  # set when a section has failed, or the summary is interrupted
         made: list[list[CallRecord]] = [[] for _ in ranges]  # each section's own calls
 
         def run(index: int) -> tuple[SectionNotes | None, BaseException | None]:
             first, last = ranges[index]
-            if abort.is_set():
-                return None, None
             prompt = template.format(first_page=first, last_page=last, page_count=self.n_pages)
             try:
                 notes = self._call(
@@ -316,12 +326,12 @@ class _Ctx:
                     schema=SectionNotes,
                     section_index=index,
                     pdf=PdfInput(self.pdf_path, first, last),
+                    given_up=given_up,
                 )
-            except PermanentLLMError as exc:
-                if exc.reason == "too_large":
-                    abort.set()
-                return None, exc
+            except _GivenUp:
+                return None, None
             except Exception as exc:  # noqa: BLE001 - re-raised below, after all records are kept
+                given_up.set()
                 return None, exc
             return notes, None
 
@@ -338,7 +348,7 @@ class _Ctx:
             outcomes = [future.result() for future in futures]
         except BaseException:
             # A process told to stop may have only seconds left: what ended is kept, now.
-            self.interrupted.set()
+            given_up.set()
             pool.shutdown(wait=False, cancel_futures=True)
             raise
         else:

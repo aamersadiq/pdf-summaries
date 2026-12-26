@@ -169,9 +169,9 @@ _MONEY_WORD = re.compile(
 )
 # "Meters" are devices. "Metres" is no length word either: it is part of "cubic metres".
 _COUNTED = re.compile(
-    r"\b(?:tonn(?:es?|age)|(?<!/)k?t|mt|ounces?|m?oz|barrels?|bbls?|m*boe|kg|litres?|shares?"
+    r"\b(?:tonn(?:es?|age)|(?<!/)k?t|mt|ounces?|m?oz|barrels?|m*bbls?|bcf|m*boe|kg|litres?|shares?"
     r"|shareholders?|CDIs?|options?|units?|security|securities|customers?|subscribers?"
-    r"|passengers?|people|users?|cubic|square|bcm|resources?|reserves?|m?lbs?|[gpt]j|[mg]l"
+    r"|passengers?|people|users?|cubic|square|bcm|resources?|reserves?|[mk]?lbs?|[gpt]j|[mg]l"
     r"|gallons?|meters?)\b",
     re.IGNORECASE,
 )

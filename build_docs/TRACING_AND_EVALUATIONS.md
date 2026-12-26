@@ -161,6 +161,8 @@ Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the 
 
 - Cost is computed from `config/prices.yaml` (price per million input and output tokens, per model). Updating prices is a one-file change.
 - Ollama costs are recorded as 0.
+- **An answered call has its tokens and cost, also when its answer was of no use:** an answer that does not fit the schema, a refusal, or an answer to a prompt over the context window.
+- **A call without an answer has an unknown cost.** It may have been paid for, but the provider never told us. Its `llm_calls` row has 0 tokens and US$0, and says why: `outcome` `LLMTimeoutError` with an `error` that starts with `timeout:`, `CallStopped` with `stopped:`, or `TransientLLMError` with `connection:`. These costs are not in any total (`documents`, Langfuse, an eval run), so the provider's bill can be a little higher.
 - Langfuse shows cost per trace. Postgres totals are the record.
 
 ### 2.6 How sending works
@@ -221,7 +223,7 @@ These run inside the worker after every summary. They're plain code: fast, free 
    - In the **source** only, a bare `m` with no currency and no unit cue (`2,150 m`) is read both ways, as 2,150 and 2,150,000,000, because the PDF may mean either. A summary is read strictly, so `$15m` does not match a source `15 m @ 2 g/t`.
    - **Metres on both sides:** a summary `850m` has no unit cue, so it reads as 850 million. It may also match the same number in the source if that has a bare lower-case `m` and no currency, `850m downhole`. The summary needs all of these; in doubt there is no metres reading:
      - The sentence (for a key figure, its label and value) has an unmistakable word of length: downhole, depth, length, thickness, width. Not metre (it is also in `cubic metres`), drill, hole, deep, long, wide, strike, interval or intercept.
-     - It has no currency, no word about money (cash, cost, value, grant, contract, bond, provision and the like; `_MONEY_WORD` in `numbers.py`) and nothing counted or weighed (tonnes, ounces, boe, kg, cubic or square metres, resources, reserves, GJ, ML, meters, shares, units, customers, passengers and the like; `_COUNTED`).
+     - It has no currency, no word about money (cash, cost, value, grant, contract, bond, provision and the like; `_MONEY_WORD` in `numbers.py`) and nothing counted or weighed (tonnes, ounces, boe, bbl, MMbbl, Bcf, lb, klb, kg, cubic or square metres, resources, reserves, GJ, ML, meters, shares, units, customers, passengers and the like; `_COUNTED`).
      - After the `m` comes the end, a mark, or one of: downhole, deep, long, thick, wide, at, below, above, from, to, in depth, in length. Not `of`, `or`, `and`, and not a hyphen or slash with a word (`15m-tonne`).
      - `$850m`, `850 million`, `850M`, `850k` and `860m` never match `850m downhole`.
    - `12%` = `12 per cent` = `12 percent` = `12`. `$0.42` = `42c` = `42 cents` = `0.42`. A space before `cents` is optional; a lone `c` must be attached. A currency mark wins: `$14.0 cents` is 14.

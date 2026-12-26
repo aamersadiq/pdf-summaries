@@ -7,16 +7,19 @@ from pathlib import Path
 import pytest
 from sqlalchemy import Connection, insert, select
 
+from pdfsum.config import Settings
 from pdfsum.db.llm_calls import record_calls
 from pdfsum.db.schema import documents, llm_calls
-from pdfsum.llm.base import LLMResult, Usage
+from pdfsum.llm.base import LLMResult, LLMTimeoutError, Usage
 from pdfsum.llm.costs import load_prices
+from pdfsum.llm.fake import FakeLLMClient
 from pdfsum.summarise.schema import Summary
-from pdfsum.summarise.summariser import CallRecord
+from pdfsum.summarise.summariser import CallRecord, summarise_document
 
 pytestmark = pytest.mark.integration
 
-PRICES = load_prices(Path(__file__).resolve().parents[2] / "config" / "prices.yaml")
+ROOT = Path(__file__).resolve().parents[2]
+PRICES = load_prices(ROOT / "config" / "prices.yaml")
 
 
 def _doc(conn: Connection) -> uuid.UUID:
@@ -130,3 +133,17 @@ def test_failed_call_recorded_with_error(conn: Connection) -> None:
     assert row.outcome == "llm_timeout_error"
     assert (row.model, row.input_tokens, row.latency_ms) == ("qwen", 0, None)
     assert row.cost_usd == Decimal("0")
+
+
+def test_a_timed_out_call_can_be_told_from_one_that_cost_nothing(conn: Connection) -> None:
+    """Its usage is not known. The row has zeros, and its outcome and error say why."""
+    doc_id = _doc(conn)
+    client = FakeLLMClient([LLMTimeoutError("timeout: the call ran past its 600 s limit")])
+    settings = Settings(_env_file=None, prompts_dir=ROOT / "prompts")
+    with pytest.raises(LLMTimeoutError) as info:
+        summarise_document(Path("x.pdf"), 1, client, "claude-sonnet-5-5", settings)
+    record_calls(conn, doc_id, info.value.calls, "v1", PRICES)
+
+    row = conn.execute(select(llm_calls).where(llm_calls.c.document_id == doc_id)).one()
+    assert row.outcome == "LLMTimeoutError" and row.error.startswith("timeout: ")
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (0, 0, Decimal("0"))

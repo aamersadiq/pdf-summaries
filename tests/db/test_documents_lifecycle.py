@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from sqlalchemy import Connection, delete, insert, select, text, update
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import documents
+from pdfsum.review.service import Decision, apply_decision
 
 pytestmark = pytest.mark.integration
 
@@ -284,6 +286,58 @@ def test_expired_lock_reclaim_records_lock_expired(conn: Connection) -> None:
     )
     assert repo.claim_next(conn, 900, 3) is not None
     assert _row(conn, doc_id).last_error == "lock_expired"
+
+
+def test_a_processing_row_without_a_lock_time_is_reclaimed(conn: Connection) -> None:
+    """No code writes one, but if it is there it must not stay stuck: as if its lock ran out."""
+    doc_id = _add(conn, status="processing", attempts=1)
+    claimed = repo.claim_next(conn, 900, 3)
+    assert claimed is not None and (claimed.id, claimed.attempts) == (doc_id, 2)
+    row = _row(conn, doc_id)
+    assert row.last_error == "lock_expired" and row.locked_until is not None
+
+
+def test_a_processing_row_without_a_lock_time_fails_at_max_attempts(conn: Connection) -> None:
+    doc_id = _add(conn, status="processing", attempts=3)
+    assert repo.claim_next(conn, 900, 3) is None
+    assert (_row(conn, doc_id).status, _row(conn, doc_id).last_error) == ("failed", "lock_expired")
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_late_save_never_overwrites_a_person_s_decision(
+    conn: Connection, decision: Decision
+) -> None:
+    """The fence alone does it. Only a held summary can be decided on, and that row is ``success``,
+    never ``processing``, so a save that comes again (its first answer was lost) finds no claim."""
+    doc_id = _add(conn)
+    claimed = repo.claim_next(conn, 900, 3)
+    assert claimed is not None
+    held = _success_args(review_state="pending_review", model="m")
+    repo.save_success(conn, doc_id, claimed_attempts=claimed.attempts, **held)
+    assert apply_decision(conn, doc_id, decision, "sam", None, None, datetime.now(UTC))
+    before = _row(conn, doc_id)
+    assert before.review_state == {"approve": "approved", "reject": "rejected"}[decision]
+    for state in ("not_needed", "pending_review"):
+        with pytest.raises(repo.LostClaim):
+            again = _success_args(review_state=state)
+            repo.save_success(conn, doc_id, claimed_attempts=claimed.attempts, **again)
+    assert _row(conn, doc_id) == before
+
+
+def test_a_rerun_has_no_decision_left_to_overwrite(conn: Connection) -> None:
+    doc_id = _add(conn)
+    repo.claim_next(conn, 900, 3)
+    held = _success_args(review_state="pending_review")
+    repo.save_success(conn, doc_id, claimed_attempts=1, **held)
+    assert apply_decision(conn, doc_id, "rerun", "sam", None, None, datetime.now(UTC))
+    assert repo.claim_next(conn, 900, 3) is not None
+    assert (_row(conn, doc_id).status, _row(conn, doc_id).review_state) == (
+        "processing",
+        "not_needed",
+    )
+    # While it is processing, nobody can decide on it.
+    for decision in ("approve", "reject"):
+        assert not apply_decision(conn, doc_id, decision, "sam", None, None, datetime.now(UTC))
 
 
 def test_expired_lock_at_max_attempts_fails_and_is_not_returned(conn: Connection) -> None:

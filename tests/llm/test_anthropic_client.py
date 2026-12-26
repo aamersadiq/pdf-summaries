@@ -213,7 +213,7 @@ def test_anthropic_timeout_is_transient_and_not_retried(pdf: Path) -> None:
     )
     client = AnthropicClient(settings, sdk_client=sdk)
     client._wait = wait_none()
-    with pytest.raises(LLMTimeoutError):
+    with pytest.raises(LLMTimeoutError, match="^timeout: "):  # the text of its ``llm_calls`` row
         _generate(client, pdf)
     assert len(calls) == 1
 
@@ -234,3 +234,10 @@ def test_anthropic_error_without_an_answer_used_nothing(pdf: Path) -> None:
     with pytest.raises(PermanentLLMError) as info:
         _generate(_client(Server(_err(401))), pdf)
     assert info.value.call is None
+
+
+def test_anthropic_answer_cut_by_the_context_window_says_what_the_call_used(pdf: Path) -> None:
+    cut = _ok('{"headline": "XYZ', "model_context_window_exceeded")
+    with pytest.raises(SchemaError) as info:
+        _generate(_client(Server(cut)), pdf)
+    assert info.value.call is not None and info.value.call.usage == Usage(120, 30, 0)

@@ -142,10 +142,13 @@ def test_a_young_review_does_not(db: Engine) -> None:
 
 def test_a_document_whose_lock_ran_out_is_listed(db: Engine) -> None:
     stuck = _add(db, DocStatus.processing, "stuck.pdf", locked_until=_ago("12 minutes"))
+    no_time = _add(db, DocStatus.processing, "no-time.pdf")  # it can be claimed again as well
     working = _add(db, DocStatus.processing, "working.pdf", locked_until=_ago("-12 minutes"))
     result = _status("--exit-code")
     assert result.exit_code == 0
     assert _line(result.output, str(stuck)) == f"{stuck}  stuck.pdf  12 min ago"
+    assert _line(result.output, str(no_time)) == f"{no_time}  no-time.pdf  no lock time"
+    assert "(the lock has run out): 2" in result.output
     assert str(working) not in result.output
 
 

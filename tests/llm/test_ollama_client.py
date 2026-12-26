@@ -124,7 +124,7 @@ def test_ollama_timeout_is_transient_and_not_retried(pdf: Path) -> None:
     sdk = ollama.Client(host="http://ollama:11434", transport=httpx.MockTransport(slow))
     client = OllamaClient(settings, client=sdk)
     client._wait = wait_none()
-    with pytest.raises(LLMTimeoutError):
+    with pytest.raises(LLMTimeoutError, match="^timeout: "):  # the text of its ``llm_calls`` row
         _generate(client, pdf)
     assert len(calls) == 1
 
@@ -165,6 +165,9 @@ def test_ollama_prompt_overflowing_context_is_too_large(pdf: Path) -> None:
     with pytest.raises(PermanentLLMError) as info:
         _generate(client, pdf)
     assert info.value.reason == "too_large"
+    call = info.value.call  # the model did answer
+    assert call is not None and call.usage.input_tokens == 25_001
+    assert call.provider == "ollama"
 
 
 def test_ollama_prompt_just_inside_context_is_accepted(pdf: Path) -> None:

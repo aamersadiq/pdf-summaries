@@ -99,11 +99,11 @@ class OllamaClient:
         latency_ms = int((time.monotonic() - started) * 1000)
         raw = response.message.content or ""
         prompt_tokens = response.prompt_eval_count or 0
-        if prompt_tokens + self._settings.llm_max_output_tokens > self._settings.ollama_num_ctx:
-            # The input may have been cut to fit the context window.
-            raise PermanentLLMError("too_large")
         usage = Usage(prompt_tokens, response.eval_count or 0, 0)
         call = CallMeta(usage, model, self.provider, latency_ms)
+        if prompt_tokens + self._settings.llm_max_output_tokens > self._settings.ollama_num_ctx:
+            # The input may have been cut to fit the context window. It was answered all the same.
+            raise PermanentLLMError("too_large", call=call)
         if response.done_reason == "length":
             raise SchemaError(raw, "the answer was cut off at the output token limit", call=call)
         try:

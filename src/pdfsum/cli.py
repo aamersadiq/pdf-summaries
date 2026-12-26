@@ -285,7 +285,8 @@ def _show_status(found: Status) -> None:
     _show_more(found.failed_recently - len(found.failures))
     typer.echo(f"Stuck in processing (the lock has run out): {found.stuck}")
     for stuck in found.stuck_documents:
-        typer.echo(f"  {stuck.id}  {stuck.name}  {_age(stuck.expired_for)} ago")
+        since = "no lock time" if stuck.expired_for is None else f"{_age(stuck.expired_for)} ago"
+        typer.echo(f"  {stuck.id}  {stuck.name}  {since}")
     _show_more(found.stuck - len(found.stuck_documents))
 
 

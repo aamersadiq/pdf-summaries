@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import NamedTuple
 from uuid import UUID
 
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, func, or_, select
 
 from pdfsum.db.schema import DocStatus, ReviewState, documents
 
@@ -27,7 +27,8 @@ class Failure(NamedTuple):
 class Stuck(NamedTuple):
     id: UUID
     name: str
-    expired_for: timedelta
+    expired_for: timedelta | None
+    """None if the row has no lock time at all."""
 
 
 class Status(NamedTuple):
@@ -40,7 +41,7 @@ class Status(NamedTuple):
     failures: list[Failure]
     """The newest ones, at most ``LISTED``."""
     stuck: int
-    """Documents in ``processing`` whose lock has run out."""
+    """Documents in ``processing`` whose lock has run out or is missing."""
     stuck_documents: list[Stuck]
     """Those stuck longest, at most ``LISTED``."""
 
@@ -78,7 +79,7 @@ def read_status(conn: Connection) -> Status:
     ).all()
     expired = (
         documents.c.status == DocStatus.processing,
-        documents.c.locked_until < func.now(),
+        or_(documents.c.locked_until.is_(None), documents.c.locked_until < func.now()),
     )
     stuck = conn.execute(
         select(
@@ -87,7 +88,7 @@ def read_status(conn: Connection) -> Status:
             (func.now() - documents.c.locked_until).label("expired_for"),
         )
         .where(*expired)
-        .order_by(documents.c.locked_until, documents.c.id)
+        .order_by(documents.c.locked_until.nulls_first(), documents.c.id)
         .limit(LISTED)
     ).all()
     return Status(
