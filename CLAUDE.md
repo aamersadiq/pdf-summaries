@@ -30,7 +30,7 @@ PDFs dropped into `input/` are summarised and recorded in a PostgreSQL table (pa
 
 ## Status
 
-See `build_docs/STATUS.md` (stage) and `build_docs/STATE.md` (where we are, next step). No code yet.
+See `build_docs/STATUS.md` (stage) and `build_docs/STATE.md` (where we are, next step). The code is in `src/pdfsum/`.
 
 ## Documentation location
 

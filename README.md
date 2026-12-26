@@ -8,9 +8,11 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
 
 ## Quick start
 
-1. **Once:** create `.env` with random secrets.
+1. **Once:** get the code and create `.env` with random secrets.
 
    ```powershell
+   git clone https://github.com/aamersadiq/pdf-summaries.git
+   cd pdf-summaries
    docker compose run --rm init
    ```
 
@@ -22,7 +24,7 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
    docker compose up -d --wait
    ```
 
-   The first start downloads about 1 GB of images and the local model (about 1.5 GB for the default `lfm3-vl:2b-q4_K_M`), so it takes a while. Later starts are quick: the model stays in its volume and is not downloaded again.
+   The first start downloads about 5 GB of images (Ollama is 3.5 GB of that) and the local model (about 1.5 GB for the default `lfm3-vl:2b-q4_K_M`), so it takes a while. Later starts are quick: the model stays in its volume and is not downloaded again.
 
    The worker summarises with the local Ollama model by default (`LLM_PROVIDER=ollama`). A `.env` made while the fake summariser was the default may still say `LLM_PROVIDER=fake`: change it to `ollama`. If the provider cannot be used (for example `LLM_PROVIDER=anthropic` with an empty `ANTHROPIC_API_KEY`), the worker stops at start and says why, and `up --wait` fails, because the worker never becomes healthy.
 
@@ -30,7 +32,15 @@ Everything runs in one Docker Compose project: the database, a local LLM (Ollama
 
    The worker is healthy only while its loop runs: it touches a heartbeat file on every loop and before every model call, and its healthcheck (`pdfsum healthcheck`) fails once that is older than the longer of two poll intervals and one model request (`LLM_TIMEOUT_SECONDS`), plus a minute.
 
-4. Drop PDFs into `data/input/`. Within about a minute each one is recorded in the database and moved to `data/processed/` or `data/failed/` (renamed `<document_id>_<name>`). To keep the PDF folders somewhere else (another disk or a share), set `PDF_DATA_DIR` in `.env`; it holds `input/`, `processed/` and `failed/`. The default is `./data`.
+4. Drop PDFs into `data/input/`. The file name must hold the 8-digit ASX announcement ID, for example `BHP_02791234.pdf`, and end in `.pdf` (other files are left where they are). Within about a minute the PDF is recorded in the database. When it is done, it is moved to `data/processed/` or `data/failed/` (renamed `<document_id>_<name>`). On the local model a short PDF takes a few minutes. To keep the PDF folders somewhere else (another disk or a share), set `PDF_DATA_DIR` in `.env`; it holds `input/`, `processed/` and `failed/`. The default is `./data`.
+
+5. Read the summaries, newest first (or use a [database tool](#connect-a-database-tool)):
+
+   ```powershell
+   docker compose exec postgres psql -U pdfsum -d pdfsum -x -c "SELECT original_name, status, is_published, last_error, summary_markdown FROM documents ORDER BY created_at DESC LIMIT 5"
+   ```
+
+   `is_published` is false while a summary waits for a person: see [Reviewing held summaries](#reviewing-held-summaries).
 
 ## The three commands
 
@@ -61,11 +71,22 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 
 **Stopping.** `docker compose stop` and `docker compose down` can take up to 2 minutes. The worker starts nothing new and gives the PDF it is working on 90 seconds (`STOP_GRACE_SECONDS`) to finish. Then it cuts the model call and puts the document back: the PDF stays in `input/`, the attempt does not count, and the next start does it again. For another time, set both `STOP_GRACE_SECONDS` and `WORKER_STOP_GRACE_PERIOD` in `.env`. The second must be at least `STOP_GRACE_SECONDS` + `DATABASE_TIMEOUT_SECONDS` + 20 seconds (90 + 10 + 20 = 120 by default), or Docker may kill the worker first. Ctrl+C during `process` does the same. It then exits 1.
 
+**A PDF ends in `data/failed/`.** `pdfsum status` shows the reason for the last 24 hours, and `last_error` in the `documents` table keeps it:
+
+| Reason | What to do |
+|---|---|
+| `no_announcement_id`, `ambiguous_announcement_id` | The file name has no 8-digit ID, or more than one. Rename the PDF and drop it into `input/` again |
+| `announcement_id_conflict` | Another document already has that ID, with different content. Check which PDF is right |
+| `too_many_pages` | Over `MAX_PAGES`. Raise it in `.env`, run `docker compose up -d --wait`, then `retry` |
+| `encrypted` | The PDF needs a password to open. Drop in a copy without one |
+| `corrupt`, `no_pages` | See "A damaged PDF" below |
+| Anything else | Usually the model or the file could not be reached. See the worker's log, then `retry` |
+
 **A move is blocked (`move_blocked` in the log).** A crash while copying can leave a partial file at the target. The worker never overwrites it, so it leaves the PDF in `input/` and logs the error with both paths (`source` and `target`) on every scan. Check the target: if it is smaller than the source or does not open, delete the target. The worker finishes the move on its next scan. Never delete the source.
 
 **A PDF stays in `input/` (`source_not_removed` in the log).** It is filed, but the worker cannot delete it from `input/`. Give the worker write access to that folder, or close the program that has the file open. The worker tries again on every scan. You can also delete this source yourself, because the log line only appears once the copy at `target` is complete.
 
-**A damaged PDF (`corrupt` or `no_pages` as the reason).** Just drop the good copy into `input/`, under the same name. The damaged PDF has given up its announcement ID, so the good copy is processed like any new file. The damaged one stays in `data/failed/`. A document that failed this way before 2026-12-26 still holds its ID: run `retry` on it once, and drop the good copy when it has failed again.
+**A damaged PDF (`corrupt` or `no_pages` as the reason).** Just drop the good copy into `input/`, under the same name. The damaged PDF has given up its announcement ID, so the good copy is processed like any new file. The damaged one stays in `data/failed/`. If you dropped both together, the good one can end in `data/failed/` too, as `announcement_id_conflict`: drop it into `input/` once more and it is processed. A document that failed this way before 2026-12-26 still holds its ID: run `retry` on it once, and drop the good copy when it has failed again.
 
 ## Reviewing held summaries
 
@@ -94,7 +115,7 @@ If the queue is missing (the log says `Langfuse has no annotation queue named ..
 
 ### With the CLI (the backup)
 
-It works without Langfuse, inside the worker container or with `uv run pdfsum`. The decision is also shown in Langfuse as a score.
+It works without Langfuse. Put `docker compose exec worker` in front of each command. The decision is also shown in Langfuse as a score.
 
 ```
 pdfsum review list                          # held summaries and the checks that failed
@@ -243,8 +264,8 @@ uv run pytest -m "not live"
 uv run ruff check . ; uv run ruff format --check . ; uv run mypy
 ```
 
-The database tests use Testcontainers, so they need Docker but never touch the running stack. Code run this way cannot reach the stack's database or Ollama, which are not published to the host.
+The database tests use Testcontainers, so they need Docker but never touch the running stack. Code run this way cannot reach Ollama, which is not published to the host. The database is, on `127.0.0.1` (see [Connect a database tool](#connect-a-database-tool)).
 
 ## Docs
 
-Build documentation is in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, `ARCHITECTURE.md`, `TECH_STACK.md`, and the specs and plans.
+Build documentation is in [`build_docs/`](build_docs/): `STATE.md` and `STATUS.md` for where we are, `ARCHITECTURE.md` for how it is built, `TRACING_AND_EVALUATIONS.md` for how summaries are checked, `TECH_STACK.md`, and the specs and plans.

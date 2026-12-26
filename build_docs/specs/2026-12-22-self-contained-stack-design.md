@@ -46,12 +46,12 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
 ![Self-contained local stack](../diagrams/local-stack.drawio.svg)
 
 **How to read the diagram.** The large grey box is the one Docker Compose project, `pdfsum`. Everything inside it shares one private network.
-- **Top row (dashed grey):** jobs that run once and exit. `init` writes `.env`, `migrate` builds the database tables, `ollama-init` downloads the local models, and `langfuse-setup` creates the review queue. `eval` runs only when asked: the test-set tools (`add`, `draft-facts`, `sync-dataset`, `run`, `runs`, `accept`), which use `postgres`, a model and Langfuse; its arrows are left out.
+- **Top row (dashed grey):** jobs that run once and exit. `init` writes `.env`, `migrate` builds the database tables, `ollama-init` downloads the local models, and `langfuse-setup` creates the review queue. `eval` runs only when asked: the test-set tools (`add`, `draft-facts`, `sync-dataset`, `run`, `rescore`, `runs`, `accept`), which use `postgres`, a model and Langfuse; its arrows are left out.
 - **Middle row:** the parts that keep running. The `worker` (blue) polls `data/input`, writes to `postgres` (green) and calls a model. It calls `ollama` (orange) when `LLM_PROVIDER=ollama`, or the Claude API (red, outside) when `LLM_PROVIDER=anthropic`. The dashed `test, dev` box runs only when a developer asks: `test` runs the quality checks, and `dev` is the dev container used for debugging.
 - **Bottom box (purple):** Langfuse's own services, from its official compose file. Only `langfuse-web` is reachable from outside, through one published port, which the reviewer's browser uses.
 - **Bottom right (grey):** your database tool (DBeaver, pgAdmin) reaches `postgres` on `127.0.0.1:5433`, the only other published port. Both ports are loopback only and can be changed (`LANGFUSE_WEB_PORT`, `POSTGRES_HOST_PORT`).
 - **Right side:** the PDF folders `data/input`, `data/processed` and `data/failed` are mounted into the worker. Their parent is `data/` by default; `PDF_DATA_DIR` moves it. Your PDFs live there and are never deleted by the clean-up command.
-- **Footer:** `docker compose down` keeps the data in named volumes; `down -v` deletes it.
+- **Footer:** `docker compose down` keeps the data in named volumes; `docker compose --profile "*" down -v --remove-orphans` deletes it.
 
 ### 4.1 Services (compose project `pdfsum`)
 
@@ -80,7 +80,7 @@ Why now: at Gate 0, the local LLM was going to be borrowed from another project'
   - **why `migrate` and `ollama-init` wait for Task 1.7 (user decision A, 2026-12-22):** `docker compose up -d --wait` (Compose v5.1.4) exits 1 when a one-shot container has already exited (even with code 0) and no service waits for it. It is reliable only when a long-running service depends on the one-shot with `service_completed_successfully`. That service is the worker, so `migrate` and `ollama-init` arrive with it in Task 1.7. Until then Phase 0 has no one-shot services, and the model is pulled by the worker's stack in Task 1.7;
   - `up --wait` returns only when every service is healthy or has finished.
 - **The PDF folders** are bind mounts: `${PDF_DATA_DIR:-./data}/input`, `.../processed` and `.../failed` (by default `./data/input` etc.) map to `/data/...` in the worker. No compose command deletes them, because they hold the user's files.
-- **Named volumes:** `pgdata`, `ollama-models` and Langfuse's own volumes. `down` keeps them; `down -v` deletes them.
+- **Named volumes:** `pgdata`, `ollama-models` and Langfuse's own volumes. `down` keeps them; `docker compose --profile "*" down -v --remove-orphans` deletes them.
 
 ### 4.2 Langfuse without a sign-up
 

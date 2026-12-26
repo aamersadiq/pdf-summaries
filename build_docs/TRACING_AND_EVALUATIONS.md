@@ -3,7 +3,7 @@
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
 Last updated: 2026-12-26
-Status: approved with the design. **Built so far:** tracing (§2), the automatic checks (§3.2) and their scores in Langfuse, the online judge (§3.3), human review (§4), and the test set with its gate (§3.4). **Still to come:** the first Claude run on the real test set, which confirms the limits. Decisions made with the user are marked *(user)*.
+Status: built. What is still open is in §8. Decisions made with the user are marked *(user)*.
 
 Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
@@ -47,9 +47,9 @@ The process flow below marks where each kind of check happens and what each step
 - **trace tag:** a label for filtering traces, such as `failed` or `held-for-review`.
 
 *Walking through it:*
-1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped.
+1. **Arrival** (not traced, log line only). The worker waits until the file has stopped changing: its size and modified time are the same at two scans at least `FILE_STABLE_SECONDS` (10) apart. Only the top level of `input/` is scanned, and names starting with `.` or `~` (hidden, Office lock and macOS `._` files) are skipped. So is any file that does not end in `.pdf`: it stays in `input/`, without a log line.
 2. **Register** (span `register`). The trace itself starts when the row is claimed, one `summarise-document` trace per attempt, and ends after "Move". Registration happened in an earlier scan, before there was an attempt, so its span is short and shows what was stored, with the real time in `registered_at`. A file rejected or found to be a duplicate at registration has no trace, only a log line and its row. All attempts for the same PDF are grouped by `document_id`. The worker reads the ASX ID from the filename and fingerprints the file (SHA-256). It then rejects the file (no ID, more than one different ID, or an ID already used for different content), records it as a duplicate, or inserts a `pending` row. Re-dropping a failed file retries it.
-3. **Claim** (span `claim`). The worker locks the row and counts the attempt.
+3. **Claim** (span `claim`). The worker locks the row and counts the attempt. A PDF with more than `MAX_PAGES` (10) pages then fails at once as `too_many_pages`, so on Claude nothing is split in step 4 by default. The local model takes 5 pages at a time, so there a PDF of 6 to 10 pages is split into 5-page sections.
 4. **Summarise** (span `summarise`). One model call for a document that fits in one request. A larger one is split into 40-page sections, each summarised, then combined. Every call is a **generation**, and every generation is also saved as a row in Postgres (`llm_calls`), failed calls included (outcome = the error class, with the error text). An answer that did not fit the schema (`SchemaError`) was still paid for, so its tokens, cost and time are recorded in Postgres and on the Langfuse generation; a call with no answer has none.
 5. **Call OK?** On an error or invalid output, the worker retries, up to 3 attempts in all. After the last one the file goes to `failed/` and the trace is tagged `failed`.
 6. **Programmatic checks** (teal; a span and a score each):
@@ -124,6 +124,7 @@ summarise-document                         (trace)
 | `duplicate` | | The same content succeeded meanwhile |
 | `failed` | `failed` | The attempt failed (level ERROR, with the reason). `will_retry` says if another attempt follows |
 | `claim_lost` | | Another worker took the document over (level WARNING) |
+| `stopped` | | The worker was told to stop and gave the document back. The attempt does not count |
 
 If the worker process is killed outright, the steps already sent are in Langfuse but the root is missing. The next attempt gets its own trace.
 
@@ -138,7 +139,7 @@ If the worker process is killed outright, the steps already sent are in Langfuse
 - token usage (input, output, cache reads), cost, latency, provider request ID;
 - any error, with the try number (`try`: 1 or 2, the second after an answer that did not fit the schema). Failed calls are generations too, at level ERROR. Retries inside a provider's own client are not shown one by one.
 
-**The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but with today's configuration it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), that neither the worker container nor a reviewer's browser can reach. Publishing MinIO's port would fix it; a reverse proxy on the existing web port might too (untested). *Open:* not decided.
+**The PDF itself is not attached.** The trace carries its path instead, in `pdf_path` (updated after the move). Langfuse 4.101.0 does accept `application/pdf`, but with today's configuration it answers with an upload address on its file store, MinIO (`http://localhost:9090/...`), that neither the worker container nor a reviewer's browser can reach (open point, §8).
 
 **Inside a `judge-summary` trace.** One trace per attempt to grade a summary, with one generation, `judge` (prompt, answer, tokens, cost, time). It has the same metadata as above, but `model` and `prompt_version` are the judge's, plus `document_trace_id`, the trace of the summary it graded. Its `outcome` is `graded`, `stopped` (the worker had to stop before the call, or cut it), `failed` (tag `failed`; `will_retry` says if another attempt follows) or `summary_changed` (level WARNING: the document was summarised again during the call). If the PDF was refused before the call, there is no generation. The `faithfulness` score is not here but on the document's trace, where the reviewer looks. That trace has ended by then, so a summary the judge takes down keeps its `outcome` of `published` and gets no `held-for-review` tag.
 
@@ -159,7 +160,7 @@ Every generation also writes an `llm_calls` row (ARCHITECTURE.md §4), with the 
 
 ### 2.5 Cost
 
-- Cost is computed from `config/prices.yaml` (price per million input and output tokens, per model). Updating prices is a one-file change.
+- Cost is computed from `config/prices.yaml` (price per million input, output and cache-read tokens, per model). Updating prices is a one-file change.
 - Ollama costs are recorded as 0.
 - **An answered call has its tokens and cost, also when its answer was of no use:** an answer that does not fit the schema, a refusal, or an answer to a prompt over the context window.
 - **A call without an answer has an unknown cost.** It may have been paid for, but the provider never told us. Its `llm_calls` row has 0 tokens and US$0, and says why: `outcome` `LLMTimeoutError` with an `error` that starts with `timeout:`, `CallStopped` with `stopped:`, or `TransientLLMError` with `connection:`. These costs are not in any total (`documents`, Langfuse, an eval run), so the provider's bill can be a little higher.
@@ -305,18 +306,20 @@ These run inside the worker after every summary. They're plain code: fast, free 
 
 ### 3.4 Layer 3: the offline test set (the gate)
 
-**What's in it.** 30–50 real announcements, chosen to cover the cases that matter:
+**What's in it.** 30–50 real announcements, chosen to cover the cases that matter. Today there are 33, each with an answer key a person has checked:
 
-| Kind | At least |
-|---|---|
-| Results / quarterly activity | 8 |
-| Capital raising | 5 |
-| Exploration / drilling | 5 |
-| Annual report (over 100 pages: tests split + combine) | 2 |
-| Investor presentation (chart-heavy) | 3 |
-| Director change, trading halt and other short notices | 6 |
-| Scanned PDF (no text layer) | 2 |
-| Tricky: many similar numbers, restated figures, tables over pages | 4 |
+| Kind | Aim, at least | Now |
+|---|---|---|
+| Results / quarterly activity | 8 | 10 |
+| Capital raising | 5 | 5 |
+| Exploration / drilling | 5 | 5 |
+| Annual report (over 100 pages: tests split + combine) | 2 | 0 |
+| Investor presentation (chart-heavy) | 3 | 2 |
+| Director change, trading halt and other short notices | 6 | 7 |
+| Scanned PDF (no text layer) | 2 | 1 |
+| Tricky: many similar numbers, restated figures, tables over pages | 4 | 3 |
+
+Annual reports have to wait: `eval add` refuses a PDF over `MAX_PAGES` (10). So the gate says nothing yet about long documents.
 
 **Where it lives.**
 - The PDFs live outside git, in `EVAL_DATASET_DIR`.
@@ -324,7 +327,7 @@ These run inside the worker after every summary. They're plain code: fast, free 
 
 **`facts.yaml`**, drafted by the model *(user)* and then checked by a person:
 ```yaml
-case_id: cap-raise-003
+case_id: capital-raising-003
 reviewed: false            # a person sets true after checking
 must_include:              # ≤ 8 short docs, ≤ 20 long docs
   - id: amount
@@ -418,6 +421,7 @@ All thresholds are in `config/eval_thresholds.yaml`. Changing a threshold is a c
   - a `gate_passed` score (true or false) on the run *(user)*, whose comment says which thresholds failed.
 - **Report:** `evals/reports/<run>.md`, not in git: the result and why, a table of each measure with its limit, each case with what was wrong, the cases with unchecked answer keys apart, the change against the last accepted run, cost and time. If it cannot be written, the result in Postgres stands.
 - **Accepting a run:** a passing Claude run becomes the new baseline with `pdfsum eval accept <run_id>`, which records who accepted it and when. The run accepted last is the baseline. Accepting twice changes nothing.
+- **The baseline now:** `v2-claude-sonnet-5-5-20261226-0256-rescored-20261226-0357`, accepted on 2026-12-26 *(user)*. With it, prompt `v2` became the default (`PROMPT_VERSION`). It is a re-score of the second Claude run. All 33 cases count: average faithfulness 4.91, lowest 3, coverage 0.89, format 96.97%, numbers 100%, no forbidden statement.
 - **When to run:**
   - every prompt or model change;
   - before each release;
@@ -523,13 +527,14 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | `LANGFUSE_REVIEW_QUEUE` | `Summary review` | Annotation queue name |
 | `REVIEW_SYNC_SECONDS` | 60 | How often decisions are read back and held summaries that are not in the queue are added (at least 1) |
 | `JUDGE_MODEL` | `claude-opus-5-5` | Judge in production |
+| `PROMPT_VERSION` / `JUDGE_PROMPT_VERSION` | `v2` / `v1` | Versions of the summary prompts and of the judge prompts |
 | `OLLAMA_JUDGE_MODEL` | `lfm3-vl:2b-q4_K_M` | Judge locally |
 | `JUDGE_SAMPLE_RATE` | 0.05 | Online sample share, from 0 (only scanned PDFs) to 1 (every summary) |
 | `EVAL_DATASET_DIR` | `./evals/dataset` | Test-set PDFs (outside git). In Compose it is `/data/eval`; the host folder is `EVAL_DATA_DIR` |
 | `DRAFT_PROMPT_VERSION` | `v2` | Version of the `draft_facts` prompt |
 | `EVAL_THRESHOLDS_FILE` | `config/eval_thresholds.yaml` | Gate thresholds and the default spending limit, see §3.4 |
-| `config/tone_denylist.txt` | see §3.2 | Advice and opinion words |
-| `config/prices.yaml` | per model | Cost calculation |
+| `TONE_DENYLIST_FILE` | `config/tone_denylist.txt` | Advice and opinion words |
+| `PRICES_FILE` | `config/prices.yaml` | Price per model, for the cost |
 
 ---
 
@@ -556,13 +561,9 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 
 ---
 
-## 8. To verify during the build
+## 8. What we learnt about Langfuse, and open points
 
-Settled in Task 4.1 (SDK 5.3.0, server 4.101.0):
-
-- **PDF attachments:** accepted by the API, but the upload address is unreachable with today's configuration. The trace carries `pdf_path` instead (§2.2).
-
-Settled in Task 4.2 (same versions, run against the server unless noted):
+How Langfuse behaves (SDK 5.3.0, server 4.101.0; tried on the server unless noted). Check these again when you upgrade it:
 
 - **Queues:** names are unique (a second one gets HTTP 400). The API cannot delete or change a queue. Items can be added twice, for a trace that does not exist too, and can be deleted. They are listed newest first, with no filter by trace.
 - **Editing a score** keeps its id and its `timestamp` and moves `updatedAt`. Sending the same id **and the same `timestamp`** through the API does the same; with another `timestamp`, Langfuse may go on listing the old value (it lists the version with the latest `timestamp` first). For the web page this was read in the server's code, not clicked. The web page also reuses a reviewer's earlier score on the same trace, so there is normally one per trace.
@@ -573,5 +574,6 @@ Settled in Task 4.2 (same versions, run against the server unless noted):
 
 Still open:
 
-- **Eval runs as experiments:** the attributes were checked against the SDK 5.3.0 and the code of server 4.101.0, not yet with a real run. Look at the first `eval run` in Langfuse.
-- How well the **local judge** (the local model, `lfm3-vl:2b-q4_K_M` by default) agrees with the Claude judge. This is for information only; it never gates.
+- **The PDF in the trace** (§2.2). A reviewer opens it from the folder. Publishing MinIO's port would let Langfuse show it, and a reverse proxy on the web port might too (untested). Not decided, because it opens one more port and reviewing works without it.
+- **Long documents.** Neither the test set nor the judge covers them (§3.3, §3.4). They wait for the phase that raises `MAX_PAGES`.
+- **The local judge** (`lfm3-vl:2b-q4_K_M` by default). Nobody has measured how well it agrees with the Claude judge. It never gates, so nothing depends on it.
