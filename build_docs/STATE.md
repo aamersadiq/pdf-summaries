@@ -215,3 +215,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `results-004` (period end date removed from fact 1, one reason kept in fact 2, true notes in brackets removed from must-not). Reviewed: 14 of 33.
 - 2026-12-26: **User approved** the answer key `results-001` (period end date and the $70.5m herd gain removed, assets and gearing joined, cattle sales and production cost split). Reviewed: 15 of 33.
 - 2026-12-26: **User approved** the answer key `results-002` (period end date, reasons in facts 2 and 8 and the dividend payment date removed, two must-not lines reworded without true statements). Reviewed: 16 of 33.
+- 2026-12-26: **User approved** the answer key `results-005` (facts 1, 5 and 8 shortened, Net Operating Income removed, a true statement cut from must-not, old "not found" note deleted). Reviewed: 17 of 33.

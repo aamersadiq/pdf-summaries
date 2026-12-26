@@ -5,12 +5,11 @@
 # - must_not_include holds mistakes a summary could easily make.
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
-# Not found in the PDF text: $3.3m, $6.7m
 case_id: results-005
-reviewed: false
+reviewed: true
 must_include:
 - id: revenue
-  fact: Group revenue (fee and trading income) fell 15.5% on the prior corresponding period to $92.2 million
+  fact: Group revenue fell 15.5% on the prior corresponding period to $92.2 million
     in 1H27.
   figures:
   - 15.5%
@@ -30,30 +29,22 @@ must_include:
     that a transaction will proceed.
   figures: []
 - id: outlook-profit
-  fact: OFX expects to return to positive underlying NPAT in 2H27, helped by targeted NOI growth of 2-3%
-    and approximately $10 million in cost savings.
+  fact: OFX expects to return to positive underlying NPAT in 2H27, helped by approximately $10 million
+    in cost savings.
   figures:
-  - 2-3%
   - $10 million
 - id: opex-guidance
   fact: FY27 underlying operating expenses are expected to be between $159 million to $162 million.
   figures:
   - $159 million
   - $162 million
-- id: noi
-  fact: Net Operating Income was $89.2 million, down 15.0% on the prior corresponding period.
-  figures:
-  - $89.2 million
-  - 15.0%
 - id: cash
-  fact: Net Cash Held was $63.3 million at 30 September 2026.
+  fact: Net Cash Held was $63.3 million.
   figures:
   - $63.3 million
-  - 30 September 2026
 must_not_include:
 - A transaction with Equals has been agreed or is certain to proceed.
-- OFX has already returned to profitability; the return to positive underlying NPAT is only expected in
-  2H27.
+- OFX has already returned to profitability.
 - The approximately $10 million cost savings have already been realised in 1H27.
 - Revenue or NOI increased compared to the prior corresponding period.
 - OFX made an underlying or statutory profit in 1H27.
