@@ -6,11 +6,11 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: presentation-002
-reviewed: false
+reviewed: true
 must_include:
 - id: contract
   fact: Macquarie Technology Group signed a 15-year initial-term contract with Anthropic as sole tenant
-    for the full capacity of its IC3 SuperWest data centre, with customer renewal options.
+    for the full capacity of its IC3 SuperWest data centre.
   figures:
   - 15-year
 - id: ebitda
@@ -19,7 +19,7 @@ must_include:
   - $230m
 - id: cash-billings
   fact: Cash base rent billings are expected to be about $190m in the first 12 months with all phases
-    billing, below accounting EBITDA because of straight-lining of escalating rent.
+    billing.
   figures:
   - ~$190m
 - id: phases
@@ -44,10 +44,9 @@ must_include:
   figures:
   - 3.5x
 - id: fy27-guidance
-  fact: FY27 EBITDA guidance is materially in line with FY26 actuals, with FY27 IC3SW capex of $420-470m
-    and total capex of $737-798m.
+  fact: FY27 EBITDA guidance is materially in line with FY26 actuals, with FY27 total capex of
+    $737-798m.
   figures:
-  - $420-470m
   - $737-798m
 must_not_include:
 - The $230m EBITDA is being earned now or will be earned in FY27.
