@@ -4,7 +4,7 @@
 # A phrase does not match when a hyphen joins it to another word: "a buy" is not in "a buy-back".
 # A one-word entry does: "strong" is in "strong-performing".
 # A line starting with ! is an allowed phrase, matched the same way. It is taken out of the text
-# before the entries are looked for: with "!a buy back", "a buy back of shares" is not "a buy".
+# before the entries are looked for: with "!a buy back of", "a buy back of shares" is not "a buy".
 # Blank lines and lines starting with # are ignored.
 
 # Buy, sell and hold only as advice. "The company will buy a mine" is a fact.
@@ -77,6 +77,8 @@ downgraded the shares to buy
 downgraded the shares to sell
 downgraded the shares to hold
 a good buy
+a good sell
+a good hold
 a must buy
 a must sell
 a must hold
@@ -89,15 +91,33 @@ good time to hold
 great time to hold
 buy now
 
-# Plain facts that hold one of the phrases above. The last ones have a long dash.
-!buy now, pay later
-!buy now pay later
-!a buy back
-!a sell down
+# Plain facts that hold one of the phrases above. Some have a long dash. Keep them long enough
+# that no advice fits in: "!a buy back" would let "rated the shares a buy back in May" pass.
+!a buy back of
+!a buy back program
+!a buy back programme
+!a buy back plan
+!a buy back offer
+!a buy–back of
+!a buy–back program
+!a buy–back programme
+!a buy–back plan
+!a buy–back offer
+!a sell down of
+!a sell down by the
+!a sell down by its
+!a sell–down of
+!a sell–down by the
+!a sell–down by its
 !a hold point
-!a hold harmless
-!a buy–back
-!a sell–down
+!a hold harmless agreement
+!a hold harmless clause
+!a buy now, pay later
+!a buy now pay later
+!the buy now, pay later
+!the buy now pay later
+!its buy now, pay later
+!its buy now pay later
 
 attractive
 compelling
