@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build (Phase 6)**
+**Current stage: Build (Phase 6 done, Gate 6 waiting for the user)**
 
 Last updated: 2026-12-26
 
@@ -22,7 +22,7 @@ Last updated: 2026-12-26
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
 | 5. Evaluation | Done; **Gate 5 approved 2026-12-26** (33 approved answer keys; baseline is the re-scored second Claude run with prompt v2) | Gate 5: first Claude eval run |
-| 6. Release readiness | **In progress** (6.1, 6.1b, 6.1c and 6.2 done; full review running) | Gate 6: ready to run for real |
+| 6. Release readiness | **Done**; Gate 6 is waiting for the user's approval | Gate 6: ready to run for real |
 
 ## Stage history
 
@@ -53,3 +53,4 @@ Last updated: 2026-12-26
 - 2026-12-25: Phase 4 built (Tasks 4.1 and 4.2, both reviewed). **Gate 4 ready: waiting for the user's approval.** The user's approval of a held summary in Langfuse was applied and published within a minute.
 - 2026-12-25: **Gate 4 approved by the user.** Phase 5 (evaluation) started.
 - 2026-12-26: **Gate 5 approved by the user.** Phase 6 (release readiness) started.
+- 2026-12-26: Phase 6 built (Tasks 6.1, 6.1b, 6.1c, 6.2), full review of all the code done, its findings fixed and reviewed again. 2,346 tests pass. **Gate 6 ready: waiting for the user's approval.**
