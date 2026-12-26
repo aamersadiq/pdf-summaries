@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from pdfsum.config import Settings
 
@@ -126,3 +127,17 @@ def test_time_limits_must_be_positive(name: str, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv(name.upper(), "0")
     with pytest.raises(ValueError, match=name):
         Settings(_env_file=None)
+
+
+def test_a_bad_setting_prints_no_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check of the whole model would otherwise print every value, the key with them."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:secret-value@h/db")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret-value")
+    for name, value in (("LLM_TIMEOUT_SECONDS", "9000"), ("MAX_PAGES", "secret-value")):
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            with pytest.raises(ValidationError) as info:
+                Settings(_env_file=None)
+        assert "secret-value" not in str(info.value)
+        assert "input_value" not in str(info.value)

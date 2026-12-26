@@ -425,3 +425,22 @@ def test_the_time_to_stop_is_a_compose_only_key() -> None:
     marker = "# ==== Docker Compose only (not read by the app) ===="
     app, compose = ENV_EXAMPLE.read_text(encoding="utf-8").split(marker)
     assert "\nWORKER_STOP_GRACE_PERIOD=\n" in compose and "\nSTOP_GRACE_SECONDS=90\n" in app
+
+
+@pytest.mark.parametrize("file", ["compose.yaml", "compose.langfuse.yaml"])
+def test_every_service_has_a_limit_on_its_log_files(file: str) -> None:
+    services = yaml.safe_load((ROOT / file).read_text(encoding="utf-8"))["services"]
+    for name, service in services.items():
+        logging = service.get("logging", {})
+        assert logging.get("driver") == "json-file", name
+        assert set(logging["options"]) == {"max-size", "max-file"}, name
+
+
+def test_langfuse_sends_no_telemetry_by_default() -> None:
+    services = yaml.safe_load((ROOT / "compose.langfuse.yaml").read_text(encoding="utf-8"))[
+        "services"
+    ]
+    for name in ("langfuse-web", "langfuse-worker"):
+        assert services[name]["environment"]["TELEMETRY_ENABLED"] == "${TELEMETRY_ENABLED:-false}"
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "\nTELEMETRY_ENABLED=false\n" in example

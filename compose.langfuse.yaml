@@ -8,10 +8,17 @@
 # pdfsum: Only langfuse-web is published, on 127.0.0.1. Everything else stays on the compose network.
 # pdfsum: The upstream header comments are dropped: they describe ports and a gateway this file no longer has.
 
+x-logging: &logging # pdfsum: the same as in compose.yaml, so the logs cannot fill the disk
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   langfuse-worker:
     image: docker.langfuse.com/langfuse/langfuse-worker:4.101.0 # pdfsum: exact version; was ${LANGFUSE_IMAGE_TAG:-4}
     restart: always
+    logging: *logging # pdfsum: a limit on the log files
     depends_on: &langfuse-depends-on
       langfuse-postgres: # pdfsum: was postgres, which would clash with the app's postgres
         condition: service_healthy
@@ -33,7 +40,7 @@ services:
       DATABASE_URL: postgresql://postgres:${LANGFUSE_POSTGRES_PASSWORD:-}@langfuse-postgres:5432/postgres # pdfsum: built from one password; was a CHANGEME default
       SALT: ${SALT:-} # pdfsum: was a CHANGEME default
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-} # pdfsum: was a CHANGEME default
-      TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-true}
+      TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false} # pdfsum: off by default; was true
       LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-false}
       # Lets the worker reach the web service internally for in-app agent MCP
       # calls without redirecting NEXTAUTH_URL, which also builds links for
@@ -138,6 +145,7 @@ services:
   langfuse-web:
     image: docker.langfuse.com/langfuse/langfuse:4.101.0 # pdfsum: exact version; was ${LANGFUSE_IMAGE_TAG:-4}
     restart: always
+    logging: *logging # pdfsum: a limit on the log files
     depends_on: *langfuse-depends-on
     ports:
       - 127.0.0.1:${LANGFUSE_WEB_PORT:-3000}:3000 # pdfsum: local only; the port is configurable
@@ -179,6 +187,7 @@ services:
   clickhouse:
     image: docker.io/clickhouse/clickhouse-server:26.3.62.3
     restart: always
+    logging: *logging # pdfsum: a limit on the log files
     user: "101:101"
     # pdfsum: refuse to start without a password (the image would allow none)
     entrypoint: ["sh", "-c", "[ -n \"$$CLICKHOUSE_PASSWORD\" ] || { echo 'CLICKHOUSE_PASSWORD is not set. Run docker compose run --rm init first' >&2; exit 1; }; exec /entrypoint.sh"]
@@ -200,6 +209,7 @@ services:
   minio:
     image: cgr.dev/chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b # pdfsum: pinned by digest, was latest
     restart: always
+    logging: *logging # pdfsum: a limit on the log files
     entrypoint: sh
     # create the 'langfuse' bucket before starting the service
     command: -c '[ -n "$$MINIO_ROOT_PASSWORD" ] || { echo "MINIO_ROOT_PASSWORD is not set. Run docker compose run --rm init first" >&2; exit 1; }; mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
@@ -219,6 +229,7 @@ services:
   redis:
     image: docker.io/redis:7.4.12 # pdfsum: exact version, was 7
     restart: always
+    logging: *logging # pdfsum: a limit on the log files
     # pdfsum: the password comes from .env; the container stops without it
     command:
       - sh
@@ -238,6 +249,7 @@ services:
   langfuse-postgres: # pdfsum: was postgres, which would clash with the app's postgres
     image: docker.io/postgres:17.12 # pdfsum: exact version, was ${POSTGRES_VERSION:-17}
     restart: always
+    logging: *logging # pdfsum: a limit on the log files
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 3s

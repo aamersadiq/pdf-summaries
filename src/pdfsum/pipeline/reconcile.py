@@ -24,7 +24,7 @@ worker starts, before the first scan, and repairs each such window
 (e) A hard crash during the copy fallback of ``move_into`` left a partial file at the
     target. The move refuses to overwrite it; the error names both paths and the source is
     left in place, with the row pointing at it. An operator removes the partial file, and
-    the next tick finishes the move (see ARCHITECTURE.md §7 and the README).
+    the next tick finishes the move (see ARCHITECTURE.md §4 and the README).
 
 A file belongs to a row only if its SHA-256 is the row's. A different PDF that has the name of
 a finished row's lost file is a new document: the scan registers it.

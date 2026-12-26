@@ -16,7 +16,11 @@ from pdfsum.limits import (
 class Settings(BaseSettings):
     """All settings. Names and defaults follow .env.example."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        hide_input_in_errors=True,  # an error may not print a value: it can be a secret
+    )
 
     # Secrets
     anthropic_api_key: SecretStr = SecretStr("")
@@ -40,6 +44,9 @@ class Settings(BaseSettings):
     max_concurrency: int = 4
     max_attempts: int = 3
     lock_ttl_seconds: int = 900
+    # How long the worker starts no document once the provider cannot be used at all (a bad key,
+    # no credit, an unknown model). A busy provider has its own pauses (``pipeline/pause.py``).
+    provider_pause_seconds: int = Field(default=300, ge=1)
     # How long a stopped worker lets the current document go on before it cuts the model call.
     # Compose must wait longer than this before it kills the worker (WORKER_STOP_GRACE_PERIOD).
     stop_grace_seconds: float = Field(default=90, gt=0)

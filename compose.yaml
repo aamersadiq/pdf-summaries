@@ -1,5 +1,7 @@
 # The whole local stack as one Compose project. Start it with `docker compose up -d --wait`,
-# stop it with `docker compose down`, remove it and its data with `docker compose down -v`.
+# stop it with `docker compose down`. Remove it and all its data with
+# `docker compose --profile "*" down -v --remove-orphans` (without --profile "*" the volumes of the
+# optional services, such as the local models, may stay).
 # Design: build_docs/specs/2026-12-22-self-contained-stack-design.md
 #
 # Secrets come from .env (made by `docker compose run --rm init`). This file parses without one;
@@ -8,6 +10,14 @@ name: pdfsum
 
 include:
   - compose.langfuse.yaml
+
+# Docker keeps every log line for ever unless it is told not to. compose.langfuse.yaml has the
+# same block, because an anchor does not reach into another file.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
 
 x-app-image: &app-image
   build:
@@ -34,6 +44,7 @@ x-app-environment: &app-environment
   MAX_CONCURRENCY:
   MAX_ATTEMPTS:
   LOCK_TTL_SECONDS:
+  PROVIDER_PAUSE_SECONDS:
   STOP_GRACE_SECONDS:
   HEARTBEAT_FILE:
   LLM_PROVIDER:
@@ -71,6 +82,7 @@ services:
   postgres:
     image: postgres:16.16
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: pdfsum
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
@@ -89,6 +101,7 @@ services:
     image: ollama/ollama:0.40.25
     profiles: [ollama]
     restart: unless-stopped
+    logging: *logging
     volumes:
       - ollama-models:/root/.ollama
     healthcheck:
@@ -104,6 +117,7 @@ services:
     image: ollama/ollama:0.40.25
     profiles: [ollama]
     restart: "no"
+    logging: *logging
     environment:
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_SUMMARY_MODEL: ${OLLAMA_SUMMARY_MODEL:-lfm3-vl:2b-q4_K_M}
@@ -121,6 +135,7 @@ services:
     <<: *app-image
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     restart: "no"
+    logging: *logging
     entrypoint: ["alembic"]
     command: ["upgrade", "head"]
     environment:
@@ -140,6 +155,7 @@ services:
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     command: ["run"]
     restart: unless-stopped
+    logging: *logging
     # A small first process that passes signals on. Without it Python is process 1, and Linux
     # drops a SIGTERM that arrives before the program has set its handler, in the first seconds.
     init: true
@@ -147,9 +163,10 @@ services:
     # for the current document, the rest for cutting its call, giving it back and flushing the
     # traces. Change them together. It also holds for `docker compose run --rm worker process <file>`.
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-120s}
-    # Healthy only while the loop runs: the worker touches a heartbeat file on every loop,
-    # and `pdfsum healthcheck` fails once it is older than two poll intervals. So
-    # `up --wait` fails when the worker cannot start (it would restart again and again).
+    # Healthy only while the loop runs: the worker touches a heartbeat file on every loop and
+    # before every model call. `pdfsum healthcheck` fails once it is older than two poll intervals
+    # or LLM_TIMEOUT_SECONDS, whichever is longer, plus 60 seconds. So `up --wait` fails when the
+    # worker cannot start (it would restart again and again).
     healthcheck:
       test: ["CMD", "pdfsum", "healthcheck"]
       interval: 15s
@@ -186,6 +203,7 @@ services:
     <<: *app-image
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     restart: "no"
+    logging: *logging
     command: ["langfuse", "setup", "--retry-seconds", "60", "--exit-zero"]
     environment:
       LANGFUSE_ENABLED:
@@ -198,8 +216,8 @@ services:
         condition: service_healthy
 
   # `docker compose run --rm eval <command>`: the offline test set (`pdfsum eval ...`: add,
-  # draft-facts, sync-dataset, run, runs, accept). One-shot and behind a profile, so a plain
-  # `up` never starts it, and `stop` and `down` do not stop a run in progress: use Ctrl+C, or
+  # draft-facts, sync-dataset, run, rescore, runs, accept). One-shot and behind a profile, so a
+  # plain `up` never starts it, and `stop` and `down` do not stop a run in progress: use Ctrl+C, or
   # `docker stop <its container>`.
   # ./evals is the manifest and answer keys (in git); the dataset folder holds the PDFs.
   eval:
@@ -207,6 +225,7 @@ services:
     profiles: [eval]
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     restart: "no"
+    logging: *logging
     entrypoint: ["pdfsum", "eval"]
     init: true  # as for the worker: a stop in the first seconds is heard too
     # `docker stop` of a run: time to write what it has paid for. Without this, Compose gives the
@@ -235,6 +254,7 @@ services:
     <<: *app-image
     profiles: [init]
     restart: "no"
+    logging: *logging
     # Root, so it can write `.env` into the repo folder whoever owns it (on Linux that is the
     # host user). `init-env` then gives the file to the folder's owner and sets mode 0600.
     user: root
@@ -254,6 +274,7 @@ services:
     pull_policy: build
     profiles: [test]
     restart: "no"
+    logging: *logging
     # Root, to use the Docker socket: on Docker Desktop the socket is owned by root, and on
     # Linux its group id (the `docker` group) differs from host to host, so a fixed group would
     # be a manual setting. Only this and the dev container (also opt-in) run as root.
@@ -281,6 +302,7 @@ services:
     pull_policy: build
     profiles: [dev]
     restart: "no"
+    logging: *logging
     # Root, for the same reason as the `test` service above: the Docker socket, for
     # the Testcontainers database tests. Opt-in, like `test`.
     user: root
@@ -290,7 +312,7 @@ services:
       - .:/workspace
       # The host's .venv holds Windows builds that cannot run in Linux; the container keeps
       # its own (filled by `uv sync --frozen` when the container is created). The volume is
-      # declared below, so `docker compose down -v` removes it.
+      # declared below, so the command at the top of this file removes it.
       - dev-venv:/workspace/.venv
       - ${PDF_DATA_DIR:-./data}/input:/data/input
       - ${PDF_DATA_DIR:-./data}/processed:/data/processed
@@ -314,6 +336,7 @@ services:
       MAX_CONCURRENCY:
       MAX_ATTEMPTS:
       LOCK_TTL_SECONDS:
+      PROVIDER_PAUSE_SECONDS:
       STOP_GRACE_SECONDS:
       HEARTBEAT_FILE:
       LLM_PROVIDER:
@@ -362,5 +385,5 @@ volumes:
   pgdata:
   ollama-models:
   # The dev container's own .venv (the `dev` service). Declared here so the one
-  # `docker compose down -v --remove-orphans` removes it with everything else.
+  # `docker compose --profile "*" down -v --remove-orphans` removes it with everything else.
   dev-venv:
