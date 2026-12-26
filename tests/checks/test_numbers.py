@@ -987,3 +987,141 @@ def test_r106_limits_of_a_footnote_mark(amount: str, page: str) -> None:
 
 def test_r106_a_summary_is_still_read_strictly() -> None:
     assert _point_status("Guidance was $860 13\nmillion", "Guidance $860 million, 9") == "fail"
+
+
+# --- Task 5.8, rule 1: accounting brackets round a currency amount, in a summary --------
+
+_NPAT = "Underlying NPAT ($m) (3.3) 2.9 (214.5)"
+
+
+def _figure_status(value: str, *pages: str, label: str = "Underlying NPAT, 1H27") -> str:
+    figure = KeyFigure(label=label, value=value, page=1)
+    summary = _summary(headline="Headline", key_points=["a", "b", "c"], key_figures=[figure])
+    return check_numbers(summary, _pages(*pages)).status
+
+
+@pytest.mark.parametrize(
+    "value", ["($3.3) million", "($3.3)m", "(A$3.3) million", "( $3.3 ) million", "(AUD 3.3)m"]
+)
+@pytest.mark.parametrize("page", [_NPAT, "NPAT (3.3) million", "NPAT $(3.3)m"])
+def test_t58_a_scale_after_a_bracketed_amount_makes_it_negative(value: str, page: str) -> None:
+    assert _figure_status(value, page) == "pass"
+    assert _point_status(f"Underlying NPAT was {value} this half", page) == "pass"
+
+
+@pytest.mark.parametrize("value", ["($3.3m)", "($3.3 million)", " (A$3.3m) "])
+def test_t58_a_key_figure_that_is_one_bracketed_amount_may_be_negative(value: str) -> None:
+    assert _figure_status(value, _NPAT) == "pass"
+
+
+def test_t58_a_key_figure_may_be_a_bracketed_amount_without_a_scale() -> None:
+    assert _figure_status("($3.3)", "EPS (3.3) 2.9") == "pass"
+
+
+@pytest.mark.parametrize("value", ["($6.7) million", "($6.7m)"])
+def test_t58_the_positive_reading_of_a_bracketed_amount_stays(value: str) -> None:
+    assert _figure_status(value, "Fee of $6.7 million") == "pass"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "($3.4) million",
+        "($33) million",
+        "($2.9) billion",
+        "$3.3 million",
+        "($3.3m) in the half",  # not the whole value, and the scale is inside: an aside
+        "about ($3.3 million)",
+        "($3.3%)",
+    ],
+)
+def test_t58_other_key_figures_still_fail(value: str) -> None:
+    assert _figure_status(value, _NPAT) == "fail"
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "Underlying NPAT was positive ($3.3m)",
+        "($3.3m)",
+        "($3.3 million)",
+        "Underlying NPAT was ($3.4) million",
+        "Underlying NPAT was ($33) million",
+        "Underlying NPAT (about 3.3 million)",
+        "Underlying NPAT (XOF 3.3 million)",
+    ],
+)
+def test_t58_in_prose_a_bracketed_amount_stays_an_aside(point: str) -> None:
+    assert _point_status(point, _NPAT) == "fail"
+
+
+def test_t58_a_source_is_read_as_before() -> None:
+    """Only a summary gets the negative reading: here the source's fee is a cost of 3.3m."""
+    page = "the fee ($3.3) million"
+    assert _point_status("A change of -$3.3 million", page) == "fail"
+    assert _point_status("A fee of $3.3 million", page) == "pass"
+
+
+# --- Task 5.8, rule 2: "m" for metres on both sides ------------------------------------
+
+_DOWNHOLE = "extends to approximately 850m downhole, of which around 10"
+
+
+@pytest.mark.parametrize("value", ["approximately 850m", "850m", "850 m", "850 metres", "850"])
+def test_t58_metres_match_metres(value: str) -> None:
+    assert _figure_status(value, _DOWNHOLE, label="Hole depth") == "pass"
+    assert _point_status(f"The hole extends to {value} so far", _DOWNHOLE) == "pass"
+
+
+def test_t58_metres_in_a_range_match() -> None:
+    page = "between 850m deep and 900m deep"
+    assert _point_status("Holes of 850m to 900m are planned", page) == "pass"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "$850m",
+        "A$850m",
+        "AUD 850m",
+        "$  850m",
+        "850m AUD",
+        "850m dollars",
+        "850m US dollars",
+        "$800-850m",
+        "$800m to 850m",
+        "850-900m AUD",
+        "850m to 900m AUD",
+        "850m shares",
+        "850m new fully paid shares",
+        "800m to 850m options",
+        "850m tonnes",
+        "850m oz",
+        "850 million",
+        "850mn",
+        "850M",
+        "850k",
+        "850b",
+        "850c",
+        "860m",
+        "85m",
+        "(850)m",
+        "-850m",
+    ],
+)
+def test_t58_what_is_not_the_same_metres_still_fails(value: str) -> None:
+    page = f"{_DOWNHOLE}. Others: 800m deep, 900m deep, $800m"
+    assert _point_status(f"The figure is {value} so far", page) == "fail"
+
+
+@pytest.mark.parametrize("page", ["15 m @ 2 g/t", "15m @ 2 g/t"])
+def test_t58_money_does_not_match_metres(page: str) -> None:
+    assert _point_status("Raised $15m", page) == "fail"
+    assert _point_status("Hit 15m at 2 g/t", page) == "pass"
+
+
+@pytest.mark.parametrize("page", ["costs $850m deep", "850M deep", "850 deep", "850 million deep"])
+def test_t58_the_source_must_say_metres_too(page: str) -> None:
+    summary, base = "The hole is 850m", {"costs $850m deep", "850 million deep"}
+    # A source that says 850 million matches "850m", which may mean that, as it always has.
+    assert _point_status(summary, page) == ("pass" if page in base else "fail")

@@ -147,6 +147,17 @@ _CURRENCY_BEFORE = re.compile(rf"{_CURRENCY}{_GAP}*", re.IGNORECASE)
 _CURRENCY_RANGE_BEFORE = re.compile(
     rf"{_CURRENCY}{_GAP}*(?:{_NUMBER})(?:{_SCALE})?{_RANGE}", re.IGNORECASE
 )
+# What shows that "15m" is not metres, also after the other end of its range: a currency, "15m
+# AUD", or something counted or weighed, up to three words on: "10m to 15m new ordinary shares".
+_COUNTED = (
+    r"(?:shares?|securities|options?|rights|units?|warrants?|notes?|tonnes?|tons?|ounces?|m?oz"
+    r"|pounds?|lbs?|barrels?|bbls?|litres?|customers?|people|users?)"
+)
+_NOT_METRES_AFTER = re.compile(
+    rf"(?:{_RANGE}(?:{_NUMBER})(?:{_SCALE})?)?{_GAP}*"
+    rf"(?:{_CURRENCY}|(?:[a-z]+{_GAP}+)?dollars?\b|(?:[a-z-]+{_GAP}+){{0,3}}{_COUNTED}\b)",
+    re.IGNORECASE,
+)
 
 
 class Figure(NamedTuple):
@@ -167,6 +178,12 @@ class Figure(NamedTuple):
     # What the last digit written stands for: 100,000 in "$18.5 million". None without a scale
     # word, or with one significant digit ("$20 million"): too rough to match a rounded number.
     precision: Decimal | None = None
+    # A currency amount alone in its brackets: "($3.3m)", or "($3.3) million" with the scale after
+    # them. In a summary it may be a loss (`_SourceValues.readings`).
+    bracketed_amount: bool = False
+    scale_after_bracket: bool = False
+    # The number of a lower-case "m" with no currency, read as metres: 850 for "850m".
+    metres: Decimal | None = None
 
     def rounded(self, values: set[Decimal]) -> set[Decimal]:
         """The ``values``, rounded half up as this figure is written, if it may be rounded."""
@@ -312,6 +329,12 @@ def extract_figures(text: str) -> list[Figure]:
         scale_below = _scale_below(text, match) if unmarked else None
         if scale_below is not None:
             readings.append(_canonical(written * scale_below))
+        no_currency = not currency and match.start() not in after_currency
+        metres = (
+            no_currency
+            and (match.group("scale") or "").strip() == "m"
+            and not _NOT_METRES_AFTER.match(cleaned, match.end())
+        )
         unscaled = unmarked and not _NOT_BARE_AFTER.match(cleaned, match.end())
         figures.append(
             Figure(
@@ -322,10 +345,16 @@ def extract_figures(text: str) -> list[Figure]:
                 in_cents=bool(cents) and not currency,
                 bracketed=brackets and not match.group("neg"),
                 unscaled=unscaled,
-                bare=unscaled and not currency and match.start() not in after_currency,
+                bare=unscaled and no_currency,
                 plain=_canonical(-written if minus else written) if has_plain else None,
                 money=bool(currency or multiplier) and not (cents or percent),
                 precision=_precision(number, multiplier),
+                bracketed_amount=bool(
+                    match.group("open") and match.group("cur2") and match.group("close")
+                )
+                and not (match.group("neg") or cents or percent),
+                scale_after_bracket=bool(match.group("scale2")) and not match.group("scale"),
+                metres=_canonical(written * sign) if metres else None,
             )
         )
     return figures

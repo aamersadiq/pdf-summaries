@@ -115,9 +115,14 @@ class _SourceValues(NamedTuple):
     """Numbers without any mark, from pages that name a cents unit: "Dividend (cents) 14.0"."""
     in_table_unit: set[Decimal]
     """Numbers times the money unit of their row or heading: 18,529,000 for "($000s) 18,529"."""
+    metres: set[Decimal]
+    """Numbers written with an "m" that may mean metres: 850 for "850m downhole"."""
 
-    def readings(self, figure: Figure) -> list[tuple[Decimal, set[Decimal]]]:
-        """The values a summary's figure may have, each with the source values to look in."""
+    def readings(self, figure: Figure, whole: str = "") -> list[tuple[Decimal, set[Decimal]]]:
+        """The values a summary's figure may have, each with the source values to look in.
+
+        ``whole`` is the value of a key figure: "($3.3m)" is a loss there and an aside in prose.
+        """
         found_as = [(figure.value, self.values)]
         if figure.plain is not None:
             found_as += [(figure.plain, self.values), (figure.plain, self.cps)]
@@ -127,6 +132,10 @@ class _SourceValues(NamedTuple):
                 found_as += [(-value, pool) for value, pool in found_as]
         if figure.money:
             found_as.append((figure.value, figure.rounded(self.in_table_unit)))
+        if figure.bracketed_amount and (figure.scale_after_bracket or figure.text == whole.strip()):
+            found_as += [(-value, pool) for value, pool in found_as]
+        if figure.metres is not None:
+            found_as.append((figure.metres, self.metres))
         return found_as
 
 
@@ -141,6 +150,7 @@ def _page_values(text: str) -> _SourceValues:
         {figure.plain for figure in figures if figure.in_cents and figure.plain is not None},
         {figure.value for figure in figures if figure.bare} if names_cents_unit(text) else set(),
         table_values(text, figures),
+        {figure.metres for figure in figures if figure.metres is not None},
     )
 
 
@@ -150,6 +160,7 @@ def _join(pages: Sequence[_SourceValues]) -> _SourceValues:
         set().union(*(page.cps for page in pages)),
         set().union(*(page.bare_cents for page in pages)),
         set().union(*(page.in_table_unit for page in pages)),
+        set().union(*(page.metres for page in pages)),
     )
 
 
@@ -192,13 +203,13 @@ def _sentence_at(text: str, position: int) -> str:
     return text[start:]
 
 
-def _is_found(figure: Figure, context: str, source: _SourceValues) -> bool:
+def _is_found(figure: Figure, context: str, source: _SourceValues, whole: str = "") -> bool:
     """Is the figure in the source?
 
     A positive figure also matches a source figure that is negative (a loss written as
     "(3.4m)"), but only when the same sentence says it is a loss or a decline.
     """
-    readings = source.readings(figure)
+    readings = source.readings(figure, whole)
     if any(value in pool for value, pool in readings):
         return True
     if any(value > 0 and -value in pool for value, pool in readings):
@@ -236,7 +247,7 @@ def check_numbers(summary: Summary, texts: list[str]) -> CheckResult:
         nearby = _join(per_page[max(key_figure.page - 2, 0) : max(key_figure.page + 1, 0)])
         context = f"{key_figure.label}. {key_figure.value}"
         for figure in extract_figures(key_figure.value):
-            if not _is_found(figure, context, nearby):
+            if not _is_found(figure, context, nearby, key_figure.value):
                 missing.append(
                     {"text": figure.text, "where": "key_figure", "page": key_figure.page}
                 )
