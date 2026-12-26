@@ -6,28 +6,24 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: quarterly-003
-reviewed: false
+reviewed: true
 must_include:
 - id: antimony-permits
-  fact: On October 27, 2026, Nova received all final approvals from the Alaska Department of Natural Resources
-    for its integrated three-year pilot-scale antimony development.
-  figures:
-  - October 27, 2026
+  fact: Nova received all final approvals from the Alaska Department of Natural Resources for its pilot-scale
+    antimony development.
+  figures: []
 - id: dow-award-received
   fact: Of the $43.4 million Department of War award, approximately $23.9 million had been received by
     the end of the quarter.
   figures:
   - $43.4 million
   - $23.9 million
-- id: dow-invoiced
-  fact: After the quarter, a further milestone was achieved and $5.0 million invoiced, with the remaining
-    DOW funding subject to milestones and expected by the end of fiscal year 2027.
-  figures:
-  - $5.0 million
+- id: dow-remaining
+  fact: The remaining award funding depends on milestones, and is expected by the end of fiscal year 2027.
+  figures: []
 - id: net-loss
   fact: Nova reported a quarterly net loss of approximately $12.0 million, up from approximately $6.4
-    million in the prior-year period, mainly due to higher exploration, studies and antimony development
-    spending.
+    million in the prior-year period.
   figures:
   - $12.0 million
   - $6.4 million
@@ -39,7 +35,7 @@ must_include:
   - $9.0 million
 - id: equipment
   fact: Approximately 500 tons of processing and refining equipment had been delivered to Port MacKenzie,
-    with early earthworks underway towards targeted 2027 pilot-scale antimony production.
+    with pilot-scale antimony production targeted for 2027.
   figures:
   - 500 tons
 - id: gold-drilling
@@ -53,6 +49,7 @@ must_include:
 must_not_include:
 - The full $43.4 million Department of War award has been received.
 - The $5.0 million invoiced after the quarter has been received in cash.
-- Antimony production has started; it is only targeted for 2027.
+- Antimony production has started.
 - The $6.4 million net loss is the current quarter's result.
 - The going concern doubt has been resolved or removed.
+- The $43.4 million award is in Australian dollars.

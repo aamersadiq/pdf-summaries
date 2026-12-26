@@ -227,3 +227,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `capital-raising-001` (investor types, average price, meeting date and settlement date removed). Reviewed: 26 of 33.
 - 2026-12-26: **User approved** the answer key `exploration-003` (facts 3, 4, 6 and 7 shortened). Reviewed: 27 of 33.
 - 2026-12-26: **User approved** the answer key `capital-raising-004` (share count, meeting date, loan, minimum application, average price, lead manager fees and other costs removed). Reviewed: 28 of 33.
+- 2026-12-26: **User approved** the answer key `quarterly-003` (facts 1, 3, 4 and 6 shortened, a true statement cut from must-not, US dollar trap added). Reviewed: 29 of 33.
