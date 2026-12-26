@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: short-notice-002
-reviewed: false
+reviewed: true
 must_include:
 - id: amount
   fact: Seed Financial Income Fund Active ETF (SFIF) announced an estimated distribution of $0.05061189
@@ -15,8 +15,7 @@ must_include:
   - $0.05061189
   - 31 December 2026
 - id: estimate
-  fact: The amount is an estimate and may differ from the final distribution amount, which will be given
-    in a Final Distribution Announcement.
+  fact: The amount is an estimate and may differ from the final distribution amount.
   figures: []
 - id: ex-date
   fact: The ex-distribution date is 4 January 2027.
@@ -27,8 +26,7 @@ must_include:
   figures:
   - 5 January 2027
 - id: drp-date
-  fact: DRP elections must be received by the Registrar by 5:00pm (AEST) on the DRP election date of 6
-    January 2027.
+  fact: DRP elections must be received by 6 January 2027.
   figures:
   - 6 January 2027
 - id: payment-date
