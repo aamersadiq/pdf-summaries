@@ -207,3 +207,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `quarterly-002` (fact 2 without "operating the Ekati mine", fact 5 without 40%, reclamation trap reworded). Reviewed: 6 of 33.
 - 2026-12-26: **User approved** the answer key `short-notice-001` (fact 2 without "on a 100 per cent basis", fact 6 "contributed to", fact 7 (report dates) removed). Reviewed: 7 of 33.
 - 2026-12-26: **User approved** the answer key `short-notice-002` (fact 2 without the Final Distribution Announcement, fact 5 without the time and the Registrar). Reviewed: 8 of 33.
+- 2026-12-26: **User approved** the answer key `director-change-001` (fact 2 without the $28bn platform, fact 4 without superannuation, incentives joined into one fact, notice period removed). Reviewed: 9 of 33.
