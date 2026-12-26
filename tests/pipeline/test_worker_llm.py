@@ -119,7 +119,7 @@ def test_worker_end_to_end_with_fake_llm_saves_markdown(db: Engine, real: Settin
     assert row["summary_markdown"].startswith("**ABC half-year result**")
     assert row["summary_json"]["headline"] == "ABC half-year result"
     assert row["announcement_type"] == "results"
-    assert (row["model"], row["prompt_version"]) == (MODEL, "v1")
+    assert (row["model"], row["prompt_version"]) == (MODEL, "v2")
     assert (row["review_state"], row["review_reasons"]) == ("not_needed", [])
     assert row["is_published"] is True
     assert row["page_count"] == 3
@@ -133,7 +133,7 @@ def test_worker_end_to_end_with_fake_llm_saves_markdown(db: Engine, real: Settin
         "single",
         "ok",
         MODEL,
-        "v1",
+        "v2",
     )
     assert call.cost_usd == Decimal("0.004000")
 

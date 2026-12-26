@@ -30,7 +30,7 @@ def test_default_draft_prompt_is_v2_and_exists() -> None:
     s = Settings(_env_file=None)
     assert s.draft_prompt_version == "v2"
     assert load_prompt("draft_facts", s.draft_prompt_version, ROOT / s.prompts_dir).strip()
-    assert (s.prompt_version, s.judge_prompt_version) == ("v1", "v1")
+    assert (s.prompt_version, s.judge_prompt_version) == ("v2", "v1")
 
 
 def test_draft_prompt_v2_asks_for_small_facts() -> None:

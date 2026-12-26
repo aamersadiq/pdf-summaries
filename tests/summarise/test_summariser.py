@@ -66,7 +66,7 @@ def test_small_doc_single_call() -> None:
     assert fake.calls[0].model == "m1"
     assert out.summary == summary()
     assert out.markdown == render_markdown(summary())
-    assert out.model == "m1" and out.prompt_version == "v1"
+    assert out.model == "m1" and out.prompt_version == "v2"
     assert [(c.kind, c.section_index, c.page_range) for c in out.calls] == [
         ("single", None, (1, 5))
     ]

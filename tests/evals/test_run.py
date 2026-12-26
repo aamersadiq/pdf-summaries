@@ -112,11 +112,11 @@ def test_run_eval_with_fake_llm_writes_db_report_and_score(runner: Runner) -> No
     row = runner.row(ended.run_id)
     assert row.passed is True and row.finished_at is not None and row.reasons == []
     assert (row.kind, row.provider, row.model) == ("offline", "anthropic", h.SONNET)
-    assert (row.judge_model, row.prompt_version, row.judge_prompt_version) == (h.OPUS, "v1", "v1")
+    assert (row.judge_model, row.prompt_version, row.judge_prompt_version) == (h.OPUS, "v2", "v1")
     assert row.thresholds["avg_faithfulness"] == 4.5
     assert row.cases[0]["pdf_sha256"] == cases[0].case.sha256
     assert row.aggregate_scores["reviewed"]["avg_faithfulness"] == 5
-    assert ended.run_name.startswith("v1-claude-sonnet-5-5-20")
+    assert ended.run_name.startswith("v2-claude-sonnet-5-5-20")
 
     results = runner.rows(eval_results)
     assert len(results) == 3 * 7
@@ -423,7 +423,7 @@ def test_runs_in_the_same_minute_do_not_collide(
     cases = [h.make_case(runner.settings, 1)]
     tracer = h.SpyTracer()
     runs = [runner(cases, h.good_models(1), tracer=tracer) for _ in range(3)]
-    base = "v1-claude-sonnet-5-5-20261225-1200"
+    base = "v2-claude-sonnet-5-5-20261225-1200"
     assert [r.run_name for r in runs] == [base, f"{base}-2", f"{base}-3"]
     assert len({r.report_path for r in runs}) == 3
     assert len({e.id for e in tracer.experiments}) == 3
@@ -443,7 +443,7 @@ def test_a_model_name_with_a_colon_makes_a_plain_file_name(runner: Runner) -> No
         reports_dir=runner.reports,
         echo=runner.said.append,
     )
-    assert ended.run_name.startswith("v1-hf.co-x-2b-") and ended.report_path is not None
+    assert ended.run_name.startswith("v2-hf.co-x-2b-") and ended.report_path is not None
 
 
 def test_langfuse_faults_do_not_change_the_result(runner: Runner) -> None:

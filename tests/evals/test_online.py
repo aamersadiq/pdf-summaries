@@ -348,7 +348,7 @@ def test_the_judge_prompt_version_is_recorded_apart_from_the_summary_s(
 ) -> None:
     prompts = tmp_path / "prompts"
     prompts.mkdir()
-    for name in ("summarise_v1", "judge_faithfulness_v1"):
+    for name in ("summarise_v2", "judge_faithfulness_v1"):
         body = (ROOT / "prompts" / f"{name}.md").read_text(encoding="utf-8")
         (prompts / f"{name.replace('faithfulness_v1', 'faithfulness_v9')}.md").write_text(
             body, encoding="utf-8"
@@ -360,7 +360,7 @@ def test_the_judge_prompt_version_is_recorded_apart_from_the_summary_s(
     _judge_now(worker, db)
     assert _judge_calls(db)[0].prompt_version == "v9"
     assert _grades(db)[0].details["judge_prompt_version"] == "v9"
-    assert _one(db)["prompt_version"] == "v1"
+    assert _one(db)["prompt_version"] == "v2"
 
 
 # --- a person outranks the judge ---

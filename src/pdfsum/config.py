@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     # Models and prompts (Claude)
     summary_model: str = "claude-sonnet-5-5"
     judge_model: str = "claude-opus-5-5"
-    prompt_version: str = "v1"
+    prompt_version: str = "v2"
     judge_prompt_version: str = "v1"
     draft_prompt_version: str = "v2"
     prompts_dir: Path = Path("prompts")

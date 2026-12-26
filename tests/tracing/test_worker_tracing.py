@@ -129,7 +129,7 @@ def test_trace_metadata_and_span_names(db: Engine, real: Settings, rec: Recorder
         "attempt": 1,
         "provider": "fake",
         "model": MODEL,
-        "prompt_version": "v1",
+        "prompt_version": "v2",
         "page_count": 2,
         "content_sha256": row["content_sha256"],
         "announcement_type": "results",
