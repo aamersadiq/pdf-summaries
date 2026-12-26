@@ -6,10 +6,10 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: trading-halt-001
-reviewed: false
+reviewed: true
 must_include:
 - id: halt
-  fact: 'Trading in ClearVue Technologies Limited (trading as Augenium, ASX: CPV) securities is halted
+  fact: 'Trading in ClearVue Technologies Limited (ASX: CPV) securities is halted
     at the company''s request.'
   figures: []
 - id: reason
