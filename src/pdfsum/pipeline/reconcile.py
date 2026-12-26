@@ -19,6 +19,8 @@ worker starts, before the first scan, and repairs each such window
     ``input/``). The move is retried here and on every tick; a failure is logged as an error.
     If the move failed because another process was copying the same file, that process
     finishes it and the next tick sets the row to the target.
+    If the file was copied but cannot be deleted from ``input/``, the row stays there too, and
+    only the delete is tried again.
 (e) A hard crash during the copy fallback of ``move_into`` left a partial file at the
     target. The move refuses to overwrite it; the error names both paths and the source is
     left in place, with the row pointing at it. An operator removes the partial file, and
@@ -43,6 +45,7 @@ from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus
 from pdfsum.pipeline.files import (
     OtherContent,
+    SourceNotRemoved,
     holds,
     move_into,
     remove_copy,
@@ -57,6 +60,12 @@ _CLEAR_HINT = (
     "A different file is already at the target, most likely a partial copy left by a crash. "
     "Compare it with the source; if it is incomplete, delete the target and the worker "
     "finishes the move on its next scan."
+)
+
+_REMOVE_HINT = (
+    "The PDF is filed at the target. The worker cannot delete the source: let it delete files in "
+    "that folder, or close the program that has the file open. It tries again on every scan. You "
+    "can also delete the source yourself."
 )
 
 
@@ -86,16 +95,27 @@ def complete_move(
     Returns the new path, also if another process has made this very move already, or None if
     the document was not moved (logged). If its file stayed at ``src``, the row is pointed back
     at it. If its file is gone, the row keeps naming the target.
+
+    A file that was copied but cannot be deleted from ``src`` counts as not moved: the row names
+    ``src``, so the scan knows the file, also after a restart, and it can still be read there.
+    ``retry_moves`` reports it and tries the delete again.
     """
     target = target_path(src, dest_dir, document_id)
     try:
         return move_into(src, dest_dir, document_id, sha256)
+    except SourceNotRemoved:
+        _point_at(conn, document_id, src)
+        return None
     except (OSError, OtherContent) as exc:
         blocked = isinstance(exc, FileExistsError)
         if blocked and holds(target, sha256):
             # The copy fallback finished but the process died before removing the source.
-            if not remove_copy(src, target, sha256):
-                log.warning("source_replaced", file=str(src), moved_to=str(target))
+            try:
+                if not remove_copy(src, target, sha256):
+                    log.warning("source_replaced", file=str(src), moved_to=str(target))
+            except OSError:
+                _point_at(conn, document_id, src)
+                return None
             log.info("move_finished", document_id=str(document_id), target=str(target))
             return target
         # Asked last: the other process may have finished during the comparison. If it finishes
@@ -144,7 +164,13 @@ def move_recorded(
     return complete_move(conn, document_id, src, dest_dir, sha256)
 
 
-def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | None = None) -> int:
+def retry_moves(
+    conn: Connection,
+    settings: Settings,
+    *,
+    missing: set[UUID] | None = None,
+    stuck: set[UUID] | None = None,
+) -> int:
     """(d) Finished rows whose file is still in ``input/``: move each file where it belongs.
 
     This also files rows that ``claim_next`` failed (``missing_announcement_id``,
@@ -159,6 +185,10 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
     the caller keeps between ticks. If a different PDF has its old path, the row is set to the
     target all the same, so no two rows keep naming one path. Without ``missing`` the caller
     reports missing files itself.
+
+    If the target holds the document already, only the old file has to go. While it cannot be
+    deleted, the row keeps naming it: an error, logged once while its id is in ``stuck``, which
+    the caller keeps too.
     Returns the number of rows put right.
     """
     with conn.begin():
@@ -175,6 +205,8 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
             log.error("move_failed", document_id=str(row.id), source=str(src), error=str(exc))
             continue
         if not is_own:
+            if stuck is not None:
+                stuck.discard(row.id)
             target = target_path(src, dest, row.id)
             if holds(target, row.content_sha256):
                 with conn.begin():
@@ -198,9 +230,49 @@ def retry_moves(conn: Connection, settings: Settings, *, missing: set[UUID] | No
             missing.discard(row.id)
         if repo.waits_for_drop(row):
             continue  # its PDF is back: the scan retries it
-        if move_recorded(conn, row.id, src, dest, row.content_sha256) is not None:
+        target = target_path(src, dest, row.id)
+        if holds(target, row.content_sha256):
+            if _source_removed(conn, row.id, src, target, row.content_sha256, stuck):
+                moved += 1
+        elif move_recorded(conn, row.id, src, dest, row.content_sha256) is not None:
             moved += 1
     return moved
+
+
+def _source_removed(
+    conn: Connection,
+    document_id: UUID,
+    src: Path,
+    target: Path,
+    sha256: str,
+    stuck: set[UUID] | None,
+) -> bool:
+    """Delete ``src``, whose copy is at ``target``, and only then point the row at the target.
+
+    A crash in between leaves a row that names a file that is gone; ``retry_moves`` corrects it.
+    """
+    try:
+        if not remove_copy(src, target, sha256):
+            return False  # replaced this very moment: the next tick looks again
+    except OSError as exc:
+        if stuck is None or document_id not in stuck:
+            log.error(
+                "source_not_removed",
+                document_id=str(document_id),
+                source=str(src),
+                target=str(target),
+                error=str(exc),
+                hint=_REMOVE_HINT,
+            )
+        if stuck is not None:
+            stuck.add(document_id)
+        return False
+    if stuck is not None:
+        stuck.discard(document_id)
+    with conn.begin():
+        repo.set_file_path(conn, document_id, target)
+    log.info("move_finished", document_id=str(document_id), target=str(target))
+    return True
 
 
 def finish_stranded_input(
@@ -241,7 +313,14 @@ def finish_stranded_input(
             return True
     for row in rows:
         target = Path(row.file_path)
-        if startup and _existed_before(path, target) and remove_copy(path, target, sha):
+        if not (startup and _existed_before(path, target)):
+            continue
+        try:
+            removed = remove_copy(path, target, sha)
+        except OSError:
+            _point_at(conn, row.id, path)  # so the scan knows it; ``retry_moves`` reports it
+            return True
+        if removed:
             log.warning(
                 "leftover_copy_removed",
                 document_id=str(row.id),
@@ -356,17 +435,25 @@ def _orphans(conn: Connection, settings: Settings) -> None:
             if str(path) in named:
                 continue
             try:
-                _orphan(conn, path, delete_stale=folder == settings.failed_dir)
+                _orphan(conn, settings, path, delete_stale=folder == settings.failed_dir)
             except Exception:
                 log.error("reconcile_file_failed", file=str(path), exc_info=True)
 
 
-def _orphan(conn: Connection, path: Path, *, delete_stale: bool) -> None:
+def _orphan(conn: Connection, settings: Settings, path: Path, *, delete_stale: bool) -> None:
     match = _PREFIXED.match(path.name)
     row = None
     if match is not None:
         with conn.begin():
             row = repo.find_by_id(conn, UUID(match.group(1)))
+    if (
+        row is not None
+        and row.status in repo.TERMINAL
+        and Path(row.file_path).parent == settings.input_dir
+        and path == target_path(Path(row.file_path), destination(settings, row.status), row.id)
+        and holds(path, row.content_sha256)
+    ):
+        return  # filed; only its old file in input/ is still to be deleted
     if (
         delete_stale
         and row is not None
@@ -384,15 +471,20 @@ def _orphan(conn: Connection, path: Path, *, delete_stale: bool) -> None:
 
 
 def reconcile_paths(
-    conn: Connection, settings: Settings, *, missing: set[UUID] | None = None
+    conn: Connection,
+    settings: Settings,
+    *,
+    missing: set[UUID] | None = None,
+    stuck: set[UUID] | None = None,
 ) -> int:
     """Repair every row whose file is not where ``file_path`` says. Returns the number repaired.
 
     Runs at startup, before the first scan. One bad file is logged and skipped; it never
     stops the rest. Rows whose file cannot be found anywhere are logged as errors,
     and their ids are added to ``missing``, so that ``retry_moves`` does not log them again.
+    ``stuck`` is passed on to it.
     """
-    repaired = retry_moves(conn, settings)
+    repaired = retry_moves(conn, settings, stuck=stuck)
     repaired += _input_side(conn, settings)
     repaired += _repair_missing(conn, settings, missing if missing is not None else set())
     _orphans(conn, settings)

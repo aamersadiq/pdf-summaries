@@ -13,7 +13,13 @@ from sqlalchemy.exc import IntegrityError
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.schema import DocStatus
-from pdfsum.pipeline.files import OtherContent, move_into, remove_copy, sha256_file
+from pdfsum.pipeline.files import (
+    OtherContent,
+    SourceNotRemoved,
+    move_into,
+    remove_copy,
+    sha256_file,
+)
 from pdfsum.pipeline.ids import parse_announcement_id
 
 log = structlog.get_logger()
@@ -81,6 +87,10 @@ def register_file(conn: Connection, path: Path, settings: Settings) -> tuple[Reg
     if target is not None:
         try:
             moved_to = move_into(path, target, document_id, sha)
+        except SourceNotRemoved:
+            # Copied, but the old file stays. Its row names it, so the scan does not take it for
+            # a new one; ``retry_moves`` reports it and tries the delete again.
+            _restore_path(conn, document_id, path)
         except OtherContent:
             # Replaced since it was hashed. The new file stays for the next scan.
             log.error("document_file_missing", document_id=str(document_id), file_path=str(path))
@@ -89,8 +99,15 @@ def register_file(conn: Connection, path: Path, settings: Settings) -> tuple[Reg
             raise
     # The old failed copy goes only if it is one: the row may name a path in input/ where a
     # different PDF is by now. The new file, now recorded as pending, must hold the content too.
-    if old_path is not None and old_path != path and not remove_copy(old_path, path, sha):
-        log.warning("old_copy_kept", document_id=str(document_id), file=str(old_path))
+    if old_path is not None and old_path != path:
+        try:
+            removed, error = remove_copy(old_path, path, sha), "it holds another PDF"
+        except OSError as exc:
+            removed, error = False, str(exc)
+        if not removed:
+            log.warning(
+                "old_copy_kept", document_id=str(document_id), file=str(old_path), error=error
+            )
     if outcome is RegisterOutcome.ALREADY_REGISTERED:
         return outcome, document_id
     log.info(

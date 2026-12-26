@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, insert
+from sqlalchemy import Engine, insert, update
 from structlog.testing import capture_logs
 from tests.fixtures.pdfs import make_text_pdf
 from tests.pipeline.helpers import all_rows, doc_row, events, names
@@ -761,3 +761,152 @@ def test_the_old_row_does_not_take_back_an_id_that_is_in_use(db: Engine, folders
     assert old["asx_announcement_id"] is None and second["asx_announcement_id"] == "02791234"
     assert third["last_error"] == "announcement_id_conflict: 02791234"
     assert second["status"] == "success"
+
+
+# --- a PDF that can be read but not deleted from input/ ---
+
+
+class Undeletable:
+    """``input/`` refuses deletes until ``allowed`` is set."""
+
+    def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.allowed = False
+        unlink = Path.unlink
+
+        def deny(path: Path, missing_ok: bool = False) -> None:
+            if path.parent == folder and not self.allowed:
+                raise PermissionError(errno.EACCES, "denied", str(path))
+            unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", deny)
+
+
+@pytest.fixture(params=["copy", "hard link"])
+def stuck(
+    request: pytest.FixtureRequest, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> Undeletable:
+    if request.param == "copy":
+
+        def no_link(*_a: object) -> None:
+            raise OSError(errno.EXDEV, "cross-device")
+
+        monkeypatch.setattr(os, "link", no_link)
+    return Undeletable(folders.input_dir, monkeypatch)
+
+
+def _drop_for(db: Engine, folders: Settings, ending: str) -> tuple[Path, Path]:
+    """A PDF that will end this way, and the folder it belongs in."""
+    if ending == "success":
+        return make_text_pdf(folders.input_dir / NAME, ["x"]), folders.processed_dir
+    if ending == "no ID":
+        return make_text_pdf(folders.input_dir / "report.pdf", ["x"]), folders.failed_dir
+    if ending == "corrupt":
+        path = folders.input_dir / NAME
+        path.write_bytes(b"not a pdf")
+        return path, folders.failed_dir
+    path = make_text_pdf(folders.input_dir / NAME, ["x"])
+    _add(
+        db,
+        status="success",
+        asx_announcement_id="02790000",
+        original_name="first.pdf",
+        file_path=str(path.parent.parent / "first.pdf"),
+        content_sha256=sha256_file(path),
+    )
+    path.parent.parent.joinpath("first.pdf").write_bytes(path.read_bytes())
+    return path, folders.processed_dir
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["one worker", "restarts"])
+@pytest.mark.parametrize("ending", ["success", "no ID", "corrupt", "duplicate"])
+def test_an_undeletable_pdf_stays_one_row_and_one_copy(
+    db: Engine, folders: Settings, stuck: Undeletable, ending: str, restart: bool
+) -> None:
+    src, folder = _drop_for(db, folders, ending)
+    before = len(all_rows(db))
+    content = src.read_bytes()
+    worker = _worker(db, folders)
+    worker.startup()
+    with capture_logs() as logs:
+        for n in range(10):
+            if restart and n in (4, 7):
+                worker = _worker(db, folders)
+                worker.startup()
+            worker.tick()  # never raises, so the judge gets its turn
+    row = all_rows(db)[-1]
+    assert len(all_rows(db)) == before + 1
+    assert names(folder) == [f"{row['id']}_{src.name}"]
+    assert Path(row["file_path"]).read_bytes() == content  # what retry, rerun and the judge read
+    told = events(logs, "source_not_removed")
+    assert len(told) == (3 if restart else 1)  # once for each worker
+    assert told[0]["log_level"] == "error"
+    assert told[0]["source"] == str(src) and told[0]["target"] == str(folder / names(folder)[0])
+    assert "delete" in told[0]["hint"]
+    assert not events(logs, "orphan_file") and not events(logs, "move_blocked")
+
+    stuck.allowed = True
+    worker.tick()
+    assert not src.exists()
+    assert all_rows(db)[-1]["file_path"] == str(folder / names(folder)[0])
+    assert len(all_rows(db)) == before + 1 and len(names(folder)) == 1
+
+
+def test_a_person_may_delete_the_stuck_pdf(
+    db: Engine, folders: Settings, stuck: Undeletable
+) -> None:
+    src, folder = _drop_for(db, folders, "success")
+    worker = _worker(db, folders)
+    for _ in range(3):
+        worker.tick()
+    stuck.allowed = True
+    src.unlink()
+    worker.tick()
+    (row,) = all_rows(db)
+    assert row["file_path"] == str(folder / names(folder)[0])
+
+
+def test_a_leftover_that_cannot_be_deleted_at_start_is_not_registered_again(
+    db: Engine, folders: Settings, stuck: Undeletable
+) -> None:
+    """The worker died after the copy, and only then the folder became read-only."""
+    doc_id, src, target = _filed_row(db, folders, b"x" * 1000)
+    target.write_bytes(src.read_bytes())
+    worker = _worker(db, folders)
+    with capture_logs() as logs:
+        worker.startup()
+        for _ in range(3):
+            worker.tick()
+    assert [r["id"] for r in all_rows(db)] == [doc_id]
+    assert names(folders.processed_dir) == [target.name]
+    assert len(events(logs, "source_not_removed")) == 1
+
+
+@pytest.mark.parametrize("ending", ["success", "corrupt"])
+def test_a_stuck_document_can_be_done_again(
+    db: Engine, folders: Settings, stuck: Undeletable, ending: str
+) -> None:
+    """``retry`` of a failed one, ``rerun`` of a held one."""
+    _, folder = _drop_for(db, folders, ending)
+    worker = _worker(db, folders)
+    for _ in range(3):
+        worker.tick()
+    with db.begin() as c:
+        c.execute(update(documents).values(status="pending", attempts=0, last_error=None))
+    for _ in range(3):
+        worker.tick()
+    (row,) = all_rows(db)
+    assert row["status"] == ("success" if ending == "success" else "failed")
+    assert len(names(folder)) == 1
+
+
+def test_a_start_warns_when_input_is_read_only(
+    db: Engine, folders: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.access
+    monkeypatch.setattr(
+        os, "access", lambda p, mode: Path(p) != folders.input_dir and real(p, mode)
+    )
+    with capture_logs() as logs:
+        _worker(db, folders).startup()
+    (line,) = events(logs, "input_not_writable")
+    assert line["log_level"] == "warning" and line["folder"] == str(folders.input_dir)

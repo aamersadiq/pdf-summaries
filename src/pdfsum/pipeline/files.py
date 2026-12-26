@@ -87,6 +87,10 @@ class OtherContent(Exception):
     """The file at a document's path is not that document: its SHA-256 is another one."""
 
 
+class SourceNotRemoved(Exception):
+    """The document is at its target, whole, but its old file cannot be deleted."""
+
+
 def holds(path: Path, sha256: str) -> bool:
     """True if ``path`` is there and has this content. A file that cannot be read does not."""
     try:
@@ -150,7 +154,8 @@ def move_into(src: Path, dest_dir: Path, document_id: UUID, sha256: str) -> Path
     Never moves or deletes another document: raises ``OtherContent`` if ``src`` does not have
     this SHA-256. People can replace a file in ``input/`` at any moment, so the target is
     checked too, and ``src`` is removed only if it is still the file that was read. If another
-    one took its place, that one stays for the next scan.
+    one took its place, that one stays for the next scan. Raises ``SourceNotRemoved`` if the
+    target is complete but ``src`` cannot be deleted.
 
     Safe to retry after a crash. If the process died between the link and the
     unlink, ``src`` and the target are the same file; the retry just removes
@@ -182,6 +187,8 @@ def move_into(src: Path, dest_dir: Path, document_id: UUID, sha256: str) -> Path
             log.warning("source_replaced", file=str(src), moved_to=str(target))
     except FileNotFoundError:
         pass  # another process has removed it: the document is at the target
+    except OSError as exc:
+        raise SourceNotRemoved(str(exc)) from exc
     return target
 
 

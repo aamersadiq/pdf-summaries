@@ -24,7 +24,7 @@ _LIVE = (DocStatus.success, DocStatus.pending, DocStatus.processing)
 TERMINAL = (DocStatus.success, DocStatus.failed, DocStatus.duplicate)
 # ``last_error`` of a row whose own PDF was not there when it was needed.
 FILE_MISSING = "file_missing"
-FILE_CHANGED = "file_changed"  # another PDF was at its path; ": <announcement ID it gave up>"
+FILE_CHANGED = "file_changed"  # another PDF was at its path; ": <the ID it gave up>", what to do
 
 
 def waits_for_drop(row: Row[Any]) -> bool:

@@ -10,6 +10,7 @@ A stop (SIGTERM, SIGINT) starts nothing new. The current document, or judge call
 (``_end_attempt``).
 """
 
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -281,6 +282,8 @@ class Worker:
         self._next_sync: float | None = None  # None: at the first chance
         # Documents whose PDF is gone and that the log has named: not again on every tick.
         self._missing_files: set[UUID] = set()
+        # The same for documents whose filed PDF cannot be deleted from input/.
+        self._stuck_files: set[UUID] = set()
 
     # --- the loop ---
 
@@ -292,8 +295,20 @@ class Worker:
             self.settings.failed_dir,
         ):
             folder.mkdir(parents=True, exist_ok=True)
+        if not os.access(self.settings.input_dir, os.W_OK):
+            log.warning(
+                "input_not_writable",
+                folder=str(self.settings.input_dir),
+                hint="The worker cannot delete PDFs from this folder after filing them. "
+                "Give the user it runs as (APP_UID, APP_GID) write access.",
+            )
         with self.engine.connect() as conn:
-            return reconcile_paths(conn, self.settings, missing=self._missing_files)
+            return reconcile_paths(
+                conn, self.settings, missing=self._missing_files, stuck=self._stuck_files
+            )
+
+    def _retry_moves(self, conn: Connection) -> None:
+        retry_moves(conn, self.settings, missing=self._missing_files, stuck=self._stuck_files)
 
     @contextmanager
     def _stop_in_time(self, stop: threading.Event) -> Iterator[None]:
@@ -381,7 +396,7 @@ class Worker:
         # claim_next failed (no announcement ID, lock expired at the attempt cap).
         if not self.stop.is_set():
             with self.engine.connect() as conn:
-                retry_moves(conn, self.settings, missing=self._missing_files)
+                self._retry_moves(conn)
         self._sync_reviews()
         self._judge_one()
         return len(handled)
@@ -410,7 +425,7 @@ class Worker:
             self._process(claimed)
         with self.engine.connect() as conn:
             if not self.stop.is_set():
-                retry_moves(conn, self.settings, missing=self._missing_files)
+                self._retry_moves(conn)
             with conn.begin():
                 row = repo.find_by_id(conn, document_id)
         assert row is not None
@@ -948,7 +963,9 @@ class Worker:
     @staticmethod
     def _trace_move(trace: TraceHandle, step: SpanHandle, moved: Path | None) -> None:
         if moved is None:
-            step.error("The file was not moved; see the log. It is tried again on the next scan.")
+            step.error(
+                "The file is still at its old path (see the log). The next scan tries again."
+            )
         else:
             step.update(destination=str(moved))
             trace.attach_pdf(moved)
@@ -966,12 +983,16 @@ class Worker:
 
         If another PDF is at the document's path, that is the reason, whatever ``error`` says,
         and trying again is no use. The row then gives up its announcement ID: its content was
-        never a finished document (often a copy that stalled half way), and the scan registers
-        the PDF that is there now.
+        never a finished document (often a copy that stalled half way). In ``input/`` the scan
+        registers the PDF that is there now. Elsewhere (a file replaced in ``failed/`` before a
+        ``retry``, or in ``processed/`` before a ``rerun``) no scan looks, so the reason says
+        that a person has to drop the PDF into ``input/``.
         """
         swapped = self._was_swapped(claimed)
         if swapped:
             error, permanent = f"{repo.FILE_CHANGED}: {claimed.asx_id}", True
+            if claimed.file_path.parent != self.settings.input_dir:
+                error += "; drop the PDF into input/ under its original name"
         try:
             self._end_attempt(claimed, trace, error, permanent=permanent, release_id=swapped)
         except LostClaim:

@@ -63,6 +63,8 @@ The `worker` service runs `pdfsum run`. Other commands run in the same image:
 
 **A move is blocked (`move_blocked` in the log).** A crash while copying can leave a partial file at the target. The worker never overwrites it, so it leaves the PDF in `input/` and logs the error with both paths (`source` and `target`) on every scan. Check the target: if it is smaller than the source or does not open, delete the target. The worker finishes the move on its next scan. Never delete the source.
 
+**A PDF stays in `input/` (`source_not_removed` in the log).** It is filed, but the worker cannot delete it from `input/`. Give the worker write access to that folder, or close the program that has the file open. The worker tries again on every scan. You can also delete this source yourself, because the log line only appears once the copy at `target` is complete.
+
 ## Reviewing held summaries
 
 A summary that fails a check (format, numbers or tone) is saved but not published until a person approves it.

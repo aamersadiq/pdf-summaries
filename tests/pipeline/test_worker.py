@@ -18,6 +18,7 @@ from tests.fixtures.pdfs import (
 )
 from tests.pipeline.helpers import all_rows, doc_row, events, names
 
+from pdfsum.cli import _cannot_retry
 from pdfsum.config import Settings
 from pdfsum.db import documents as repo
 from pdfsum.db.documents import Claimed
@@ -847,3 +848,26 @@ def test_a_heartbeat_setting_that_names_a_real_file_deletes_nothing(folders: Set
         worker_module.clear_heartbeat(folders)
     assert folders.heartbeat_file.read_bytes() == b"pdf"
     assert events(logs, "heartbeat_clear_failed")
+
+
+def test_a_pdf_replaced_outside_input_has_to_be_dropped_there(
+    db: Engine, folders: Settings
+) -> None:
+    """No scan looks into failed/: the reason and ``retry`` must say what to do."""
+    src = make_text_pdf(folders.input_dir / "BHP_02791234.pdf", ["first"])
+    with db.connect() as conn:
+        _, doc_id = register_file(conn, src, folders)
+    in_failed = folders.failed_dir / f"{doc_id}_{src.name}"
+    src.rename(in_failed)
+    make_text_pdf(in_failed, ["another one"])
+    with db.begin() as c:
+        c.execute(update(documents).values(file_path=str(in_failed)))
+    with capture_logs() as logs:
+        Worker(folders, db, fake_summarise).tick()
+    row = doc_row(db, doc_id)
+    assert row["last_error"].startswith("file_changed: 02791234")
+    assert "drop the PDF into input/" in row["last_error"]
+    assert events(logs, "document_failed")[0]["error"] == row["last_error"]
+    with db.connect() as conn:
+        problem = _cannot_retry(repo.find_by_id(conn, doc_id))
+    assert problem is not None and "input/" in problem and "Rename" not in problem

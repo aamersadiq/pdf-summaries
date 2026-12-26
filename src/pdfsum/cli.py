@@ -210,8 +210,13 @@ def _cannot_retry(row: Row[Any] | None) -> str | None:
         return "No document has that id."
     if row.status != DocStatus.failed:
         return f"The document is {row.status}. Only failed documents can be retried."
-    if repo.waits_for_drop(row) and not Path(row.file_path).exists():
-        return f"Its own PDF is gone ({row.last_error}). Drop it into input/ again."
+    if repo.waits_for_drop(row) and (
+        row.asx_announcement_id is None or not Path(row.file_path).exists()
+    ):
+        return (
+            f"Its own PDF is gone ({row.last_error}). "
+            f"Drop the PDF into input/ as {row.original_name}."
+        )
     if row.asx_announcement_id is None:
         return (
             f"The document has no announcement ID ({row.last_error}). "
