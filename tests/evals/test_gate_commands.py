@@ -130,6 +130,55 @@ def test_run_then_accept(project: Path, database: Engine, monkeypatch: pytest.Mo
 
 
 @pytest.mark.integration
+def test_a_failed_run_is_re_scored_without_a_model_a_key_or_langfuse(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limits = project / "thresholds.yaml"
+    mild = limits.read_text(encoding="utf-8")
+    _key(monkeypatch)
+    _use(monkeypatch, h.ScriptedModels([h.summary()], [h.grade(4), h.cover()]))
+    assert _eval("run", "--provider", "anthropic").exit_code == 1
+    with database.connect() as conn:
+        old = conn.execute(select(eval_runs)).one()
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    get_settings.cache_clear()
+    factory = _use(monkeypatch, h.good_models(1))
+
+    def no_langfuse(*_: Any) -> None:
+        raise AssertionError("nothing is sent to Langfuse")
+
+    monkeypatch.setattr("pdfsum.tracing.langfuse_tracer.make_tracer", no_langfuse)
+    still = _eval("rescore", str(old.id))
+    assert still.exit_code == 1 and "FAILED" in still.output, still.output
+    # The limits file is read again each time.
+    limits.write_text(mild.replace("\navg_faithfulness: 4.5", "\navg_faithfulness: 4"), "utf-8")
+    result = _eval("rescore", str(old.id))
+    assert result.exit_code == 0, result.output
+    assert "PASSED" in result.output and "US$0" in result.output and "No model" in result.output
+    assert old.run_name in result.output and factory.asked == []
+
+    found = re.search(r"eval accept (\S+)", result.output)
+    assert found is not None
+    listed = _eval("runs").output.splitlines()
+    assert [f"re-score of {old.id}" in line for line in listed] == [True, True, False]
+    assert "Accepted by Ann" in _eval("accept", found.group(1), "--by", "Ann").output
+
+
+@pytest.mark.integration
+def test_a_refused_re_score_says_why(
+    project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unknown = "11111111-2222-3333-4444-555555555555"
+    result = _eval("rescore", unknown)
+    assert result.exit_code == 1 and "No eval run has that id" in result.output
+    (project / "thresholds.yaml").write_text("min_reviewed_cases: 1\n", encoding="utf-8")
+    result = _eval("rescore", unknown)
+    assert result.exit_code == 1 and "thresholds.yaml" in result.output
+    assert "no runs yet" in _eval("runs").output
+
+
+@pytest.mark.integration
 def test_accept_uses_the_os_user_and_asks_when_there_is_none(
     project: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,7 +245,8 @@ def test_no_call_is_made_without_a_database(
     result = _eval("run", "--provider", provider)
     assert result.exit_code == 1 and "database cannot be reached" in result.output
     assert "secret-word" not in result.output and factory.asked == []
-    for command in (("runs",), ("accept", "11111111-2222-3333-4444-555555555555", "--by", "A")):
+    run_id = "11111111-2222-3333-4444-555555555555"
+    for command in (("runs",), ("rescore", run_id), ("accept", run_id, "--by", "A")):
         other = _eval(*command)
         assert other.exit_code == 1 and "database cannot be reached" in other.output
 

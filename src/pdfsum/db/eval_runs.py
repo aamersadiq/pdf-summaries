@@ -1,4 +1,4 @@
-"""``eval_runs`` rows, and the ``eval_results`` rows of their cases (`pdfsum eval run`).
+"""``eval_runs`` rows, and the ``eval_results`` rows of their cases (`pdfsum eval`).
 
 A run's row is written when it starts and completed when it ends. Until then ``finished_at`` and
 ``passed`` are null, so a run that was cut off can never be taken for one that passed.
@@ -7,6 +7,7 @@ A run's row is written when it starts and completed when it ends. Until then ``f
 import itertools
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -17,15 +18,22 @@ from pdfsum.db.schema import eval_results, eval_runs
 from pdfsum.evals.gate import GATE_PROVIDER, NOT_RUN, CaseResult
 
 _KIND = "offline"
+NO_SUCH_RUN = "No eval run has that id. `pdfsum eval runs` lists them."
 ERROR = "error"
 """The ``check_name`` of the row that says why a case was not fully measured."""
+SUMMARY = "summary"
+"""The ``check_name`` of the row that keeps a case's summary. It is no result."""
+CHECKS = ("format", "numbers", "tone")
+"""The automatic checks, by ``check_name``."""
+RESCORED_FROM = "rescored_from"
+"""In ``aggregate_scores`` of a re-score: the id of the run it was made from."""
 
 
 class ResultRow(NamedTuple):
-    """One measured value of a case."""
+    """One measured value of a case, or its summary."""
 
     check_name: str
-    score: float | None
+    score: float | Decimal | None
     passed: bool | None
     details: dict[str, Any]
 
@@ -86,18 +94,34 @@ def save_report_path(conn: Connection, run_id: UUID, path: str) -> None:
     conn.execute(update(eval_runs).where(eval_runs.c.id == run_id).values(report_path=path))
 
 
+def find_run(conn: Connection, run_id: UUID) -> Row[Any] | None:
+    return conn.execute(
+        select(eval_runs).where(eval_runs.c.id == run_id, eval_runs.c.kind == _KIND)
+    ).one_or_none()
+
+
+def saved_rows(conn: Connection, run_id: UUID) -> dict[str, list[ResultRow]]:
+    """Every row of a run, by case."""
+    found: dict[str, list[ResultRow]] = {}
+    for row in conn.execute(select(eval_results).where(eval_results.c.eval_run_id == run_id)):
+        found.setdefault(row.test_case_id, []).append(
+            ResultRow(row.check_name, row.score, row.passed, row.details)
+        )
+    return found
+
+
 def case_results(conn: Connection, run: Row[Any]) -> list[CaseResult]:
     """A run's results as they were measured, read back from its rows."""
-    found: dict[str, dict[str, Row[Any]]] = {}
-    for row in conn.execute(select(eval_results).where(eval_results.c.eval_run_id == run.id)):
-        found.setdefault(row.test_case_id, {})[row.check_name] = row
+    found: dict[str, dict[str, ResultRow]] = {}
+    for case_id, saved in saved_rows(conn, run.id).items():
+        if measured := {row.check_name: row for row in saved if row.check_name != SUMMARY}:
+            found[case_id] = measured
     reviewed = {case["case_id"]: case["reviewed"] for case in run.cases}
 
     results = []
     for case_id, rows in found.items():
         statuses = {
-            name: rows[name].details["status"] if name in rows else NOT_RUN
-            for name in ("format", "numbers", "tone")
+            name: rows[name].details["status"] if name in rows else NOT_RUN for name in CHECKS
         }
         scores = {name: rows[name].score for name in ("faithfulness", "coverage") if name in rows}
         hits = rows.get("must_not_include_hits")
@@ -108,7 +132,7 @@ def case_results(conn: Connection, run: Row[Any]) -> list[CaseResult]:
                 **statuses,
                 faithfulness=scores.get("faithfulness"),
                 coverage=scores.get("coverage"),
-                must_not_include_hits=0 if hits is None else int(hits.score),
+                must_not_include_hits=0 if hits is None else len(hits.details["hits"]),
                 error=rows[ERROR].details["reason"] if ERROR in rows else None,
             )
         )
@@ -154,7 +178,7 @@ def accept_run(conn: Connection, run_id: UUID, by: str) -> Acceptance:
         .with_for_update()
     ).one_or_none()
     if run is None:
-        return Acceptance("No eval run has that id. `pdfsum eval runs` lists them.")
+        return Acceptance(NO_SUCH_RUN)
     if run.finished_at is None:
         return Acceptance(f"{run.run_name} did not finish, so there is nothing to accept.")
     if run.provider != GATE_PROVIDER:

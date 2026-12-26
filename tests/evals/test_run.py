@@ -119,7 +119,7 @@ def test_run_eval_with_fake_llm_writes_db_report_and_score(runner: Runner) -> No
     assert ended.run_name.startswith("v1-claude-sonnet-5-5-20")
 
     results = runner.rows(eval_results)
-    assert len(results) == 3 * 6
+    assert len(results) == 3 * 7
     assert {r.check_name for r in results} == {
         "format",
         "numbers",
@@ -127,11 +127,12 @@ def test_run_eval_with_fake_llm_writes_db_report_and_score(runner: Runner) -> No
         "faithfulness",
         "coverage",
         "must_not_include_hits",
+        "summary",
     }
     assert all(r.eval_run_id == ended.run_id and r.document_id is None for r in results)
 
     calls = runner.rows(llm_calls)
-    assert len(calls) == 9 == ended.budget.calls
+    assert ended.budget is not None and len(calls) == 9 == ended.budget.calls
     assert {(c.test_case_id, c.eval_run_id, c.document_id) for c in calls} == {
         (case.case.case_id, ended.run_id, None) for case in cases
     }
@@ -318,7 +319,7 @@ def test_the_limit_holds_inside_a_split_summary(runner: Runner) -> None:
 
 def test_reaching_the_limit_with_the_last_call_is_no_stop(runner: Runner) -> None:
     ended = runner([h.make_case(runner.settings, 1)], h.good_models(1), limit="0.01")
-    assert ended.budget.spent_usd == Decimal("0.01")
+    assert ended.budget is not None and ended.budget.spent_usd == Decimal("0.01")
     assert ended.gate.passed, ended.gate.reasons
 
 
@@ -655,7 +656,7 @@ def test_a_refused_answer_counts_towards_the_limit(runner: Runner) -> None:
     used = CallMeta(Usage(1000, 0, 0), h.SONNET, "anthropic", 5, "req_no")
     models = h.ScriptedModels([PermanentLLMError("refusal", call=used)], [])
     ended = runner([h.make_case(runner.settings, 1)], models)
-    assert ended.budget.spent_usd == Decimal("0.002")
+    assert ended.budget is not None and ended.budget.spent_usd == Decimal("0.002")
     (call,) = runner.rows(llm_calls)
     assert (call.input_tokens, call.cost_usd) == (1000, Decimal("0.002"))
     assert call.outcome == "PermanentLLMError"

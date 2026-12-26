@@ -1,4 +1,4 @@
-"""`pdfsum eval run`, `runs` and `accept`: the evaluation gate."""
+"""`pdfsum eval run`, `rescore`, `runs` and `accept`: the evaluation gate."""
 
 import getpass
 from decimal import Decimal
@@ -10,7 +10,7 @@ from sqlalchemy import Row
 from sqlalchemy.exc import SQLAlchemyError
 
 from pdfsum.config import Settings, get_settings
-from pdfsum.db.eval_runs import accept_run, baseline, latest_runs
+from pdfsum.db.eval_runs import RESCORED_FROM, accept_run, baseline, latest_runs
 from pdfsum.db.llm_calls import database_problem
 from pdfsum.evals.budget import Budget
 from pdfsum.evals.case_run import CaseToRun, Models
@@ -26,6 +26,8 @@ from pdfsum.evals.commands import (
 from pdfsum.evals.gate import GATE_PROVIDER
 from pdfsum.evals.interrupt import HOW_TO_STOP, sigterm_like_ctrl_c
 from pdfsum.evals.report import REPORTS_DIR, verdict
+from pdfsum.evals.rescore import CannotRescore
+from pdfsum.evals.rescore import rescore as rescore_run
 from pdfsum.evals.run import EvalRun, problems_before, run_eval, usual_calls
 from pdfsum.evals.thresholds import Thresholds, ThresholdsError, load_thresholds
 from pdfsum.llm.factory import make_llm_client
@@ -50,6 +52,13 @@ def _cases_to_run(settings: Settings) -> list[CaseToRun]:
     if not cases:
         raise stop("The test set is empty. Add announcements with `eval add` first.")
     return cases
+
+
+def _limits(settings: Settings) -> Thresholds:
+    try:
+        return load_thresholds(settings.eval_thresholds_file)
+    except ThresholdsError as exc:
+        raise stop(str(exc)) from exc
 
 
 def _announce(
@@ -104,10 +113,7 @@ def run(
     """Summarise and judge every case, then pass or fail the prompt and model."""
     configure_logging()
     settings = get_settings().model_copy(update={"llm_provider": provider.value})
-    try:
-        thresholds = load_thresholds(settings.eval_thresholds_file)
-    except ThresholdsError as exc:
-        raise stop(str(exc)) from exc
+    thresholds = _limits(settings)
     limit = Decimal(str(thresholds.max_cost_usd if max_cost_usd is None else max_cost_usd))
     cases = _cases_to_run(settings)
     need_key(settings)
@@ -151,13 +157,47 @@ def run(
         raise stop(f"The database could not be used ({type(exc).__name__}).") from exc
     finally:
         engine.dispose()
-    _show_end(ended, models.provider)
+    _show_end(ended)
     if not ended.gate.passed:
         raise typer.Exit(1)
 
 
-def _show_end(ended: EvalRun, provider: str) -> None:
-    typer.echo(f"\n{verdict(provider, ended.gate)}: {ended.run_name}")
+@eval_app.command("rescore")
+def rescore(
+    run_id: Annotated[UUID, typer.Argument(help="The run's id (`eval runs` lists them).")],
+) -> None:
+    """Check a finished run's saved summaries again, free: today's checks and limits, no model."""
+    configure_logging()
+    settings = get_settings()
+    thresholds = _limits(settings)
+    cases = _cases_to_run(settings)
+    _, engine = open_books(settings)
+    try:
+        problem = database_problem(engine)
+        if problem is not None:
+            raise stop(problem)
+        ended = rescore_run(
+            settings,
+            engine,
+            run_id,
+            cases,
+            thresholds,
+            reports_dir=REPORTS_DIR,
+            echo=typer.echo,
+        )
+    except CannotRescore as exc:
+        raise stop(f"Not re-scored, and nothing was written:\n{exc}") from exc
+    except SQLAlchemyError as exc:
+        raise stop(f"The database could not be used ({type(exc).__name__}).") from exc
+    finally:
+        engine.dispose()
+    _show_end(ended)
+    if not ended.gate.passed:
+        raise typer.Exit(1)
+
+
+def _show_end(ended: EvalRun) -> None:
+    typer.echo(f"\n{verdict(ended.provider, ended.gate)}: {ended.run_name}")
     for reason in ended.gate.reasons:
         typer.echo(f"- {reason}")
     if ended.not_run:
@@ -168,11 +208,13 @@ def _show_end(ended: EvalRun, provider: str) -> None:
             typer.echo(f"- {item.case_id}: {item.reason}")
     if ended.report_path is not None:
         typer.echo(f"Report: {ended.report_path}")
-    budget = ended.budget
-    typer.echo(
-        f"{budget.calls} call(s), {budget.input_tokens} input tokens, {budget.output_tokens} "
-        f"output tokens, cost US${budget.spent_usd}."
-    )
+    if (budget := ended.budget) is None:
+        typer.echo("No model was called, cost US$0.")
+    else:
+        typer.echo(
+            f"{budget.calls} call(s), {budget.input_tokens} input tokens, {budget.output_tokens} "
+            f"output tokens, cost US${budget.spent_usd}."
+        )
     if ended.gate.passed:
         typer.echo(f"To make it the baseline: pdfsum eval accept {ended.run_id}")
 
@@ -204,7 +246,9 @@ def runs() -> None:
     for row in rows:
         accepted = f"  accepted by {row.accepted_by}" if row.accepted_at is not None else ""
         mark = "  (baseline)" if current is not None and current.id == row.id else ""
-        typer.echo(f"{row.id}  {row.run_name}  {_state(row)}{accepted}{mark}")
+        old = (row.aggregate_scores or {}).get(RESCORED_FROM)
+        again = f"  re-score of {old}" if old is not None else ""
+        typer.echo(f"{row.id}  {row.run_name}  {_state(row)}{again}{accepted}{mark}")
 
 
 @eval_app.command("accept")

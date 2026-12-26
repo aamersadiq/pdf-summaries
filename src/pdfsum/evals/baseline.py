@@ -14,6 +14,8 @@ from sqlalchemy import Connection
 from pdfsum.db import eval_runs as db
 from pdfsum.evals.gate import CaseResult, RunAggregate, aggregate
 
+REMOVED = "removed from the test set"
+
 
 class CaseKey(BaseModel):
     """What a case was when it was run (``eval_runs.cases``)."""
@@ -86,27 +88,32 @@ def _comparable(run: Judged) -> dict[str, CaseKey]:
     }
 
 
+def what_changed(then: CaseKey, now: CaseKey) -> list[str]:
+    """How a case differs from what it was. Empty: it is the same question."""
+    changes = []
+    if now.pdf_sha256 != then.pdf_sha256:
+        changes.append("its PDF has changed")
+    if then.facts_sha256 is not None and now.facts_sha256 is None:
+        return [*changes, "it no longer has an answer key"]
+    if then.facts_sha256 is None and now.facts_sha256 is not None:
+        return [*changes, "it has an answer key now"]
+    if now.facts_sha256 != then.facts_sha256:
+        changes.append("its answer key has changed")
+    if now.reviewed != then.reviewed:
+        still = "is marked as reviewed now" if now.reviewed else "is no longer marked as reviewed"
+        changes.append(f"it {still}")
+    return changes
+
+
 def _left_out(run: Judged, before: dict[str, CaseKey]) -> list[LeftOut]:
     """The cases of the accepted run that are not the same, reviewed and measured in this one."""
     keys, comparable = {case.case_id: case for case in run.cases}, _comparable(run)
     missed = []
     for case_id, then in before.items():
         now = keys.get(case_id)
-        reasons = []
-        if now is None:
-            reasons.append("removed from the test set")
-        else:
-            if now.pdf_sha256 != then.pdf_sha256:
-                reasons.append("its PDF has changed")
-            if now.facts_sha256 is None:
-                reasons.append("it no longer has an answer key")
-            else:
-                if now.facts_sha256 != then.facts_sha256:
-                    reasons.append("its answer key has changed")
-                if not now.reviewed:
-                    reasons.append("it is no longer marked as reviewed")
-            if not reasons and case_id not in comparable:
-                reasons.append("it was not fully measured in this run")
+        reasons = [REMOVED] if now is None else what_changed(then, now)
+        if not reasons and case_id not in comparable:
+            reasons.append("it was not fully measured in this run")
         if reasons:
             missed.append(LeftOut(case_id, ", and ".join(reasons)))
     return missed

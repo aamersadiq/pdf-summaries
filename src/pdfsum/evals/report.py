@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pdfsum.evals.baseline import SharedCases
 from pdfsum.evals.budget import Budget
-from pdfsum.evals.case_run import CaseRun, Models
+from pdfsum.evals.case_run import CaseRun, ModelNames
 from pdfsum.evals.cases import EVALS_DIR, write_atomic
 from pdfsum.evals.gate import (
     GATE_PROVIDER,
@@ -42,10 +42,17 @@ _MEANING = {
 }
 
 
+class RescoredFrom(NamedTuple):
+    """The earlier run whose saved summaries and marks a re-score used."""
+
+    run_id: UUID
+    run_name: str
+
+
 class RunReport(NamedTuple):
     run_id: UUID
     run_name: str
-    models: Models
+    models: ModelNames
     prompt_version: str
     judge_prompt_version: str
     started: datetime
@@ -57,7 +64,9 @@ class RunReport(NamedTuple):
     gate: GateResult
     cases: Sequence[CaseRun]
     not_run: Sequence[str]
-    budget: Budget
+    budget: Budget | None
+    """None: no model could be called."""
+    rescored_from: RescoredFrom | None = None
 
 
 def verdict(provider: str, gate: GateResult) -> str:
@@ -162,11 +171,41 @@ def _case_findings(cases: Sequence[CaseRun]) -> list[str]:
     return lines
 
 
+def _what_was_done(report: RunReport) -> list[str]:
+    if (old := report.rescored_from) is not None:
+        return [
+            f"This is a re-score of {one_line(old.run_name)} (run id {old.run_id}). No model was "
+            "called. The summaries and the judge's marks are the ones saved in that run. Only the "
+            "checks by code (shape, numbers, tone) were done again, with today's code, and the "
+            "result was held to today's limits.",
+        ]
+    return [
+        "Each PDF of the test set was summarised with the prompt and model below. Code checked the "
+        "summary's shape and numbers. Then a second model, the judge, compared it with the PDF and "
+        "with the answer key: the facts a person says a good summary must have.",
+    ]
+
+
+def _cost_and_time(report: RunReport) -> list[str]:
+    budget = report.budget
+    if budget is None:
+        cost = ["- Cost: US$0. No model was called; what the earlier run cost is in its own report"]
+    else:
+        cost = [
+            f"- Cost: US${budget.spent_usd:.4f} (limit US${budget.limit_usd})",
+            f"- Model calls: {budget.calls}, with {budget.input_tokens} input tokens and "
+            f"{budget.output_tokens} output tokens",
+        ]
+    return [
+        *cost,
+        f"- Started {report.started:%Y-%m-%d %H:%M} UTC, took {report.seconds / 60:.1f} minutes",
+    ]
+
+
 def render_report(report: RunReport) -> str:
     models, thresholds = report.models, report.thresholds
     reviewed = [run for run in report.cases if run.to_run.reviewed]
     others = [run for run in report.cases if not run.to_run.reviewed]
-    minutes = report.seconds / 60
 
     lines = [
         f"# {verdict(models.provider, report.gate)}: {report.run_name}",
@@ -175,9 +214,7 @@ def render_report(report: RunReport) -> str:
         "",
         "## What was done",
         "",
-        "Each PDF of the test set was summarised with the prompt and model below. Code checked the "
-        "summary's shape and numbers. Then a second model, the judge, compared it with the PDF and "
-        "with the answer key: the facts a person says a good summary must have.",
+        *_what_was_done(report),
         "",
         f"- Summaries: {models.summary_model}, prompts {report.prompt_version}",
         f"- Judge: {models.judge_model}, prompts {report.judge_prompt_version}",
@@ -242,16 +279,7 @@ def render_report(report: RunReport) -> str:
         ]
     if report.not_run:
         lines += ["## Cases that were not finished", "", ", ".join(report.not_run), ""]
-    budget = report.budget
-    lines += [
-        "## Cost and time",
-        "",
-        f"- Cost: US${budget.spent_usd:.4f} (limit US${budget.limit_usd})",
-        f"- Model calls: {budget.calls}, with {budget.input_tokens} input tokens and "
-        f"{budget.output_tokens} output tokens",
-        f"- Started {report.started:%Y-%m-%d %H:%M} UTC, took {minutes:.1f} minutes",
-        "",
-    ]
+    lines += ["## Cost and time", "", *_cost_and_time(report), ""]
     if report.gate.passed:
         lines += [
             "## Next step",

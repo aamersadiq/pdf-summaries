@@ -152,6 +152,14 @@ The commands run in the one-shot `eval` service, which a plain `up` never starts
 
    > **Warning:** `docker compose stop` and `docker compose down` do not stop a run in progress. They stop the database under it while it goes on calling the model, so the cost of its current case is not recorded. Stop the run first.
 
+   **To check a finished run again** after a check or a limit was corrected, without calling a model (free):
+
+   ```powershell
+   docker compose run --rm eval rescore <run_id>
+   ```
+
+   It uses the summaries and the judge's marks saved in that run, and makes a new run with its own report. The old run stays as it was. It is refused if the test set has changed since ([details](build_docs/TRACING_AND_EVALUATIONS.md), §3.4).
+
 6. **Accept a run** that passed. Later runs are compared with it:
 
    ```powershell

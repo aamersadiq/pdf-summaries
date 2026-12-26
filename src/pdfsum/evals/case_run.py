@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from pdfsum.checks.checks import CheckResult, describe, run_checks
 from pdfsum.config import Settings
-from pdfsum.db.eval_runs import ERROR, ResultRow
+from pdfsum.db.eval_runs import ERROR, SUMMARY, ResultRow
 from pdfsum.evals.baseline import CaseKey
 from pdfsum.evals.budget import Budget
 from pdfsum.evals.cases import EvalCase, Facts, facts_sha256, item_id, verify_dataset
@@ -40,6 +40,14 @@ _MAX_REASON = 300
 log = structlog.get_logger(__name__)
 
 
+class ModelNames(NamedTuple):
+    """Who summarised and who judged."""
+
+    provider: str
+    summary_model: str
+    judge_model: str
+
+
 class Models(NamedTuple):
     """Who summarises and who judges."""
 
@@ -53,6 +61,10 @@ class Models(NamedTuple):
         """Asked of the clients that make the calls, not of a setting: the gate rests on it."""
         names = dict.fromkeys((self.summary.provider, self.judge.provider))
         return "+".join(names)
+
+    @property
+    def names(self) -> ModelNames:
+        return ModelNames(self.provider, self.summary_model, self.judge_model)
 
 
 class CaseToRun(NamedTuple):
@@ -79,6 +91,7 @@ class CaseRun:
     """What happened to one case so far. It is filled in step by step, so nothing is lost."""
 
     to_run: CaseToRun
+    summary: Summary | None = None
     checks: list[CheckResult] = field(default_factory=list)
     grade: Faithfulness | None = None
     coverage: Coverage | None = None
@@ -119,7 +132,7 @@ class CaseRun:
         return [item.fact for item in self.to_run.facts.must_include if item.id in missing]
 
     def rows(self, min_faithfulness: int) -> list[ResultRow]:
-        """What was measured, as ``eval_results`` rows."""
+        """What was measured, and the summary itself, as ``eval_results`` rows."""
         rows = [
             ResultRow(
                 check.name,
@@ -146,6 +159,8 @@ class CaseRun:
             ]
         if self.error is not None:
             rows.append(ResultRow(ERROR, None, False, {"reason": self.error}))
+        if self.summary is not None:
+            rows.append(ResultRow(SUMMARY, None, None, self.summary.model_dump()))
         return rows
 
 
@@ -260,6 +275,7 @@ class CaseRunner:
                 run.summary_calls = getattr(exc, "calls", [])
                 raise
         run.summary_calls = outcome.calls
+        run.summary = outcome.summary
 
         with trace.span("checks") as step:
             run.checks = run_checks(outcome.summary, n_pages, texts, settings, self._denylist)

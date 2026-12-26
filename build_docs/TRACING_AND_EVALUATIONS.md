@@ -352,8 +352,18 @@ must_not_include:          # known traps
    4. runs the judge for **coverage**: what share of `must_include` facts are present, and any `must_not_include` hits. A case without an answer key skips this.
 
    A judge answer that is not usable is asked for once more. A case that still fails is recorded as an error with its reason, and the others go on. A PDF too large for one request of the provider is such an error, found before any call for it. Test summaries never touch `documents`, so none can be published or queued for review.
-6. `pdfsum eval runs`: the latest runs with their ids and results.
-7. `pdfsum eval accept <run_id> [--by <name>]`: makes a passed Claude run the baseline.
+6. `pdfsum eval rescore <run_id>`: checks the saved summaries of a finished run again, free (below).
+7. `pdfsum eval runs`: the latest runs with their ids and results. A re-score is marked with the id of its run.
+8. `pdfsum eval accept <run_id> [--by <name>]`: makes a passed Claude run the baseline.
+
+**Re-scoring a saved run.** When a check or a limit was wrong, not the summaries, a new paid run is not needed. `eval rescore` makes a new run from an old one, with no model call, no API key and no cost:
+- **Done again,** with today's code, settings and limits: format, numbers and tone, the gate, and the comparison with the last accepted run.
+- **Copied as they are:** each summary (saved by `eval run` as the row `summary`), the judge's marks (faithfulness, coverage, forbidden statements), the errors, and the models, prompt versions and case list. The `passed` of a copied faithfulness row is still the old run's; the gate goes by the score.
+- **The new run** is called `<old run>-rescored-<YYYYMMDD-HHMM>` (UTC) and names the old one in `aggregate_scores.rescored_from`. The old run is never changed. The report and the screen say which run was re-scored and that the cost is US$0. Exit code 0 if it passed, 1 if not. A passed one can be accepted, and a re-score can be re-scored.
+- **Refused, with nothing written:** an unknown or unfinished run; a measured case whose summary was not saved (`eval run` did not save them before this command existed), is there twice or cannot be read; a test set that is not the same as in that run (a PDF, an answer key, the reviewed mark, a case more or less); a PDF missing or changed on disk; an unusable limits file or tone list; a database that is not ready.
+- **A gap stays a gap.** A case with an error keeps it, and a case that was not run is still not run. A run stopped at its spending limit, or because something could not be saved, keeps that reason and fails.
+- **Nothing is sent to Langfuse:** the re-score has no experiment and no `gate_passed` score there. Postgres and the report have it.
+- **It cannot tell if a prompt or model change is good.** It judges the same summaries again. A new prompt or model needs an `eval run`.
 
 **Spending limit.** `--max-cost-usd`, by default `max_cost_usd` (20) in `config/eval_thresholds.yaml`. A case costs very roughly US$0.10 to US$0.35, so 50 cases stay under it. Before each model call the run adds up what it has spent; once that has reached the limit it makes no more calls, and is recorded as failed and incomplete. Calls already under way are not cut off, so the total can end above the limit: by one call, or by up to `MAX_CONCURRENCY` calls when a long PDF is split, because its sections are sent side by side. A refusal by Claude counts with its tokens, as does an unusable answer. Only a call without any answer (a timeout, a connection or HTTP error) has no known cost. Once a call has been refused by the limit the run is stopped, whatever else went wrong in that case. A Claude run is refused if `config/prices.yaml` has no price for one of its models.
 
@@ -391,7 +401,7 @@ A measure with nothing to measure counts as a fail, never as a pass. The limits 
 All thresholds are in `config/eval_thresholds.yaml`. Changing a threshold is a code change and needs review like any other.
 
 **Results**
-- **Postgres:** an `eval_runs` row, written at the start and completed at the end (so an interrupted run shows as unfinished), and `eval_results` rows per case and check. ARCHITECTURE.md §4 has the columns.
+- **Postgres:** an `eval_runs` row, written at the start and completed at the end (so an interrupted run shows as unfinished), and `eval_results` rows per case and check, plus one with the case's summary. ARCHITECTURE.md §4 has the columns.
 - **Langfuse:**
   - the run is an experiment on the dataset, named `<prompt_version>-<model>-<YYYYMMDD-HHMM>` (UTC; `-2` and so on if two start in the same minute), with per-case scores. Its id is the run's id. Characters a file name cannot have become `-`;
   - our code runs the cases and Langfuse only shows them. Langfuse 4 has no call to create a run: the `eval-case` traces carry the experiment's attributes (`langfuse.experiment.*`), the ones the SDK's own `run_experiment` sets. Run `eval sync-dataset` first, or the experiment is shown without its dataset (`eval_dataset_missing` is logged). If the link itself fails, the case is still traced, outside the experiment (`langfuse_unavailable`, op `experiment_link`);
@@ -482,7 +492,7 @@ Every score in Langfuse is also stored in Postgres (`eval_results`), except `rev
 | `faithfulness` | numeric | 1–5 | document trace / eval case | LLM judge (Layers 2–3) |
 | `coverage` | numeric | 0–1 | eval case | LLM judge (Layer 3) |
 | `must_not_include_hits` | numeric | count | eval case | LLM judge (Layer 3) |
-| `gate_passed` | boolean | true/false | eval experiment run | Programmatic (the gate rule in code, `pdfsum eval run`). Its comment is always there: the reasons, or "Every limit holds." |
+| `gate_passed` | boolean | true/false | eval experiment run (not for a re-score) | Programmatic (the gate rule in code, `pdfsum eval run`). Its comment is always there: the reasons, or "Every limit holds." |
 | `review_decision` | categorical | approve / reject / rerun | document trace | Human judge (reviewer, Langfuse UI or CLI) |
 
 Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds. A check that passed has no comment.
