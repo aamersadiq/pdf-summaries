@@ -147,15 +147,31 @@ _CURRENCY_BEFORE = re.compile(rf"{_CURRENCY}{_GAP}*", re.IGNORECASE)
 _CURRENCY_RANGE_BEFORE = re.compile(
     rf"{_CURRENCY}{_GAP}*(?:{_NUMBER})(?:{_SCALE})?{_RANGE}", re.IGNORECASE
 )
-# What shows that "15m" is not metres, also after the other end of its range: a currency, "15m
-# AUD", or something counted or weighed, up to three words on: "10m to 15m new ordinary shares".
-_COUNTED = (
-    r"(?:shares?|securities|options?|rights|units?|warrants?|notes?|tonnes?|tons?|ounces?|m?oz"
-    r"|pounds?|lbs?|barrels?|bbls?|litres?|customers?|people|users?)"
+# A bare "15m" can be metres only before one of these words, a mark or the end, also after the
+# other end of its range. Any other word may be what is counted: "15m passengers", "15m boe".
+_AFTER_METRES = (
+    r"(?:at|of|to|from|and|or|in|on|with|for|below|beneath|above|before|was|is|were|are|has|had"
+    r"|so|grading|deep|depth|downhole|down|long|length|thick|wide|interval|intercept|intersection"
+    r"|holes?|diamond|drill\w*|RC|g/t)\b"
 )
 _NOT_METRES_AFTER = re.compile(
-    rf"(?:{_RANGE}(?:{_NUMBER})(?:{_SCALE})?)?{_GAP}*"
-    rf"(?:{_CURRENCY}|(?:[a-z]+{_GAP}+)?dollars?\b|(?:[a-z-]+{_GAP}+){{0,3}}{_COUNTED}\b)",
+    rf"(?:{_RANGE}(?:{_NUMBER})(?:{_SCALE})?)?\s+(?!{_AFTER_METRES})[^\W\d_]", re.IGNORECASE
+)
+# Words of length, and signs that a text is about money. "Long-term", "in-depth" and "a wide range"
+# are not lengths.
+_LENGTH_WORDS = re.compile(
+    r"\b(?:metres?|(?<!in-)(?<!in )depths?|deep(?:er|est)?|downhole|lengths?|long(?![- ]term)"
+    r"|drill(?:s|ed|ing|holes?)?|holes?|intervals?|intersect\w*|intercept\w*|thick\w*|widths?"
+    r"|wide(?! range)|strike)\b",
+    re.IGNORECASE,
+)
+_MONEY_WORDS = re.compile(
+    rf"{_CURRENCY}|\b(?:dollars?|euros?|pounds?|cents?|cash|money|revenues?|sales|income|earnings"
+    r"|EBIT\w*|NPAT|profit\w*|loss(?:es)?|margins?|cost\w*|expens\w*|expenditure|spen[dt]\w*"
+    r"|capex|opex|budget\w*|rais(?:e[sd]?|ing)|fund\w*|financ\w*|capital\w*|market\s+cap|placement|proceeds"
+    r"|debts?|loans?|facility|facilities|invest\w*|pric\w*|valu(?:ed|ation)|worth|paid|pay\w*"
+    r"|dividends?|discount\w*|fees?|royalt\w*|tax\w*|assets|equity|shares?|shareholders?"
+    r"|securities|options?|warrants?)\b",
     re.IGNORECASE,
 )
 
@@ -182,7 +198,8 @@ class Figure(NamedTuple):
     # them. In a summary it may be a loss (`_SourceValues.readings`).
     bracketed_amount: bool = False
     scale_after_bracket: bool = False
-    # The number of a lower-case "m" with no currency, read as metres: 850 for "850m".
+    # The number of a lower-case "m" with no currency, read as metres: 850 for "850m". In a
+    # summary it counts only in a text that `is_about_length`.
     metres: Decimal | None = None
 
     def rounded(self, values: set[Decimal]) -> set[Decimal]:
@@ -270,6 +287,11 @@ def _scale_below(text: str, figure: re.Match[str]) -> Decimal | None:
         return None  # only an amount as it stands may skip a note mark, not "$(860) 13"
     negative = figure["neg"] or (accounting and (figure["close"] or below["close"]))
     return _SCALES[below["word"].lower()] * (-1 if negative else 1)
+
+
+def is_about_length(text: str) -> bool:
+    """Does the text have a word of length and nothing about money? When in doubt, no."""
+    return bool(_LENGTH_WORDS.search(text)) and not _MONEY_WORDS.search(text)
 
 
 def names_cents_unit(text: str) -> bool:

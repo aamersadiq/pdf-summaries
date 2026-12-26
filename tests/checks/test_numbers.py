@@ -1062,9 +1062,10 @@ def test_t58_a_source_is_read_as_before() -> None:
     assert _point_status("A fee of $3.3 million", page) == "pass"
 
 
-# --- Task 5.8, rule 2: "m" for metres on both sides ------------------------------------
+# --- Task 5.8, rule 2, and ruling R109: "m" for metres on both sides --------------------
 
 _DOWNHOLE = "extends to approximately 850m downhole, of which around 10"
+_HIT = "Hole 1 returned 15 m @ 2 g/t"
 
 
 @pytest.mark.parametrize("value", ["approximately 850m", "850m", "850 m", "850 metres", "850"])
@@ -1073,9 +1074,21 @@ def test_t58_metres_match_metres(value: str) -> None:
     assert _point_status(f"The hole extends to {value} so far", _DOWNHOLE) == "pass"
 
 
-def test_t58_metres_in_a_range_match() -> None:
-    page = "between 850m deep and 900m deep"
-    assert _point_status("Holes of 850m to 900m are planned", page) == "pass"
+@pytest.mark.parametrize(
+    "point",
+    [
+        "Hole 1 returned 15m at 2 g/t",
+        "drilled to 15m",
+        "The best intercept was 15m.",
+        "A 15m thick zone",
+        "Mineralisation is 15m wide",
+        "Intersected 15m, open to the north",
+        "Drilling reached 12m to 15m below surface",
+    ],
+)
+@pytest.mark.parametrize("page", [_HIT, "Hole 1 returned 15m @ 2 g/t"])
+def test_r109_a_length_word_gives_the_metres_reading(point: str, page: str) -> None:
+    assert _point_status(point, f"{page}, 12m deep") == "pass"
 
 
 @pytest.mark.parametrize(
@@ -1086,16 +1099,15 @@ def test_t58_metres_in_a_range_match() -> None:
         "AUD 850m",
         "$  850m",
         "850m AUD",
-        "850m dollars",
         "850m US dollars",
         "$800-850m",
         "$800m to 850m",
-        "850-900m AUD",
         "850m to 900m AUD",
         "850m shares",
         "850m new fully paid shares",
         "800m to 850m options",
         "850m tonnes",
+        "800m to 850m tonnes",
         "850m oz",
         "850 million",
         "850mn",
@@ -1111,13 +1123,54 @@ def test_t58_metres_in_a_range_match() -> None:
 )
 def test_t58_what_is_not_the_same_metres_still_fails(value: str) -> None:
     page = f"{_DOWNHOLE}. Others: 800m deep, 900m deep, $800m"
-    assert _point_status(f"The figure is {value} so far", page) == "fail"
+    assert _point_status(f"The hole depth is {value} so far", page) == "fail"
 
 
-@pytest.mark.parametrize("page", ["15 m @ 2 g/t", "15m @ 2 g/t"])
+@pytest.mark.parametrize(
+    "label",
+    ["Capital raised (A$)", "Revenue, A$", "Shares issued", "Tonnes milled", "Drilling cost", "X"],
+)
+def test_r109_a_key_figure_label_without_a_length_is_not_metres(label: str) -> None:
+    assert _figure_status("15m", _HIT, label=label) == "fail"
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "Cash was 15m at 30 June",
+        "Revenue of 15m",
+        "15m (A$) raised",
+        "15m euros",
+        "15m subscribers",
+        "15m passengers",
+        "15m boe",
+        "15m kg of ore",
+        "15m CDIs",
+        "15m fully paid, ordinary shares",
+        "15m was raised for drilling",
+        # A length word alone is not enough.
+        "Drilling will cost 15m",
+        "Drilling capex of 15m",
+        "Drilling is funded by 15m in new shares",
+        "Drilling, for which AUD is needed, takes 15m",
+        "The hole is on ground with 15m passengers a year",
+        "The deep pit has 15m boe",
+        "The deep pit has 15m cubic metres of water",
+        # These are not lengths.
+        "The long-term plan is 15m",
+        "An in-depth study says 15m",
+        "A wide range, up to 15m",
+        # The length word is in another sentence.
+        "Drilling went well. The figure is 15m",
+    ],
+)
+def test_r109_money_and_counts_are_not_metres(point: str) -> None:
+    assert _point_status(point, _HIT) == "fail"
+
+
+@pytest.mark.parametrize("page", [_HIT, "15m @ 2 g/t"])
 def test_t58_money_does_not_match_metres(page: str) -> None:
     assert _point_status("Raised $15m", page) == "fail"
-    assert _point_status("Hit 15m at 2 g/t", page) == "pass"
 
 
 @pytest.mark.parametrize("page", ["costs $850m deep", "850M deep", "850 deep", "850 million deep"])
@@ -1125,3 +1178,7 @@ def test_t58_the_source_must_say_metres_too(page: str) -> None:
     summary, base = "The hole is 850m", {"costs $850m deep", "850 million deep"}
     # A source that says 850 million matches "850m", which may mean that, as it always has.
     assert _point_status(summary, page) == ("pass" if page in base else "fail")
+
+
+def test_r109_an_answer_key_figure_has_no_context_for_metres() -> None:
+    assert figures_not_in_source(["850m"], [_DOWNHOLE]) == ["850m"]

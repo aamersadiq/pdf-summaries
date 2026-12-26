@@ -6,7 +6,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from pdfsum.checks.numbers import LOSS_WORDS, Figure, extract_figures, names_cents_unit
+from pdfsum.checks.numbers import (
+    LOSS_WORDS,
+    Figure,
+    extract_figures,
+    is_about_length,
+    names_cents_unit,
+)
 from pdfsum.checks.table_units import table_values
 from pdfsum.config import Settings
 from pdfsum.pdf.tools import has_text_layer
@@ -134,8 +140,6 @@ class _SourceValues(NamedTuple):
             found_as.append((figure.value, figure.rounded(self.in_table_unit)))
         if figure.bracketed_amount and (figure.scale_after_bracket or figure.text == whole.strip()):
             found_as += [(-value, pool) for value, pool in found_as]
-        if figure.metres is not None:
-            found_as.append((figure.metres, self.metres))
         return found_as
 
 
@@ -207,10 +211,13 @@ def _is_found(figure: Figure, context: str, source: _SourceValues, whole: str = 
     """Is the figure in the source?
 
     A positive figure also matches a source figure that is negative (a loss written as
-    "(3.4m)"), but only when the same sentence says it is a loss or a decline.
+    "(3.4m)"), but only when the same sentence says it is a loss or a decline. "850m" also
+    matches metres, but only when the sentence is about a length.
     """
     readings = source.readings(figure, whole)
     if any(value in pool for value, pool in readings):
+        return True
+    if figure.metres in source.metres and is_about_length(context):
         return True
     if any(value > 0 and -value in pool for value, pool in readings):
         return bool(LOSS_WORDS.search(context))

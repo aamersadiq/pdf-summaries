@@ -45,7 +45,7 @@
 - **Gate thresholds:**
   - Faithfulness: average ≥ 4.5, every case ≥ 3.
   - Coverage: average ≥ 0.85.
-  - Format and numbers: 100% (`unverifiable` excluded).
+  - Format and numbers: 100% (`unverifiable` excluded). (Note, 2026-12-26: format is 95% since then, by the user's decision; numbers stay at 100%.)
   - `must_not_include` hits: 0.
   - Against the accepted baseline: no worse by more than 0.1, or 0.02 for coverage.
 - **Plan decision, refining design §6.1 step 2:**

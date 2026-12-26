@@ -194,7 +194,7 @@ A failed check sets `needs_review=true`, records the reason in `review_reasons`,
 **Offline test set**
 - `evals/dataset/`: 30–50 real announcements spread across the `announcement_type` list, including at least one scanned PDF and one document over 100 pages. Each test case is a PDF plus `facts.yaml`.
 - `facts.yaml` lists the "must include" facts and figures. It is **drafted by the model** (a `pdfsum eval draft-facts` command using `JUDGE_MODEL`) and marked `reviewed: false` until a person has checked it and set `reviewed: true`. Reports show results for reviewed cases separately.
-- `pdfsum eval run` summarises every test case with the current prompt and model, runs the automatic checks and the judge, and stores an `eval_runs` row and a report (Markdown). Passing means: average faithfulness ≥ 4.5, no case below 3, average coverage ≥ 0.85, and a 100% pass rate on format and numbers. All thresholds are configurable.
+- `pdfsum eval run` summarises every test case with the current prompt and model, runs the automatic checks and the judge, and stores an `eval_runs` row and a report (Markdown). Passing means: average faithfulness ≥ 4.5, no case below 3, average coverage ≥ 0.85, and a 100% pass rate on format and numbers. All thresholds are configurable. (Note, 2026-12-26: format is 95% since then, by the user's decision; numbers stay at 100%.)
 - **This is the gate:** a change to the prompt or model is accepted only if `eval run` passes and is no worse than the last accepted run. **The gate counts only on the production provider (Claude).** Eval runs on Ollama are recorded with their provider and are for information only.
 
 **Results in Langfuse (decided by the user, 2026-12-21)**
