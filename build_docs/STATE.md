@@ -224,3 +224,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `exploration-005` (geology, sample count and grant removed, facts 3, 5 and 8 shortened, old "not found" note deleted). Reviewed: 23 of 33.
 - 2026-12-26: **User approved** the answer key `exploration-001` (fact 3 shortened, sample counts, old core and "no new results" removed, first must-not line reworded because the PDF is unclear). Reviewed: 24 of 33.
 - 2026-12-26: **User approved** the answer key `tricky-003` (US dollar trap added, base price facts joined, facts 3, 5 and 6 shortened, effective date removed). Reviewed: 25 of 33.
+- 2026-12-26: **User approved** the answer key `capital-raising-001` (investor types, average price, meeting date and settlement date removed). Reviewed: 26 of 33.
