@@ -1,6 +1,6 @@
 # Build Status
 
-**Current stage: Build (Phase 6 done, Gate 6 waiting for the user)**
+**Current stage: Build done (all gates approved); merge to be decided by the user**
 
 Last updated: 2026-12-26
 
@@ -8,7 +8,7 @@ Last updated: 2026-12-26
 |---|---|---|
 | Spec | **Approved** (2026-12-21) | Design `specs/2026-12-21-pdf-summaries-design.md` plus the living docs (ARCHITECTURE, TECH_STACK, TRACING_AND_EVALUATIONS). |
 | Plan | **Approved** (2026-12-21) | `plans/2026-12-21-pdf-summaries-plan.md`: 7 phases (0–6), 22 tasks at the start (follow-up tasks were added), an approval gate after each phase. Run subagent-driven. |
-| Build | **In progress** | Branch `feature/v1-pipeline`. See the phase table below. |
+| Build | **Done** (2026-12-26) | All 7 phases built, Gates 0–6 approved. Branch `feature/v1-pipeline`, not merged yet. |
 | Test | Not started | |
 | Release | Not started | |
 
@@ -22,7 +22,7 @@ Last updated: 2026-12-26
 | 3. Checks and review | Done; **Gate 3 approved 2026-12-25** | Gate 3: bad held, good published |
 | 4. Langfuse | Done; **Gate 4 approved 2026-12-25** | Gate 4: review in Langfuse syncs back |
 | 5. Evaluation | Done; **Gate 5 approved 2026-12-26** (33 approved answer keys; baseline is the re-scored second Claude run with prompt v2) | Gate 5: first Claude eval run |
-| 6. Release readiness | **Done**; Gate 6 is waiting for the user's approval | Gate 6: ready to run for real |
+| 6. Release readiness | Done; **Gate 6 approved 2026-12-26** | Gate 6: ready to run for real |
 
 ## Stage history
 
@@ -54,3 +54,4 @@ Last updated: 2026-12-26
 - 2026-12-25: **Gate 4 approved by the user.** Phase 5 (evaluation) started.
 - 2026-12-26: **Gate 5 approved by the user.** Phase 6 (release readiness) started.
 - 2026-12-26: Phase 6 built (Tasks 6.1, 6.1b, 6.1c, 6.2), full review of all the code done, its findings fixed and reviewed again. 2,346 tests pass. **Gate 6 ready: waiting for the user's approval.**
+- 2026-12-26: **Gate 6 approved by the user. The build is complete.** Next: the user decides how to merge.
