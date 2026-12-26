@@ -202,3 +202,4 @@ Last updated: 2026-12-26
 - 2026-12-26: **User approved** the answer key `trading-halt-001` (with "trading as Augenium" removed). Reviewed: 1 of 33.
 - 2026-12-26: **User approved** the answer key `trading-halt-002` (with "NZX: MKR" removed). Reviewed: 2 of 33.
 - 2026-12-26: **User approved** the answer key `director-change-002` (fact 3 says "suitable" Directors; first must-not line now names the directors still being sought). Reviewed: 3 of 33.
+- 2026-12-26: **User approved** the answer key `tricky-001` (facts 1 and 3 shortened: no served date, plaintiff names or first filing date). Reviewed: 4 of 33.
