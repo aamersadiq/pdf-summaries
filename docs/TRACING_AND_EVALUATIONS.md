@@ -2,10 +2,10 @@
 
 How we see what the system did, how we judge whether its summaries are good, and how people review the ones that might not be. This is a living document: keep it current with the code.
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 Status: built. What is still open is in §8. Decisions made with the user are marked *(user)*.
 
-Related: [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](../build_docs/specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
+Related: [LANGFUSE.md](LANGFUSE.md) (a guide to Langfuse itself, for new users), [ARCHITECTURE.md](ARCHITECTURE.md) §5 (tracing), [design](../build_docs/specs/2026-12-21-pdf-summaries-design.md) §6.4 (evaluation) and §6.5 (review).
 
 ---
 

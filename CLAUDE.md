@@ -12,6 +12,7 @@
 - **`docs/TRACING_AND_EVALUATIONS.md`:** update it in the same change as anything that alters traces, checks, judge prompts, scores, thresholds or the review flow.
 - **`docs/TECH_STACK.md`:** every technology in use and why. Update it in the same change that adds, swaps or upgrades a library, tool, service or model.
 - **`docs/ARCHITECTURE.md`:** how the system is built *right now* (components, stack, data model, config, interfaces, diagrams). Update it, and the diagrams in `build_docs/diagrams/`, in the same change as anything that alters the system: a new component, table, column, setting or interface. Code and ARCHITECTURE.md must never disagree.
+- **`docs/LANGFUSE.md`:** the guide to Langfuse for new users: what we use, what else it offers, the web pages, the commands and the API. Update it in the same change that starts or stops using a Langfuse feature or API call, or upgrades Langfuse.
 - **`docs/PYTHON_GUIDE.md`:** explains the code to someone new to Python. Update it in the same change that adds, removes or renames a module or a command, or changes how the app starts.
 - **`docs/AWS_DEPLOYMENT.md`:** the proposed AWS resources and their cost. Update it when a decision on hosting is made, or when the app needs a new service, store or secret.
 - **Update `Last updated` in every living doc you touch.**
@@ -40,6 +41,7 @@ The docs about how the app works and runs live in `docs/` (user decision, 2026-1
 - `docs/ARCHITECTURE.md`: a living doc describing how the whole system is built now.
 - `docs/TECH_STACK.md`: a living list of every technology in use, marked decided or proposed.
 - `docs/TRACING_AND_EVALUATIONS.md`: a living doc covering tracing, Langfuse, the evaluation layers and gate, the score catalogue and human review.
+- `docs/LANGFUSE.md`: a guide to Langfuse for new users: what we use and what else it offers.
 - `docs/PYTHON_GUIDE.md`: the code explained for people new to Python.
 - `docs/AWS_DEPLOYMENT.md`: the AWS resources proposed for running it (not approved yet).
 - `build_docs/diagrams/`: editable draw.io SVGs (`*.drawio.svg`). Use these for diagrams, never text sketches. Architecture diagrams follow the C4 model (level 1 context, level 2 containers, level 3 components). Put a plain "How to read the diagram" text under each diagram, so it can be understood from the text alone. Update that text (every copy) in the same change as the diagram.
