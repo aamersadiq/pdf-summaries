@@ -7,6 +7,7 @@ are not found.
 """
 
 import re
+from bisect import bisect_left, bisect_right
 from decimal import ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 
@@ -66,9 +67,6 @@ _CODES = "|".join(sorted(_ISO_4217_CODES))
 _CURRENCY = rf"(?:A\$|AU\$|US\$|NZ\$|C\$|\$|\u20ac|\u00a3|(?-i:\b(?:{_CODES})\b))"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _SCALE = rf"\s?(?:{_SCALE_WORDS}|m|b|k)\b"
-# A scale word at the start of the next line, "203.7 \nmillion": never a single letter, and never
-# across a blank line.
-_SCALE_BELOW = rf"[ \t]*\n[ \t]*(?:{_SCALE_WORDS})\b"
 _FIGURE = re.compile(
     rf"""
     (?:(?<![\w.,])(?P<neg>[-\u2212]))?
@@ -78,11 +76,10 @@ _FIGURE = re.compile(
     (?<![\w.,])(?P<num>{_NUMBER})(?!\d)(?!(?:st|nd|rd|th)\b)
     (?:
         (?P<scale>{_SCALE})
-      | (?P<below>{_SCALE_BELOW})
       | (?P<pct>\s?%|\s?per\s?cent\b|\s?percent\b)
       | (?P<cents>c\b|\s?cents?\b|(?P<cps>\s?(?:cps|cpu)\b|\s?¢(?!\w)))
     )?
-    (?P<close>\s*\)(?:(?P<scale2>{_SCALE})|(?P<below2>{_SCALE_BELOW}))?)?
+    (?P<close>\s*\)(?P<scale2>{_SCALE})?)?
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -91,8 +88,12 @@ _UNIT_CUE = re.compile(
     r"\s*(?:@|g/t|%|ppm|downhole|deep|depth|RC\b|interval|metres?\b)", re.IGNORECASE
 )
 _SINGLE_LETTER_SCALES = {"k", "m", "b"}
-# A note mark between an amount and its scale word: "$860 13\nmillion".
-_NOTE_THEN_SCALE = re.compile(rf"[ \t]+\d{{1,2}}(?P<scale>{_SCALE_BELOW})", re.IGNORECASE)
+# After a number, a scale word at the start of the next line: "203.7 \nmillion". Never a single
+# letter, and never across a blank line. In "$860 13\nmillion" the 13 is a note mark.
+_SCALE_BELOW = re.compile(
+    rf"(?P<note>[ \t]+\d{{1,2}})?[ \t]*\n[ \t]*(?P<word>{_SCALE_WORDS})\b(?P<close>\s*\))?",
+    re.IGNORECASE,
+)
 
 # Words that say a figure is a loss, a decline or money paid out. "Used" alone is not one.
 LOSS_WORDS = re.compile(
@@ -101,14 +102,29 @@ LOSS_WORDS = re.compile(
     r"|used\s+in\s+(?:operating|investing|financing)\s+activities)\b",
     re.IGNORECASE,
 )
-# What stands round a bracket in running text, on its line: a word before it, as in "Ltd (35%)" or
-# "(\u201cEBRD\u201d) (17.5%)", and a comma, full stop, semicolon or lower-case word after it. "n/a"
-# and "pp" are what a table cell may hold.
-_WORD_BEFORE = re.compile(
-    r"(?:^|(?<=[^\w.,]))[^\W\d_]+(?:['\u2019][^\W\d_]+)?[)\]\"'\u201d\u2019]*[ \t]*\Z"
+# A percentage in brackets that is an ownership share: "Cue Pty Ltd (15%)." or "(\u201cEBRD\u201d)
+# (17.5%), which". A company's legal suffix, or a defined name, stands before it on its line. SA, NV
+# and SE without points are left out: they are also places. What follows is running text, and not
+# what a table cell may hold, "n/a" or "bp".
+_LEGAL_SUFFIX = (
+    r"(?:Ltd|LTD|Limited|LIMITED|Inc|INC|LLC|L\.?P|LLP|plc|Plc|PLC|Corp|CORP|Corporation"
+    r"|CORPORATION|NL|N\.L|GmbH|GMBH|AG|S\.A|N\.V|B\.?V|S\.p\.A|S\.?[aA]\.?[rR]\.?[lL])"
 )
-_TEXT_AFTER = re.compile(r"[,.;]|[ \t]+(?!(?:n[/.]?[am]|pp|ppts?|pts?|bps|cps|x)\b)[a-z]+\b")
-_SENTENCE_BREAK = re.compile(r"[.!?;](?=\s)|\n[ \t]*\n")
+_DEFINED_NAME = r"\([\"\u201c][A-Z][^\"\u201c\u201d()\n]{0,60}[\"\u201d]\)"
+_TABLE_WORDS = r"(?:n[/.]?[am]|nmf|pp|ppts?|pts?|points|bps?|basis|cps|x|vs|to|flat|compared)\b"
+_SHARE = re.compile(
+    rf"(?:(?<!\w){_LEGAL_SUFFIX}\.?|{_DEFINED_NAME})[ \t]*(?P<open>\()[^()\n]{{1,20}}\)"
+    rf"(?:[,.;]|[ \t]+(?!{_TABLE_WORDS})[a-z]+\b)"
+)
+_LOSS_WORD_NEXT = re.compile(rf"\)[,;]?\s+{LOSS_WORDS.pattern}", re.IGNORECASE)
+# A sentence ends only where that is certain, because a loss word anywhere in it counts.
+_BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
+_FULL_STOP = re.compile(r"[.!?]\s+(?=[A-Z])")
+_ABBREVIATION = re.compile(
+    rf"(?:^|[\W_])(?:{_LEGAL_SUFFIX}|approx|vs|No|Nos|Pty|Pte|Co|St|Mt|Mr|Mrs|Ms|Dr|incl|excl|est"
+    r"|[A-Z])\Z",
+    re.IGNORECASE,
+)
 
 # A page that names a cents unit: a table often has it in the heading, "Dividend (cps) 14.0".
 # A lone "c" is too common to count, and "per cent" is not a cents unit.
@@ -138,7 +154,7 @@ class Figure(NamedTuple):
     value: Decimal  # canonical
     start: int  # where it starts in the text
     # Other readings, used on the source side only: "m" may be metres or millions, the scale word
-    # may be on the next line, and "(35%)" may be an aside.
+    # may be on the next line, and "Cue Pty Ltd (15%)" is a share, not a loss.
     other: tuple[Decimal, ...] = ()
     in_cents: bool = False  # written in cents, with no currency mark
     bracketed: bool = False  # negative only because of its brackets: "(3.4)", "(3.4 cents)"
@@ -201,18 +217,42 @@ def _precision(number: str, multiplier: Decimal | None) -> Decimal | None:
     return multiplier.scaleb(-len(decimals))
 
 
-def _is_aside(text: str, start: int, end: int) -> bool:
-    """Is the bracket from ``start`` to ``end`` part of a sentence that names no loss?
+def _ownership_shares(text: str) -> set[int]:
+    """Where the brackets of the ownership shares start, in sentences that name no loss."""
+    shares = list(_SHARE.finditer(text))
+    if not shares:
+        return set()
+    ends = [0, *(line.end() for line in _BLANK_LINE.finditer(text))]
+    ends += [
+        stop.end()
+        for stop in _FULL_STOP.finditer(text)
+        if not _ABBREVIATION.search(text[max(0, stop.start() - 15) : stop.start()])
+    ]
+    ends.sort()
+    losses = [loss.start() for loss in LOSS_WORDS.finditer(text)]
+    found: set[int] = set()
+    for share in shares:
+        start = share.start("open")
+        sentence = ends[bisect_right(ends, start) - 1]
+        loss_before = bisect_left(losses, sentence) < bisect_left(losses, start)
+        if not loss_before and not _LOSS_WORD_NEXT.match(text, text.index(")", start)):
+            found.add(start)
+    return found
 
-    "Cue Pty Ltd (15%), which" is. A table cell, "Net margin (5.0%) 4.2%", and "revenue fell
-    (17%), while" are not. A sentence may run over a line break, but not over a blank line.
+
+def _scale_below(text: str, figure: re.Match[str]) -> Decimal | None:
+    """The multiplier of a scale word on the line below an unmarked figure, with its sign.
+
+    It is looked for in the text itself, where a date or a period is not blanked out.
     """
-    after = _TEXT_AFTER.match(text, end)
-    line_start = text.rfind("\n", 0, start) + 1
-    if not after or not _WORD_BEFORE.search(text[line_start:start]):
-        return False
-    sentence_start = max((m.end() for m in _SENTENCE_BREAK.finditer(text, 0, start)), default=0)
-    return not LOSS_WORDS.search(text, sentence_start, after.end())
+    below = _SCALE_BELOW.match(text, figure.end())
+    if not below:
+        return None
+    accounting = bool(figure["open"]) and not figure["cur2"]
+    if below["note"] and (figure["close"] or accounting or not (figure["cur1"] or figure["cur2"])):
+        return None  # only an amount as it stands may skip a note mark, not "$(860) 13"
+    negative = figure["neg"] or (accounting and (figure["close"] or below["close"]))
+    return _SCALES[below["word"].lower()] * (-1 if negative else 1)
 
 
 def names_cents_unit(text: str) -> bool:
@@ -228,6 +268,7 @@ def extract_figures(text: str) -> list[Figure]:
         for pattern in (_CURRENCY_BEFORE, _CURRENCY_RANGE_BEFORE)
         for mark in pattern.finditer(cleaned)
     }
+    shares = _ownership_shares(text)
     figures: list[Figure] = []
     for match in _FIGURE.finditer(cleaned):
         number = match.group("num")
@@ -263,37 +304,21 @@ def extract_figures(text: str) -> list[Figure]:
             value /= _HUNDRED
         if other is not None:
             others.append(written * other)
-        unmarked = not (scale_text or cents or percent)
-        below = match.group("below") or match.group("below2")
-        # Only an amount as it stands may skip a note mark, not "($860) 13" or "$(860 13".
-        if (
-            currency
-            and not match.group("close")
-            and (match.group("cur2") or not match.group("open"))
-        ):
-            note = _NOTE_THEN_SCALE.match(cleaned, match.end())
-            below = below or (note.group("scale") if note else None)
-        if below and unmarked:
-            others.append(written * _SCALES[below.strip().lower()])
         sign = -1 if negative else 1
-        if (
-            percent
-            and brackets
-            and not match.group("neg")
-            and not below
-            and _is_aside(text, match.start("open"), match.end())
-        ):
-            others.append(-written)  # the sign below makes it positive
-        # A scale word on the next line may belong to that line, so the number may still be bare.
-        unscaled = unmarked and (
-            bool(match.group("below")) or not _NOT_BARE_AFTER.match(cleaned, match.end())
-        )
+        readings = [_canonical(o * sign) for o in others]
+        if percent and brackets and match.start("open") in shares:
+            readings.append(_canonical(written))
+        unmarked = not (scale_text or cents or percent)
+        scale_below = _scale_below(text, match) if unmarked else None
+        if scale_below is not None:
+            readings.append(_canonical(written * scale_below))
+        unscaled = unmarked and not _NOT_BARE_AFTER.match(cleaned, match.end())
         figures.append(
             Figure(
                 match.group(0).strip(),
                 _canonical(value * sign),
                 match.start("num"),
-                tuple(_canonical(o * sign) for o in others),
+                tuple(readings),
                 in_cents=bool(cents) and not currency,
                 bracketed=brackets and not match.group("neg"),
                 unscaled=unscaled,

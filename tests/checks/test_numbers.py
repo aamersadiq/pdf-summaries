@@ -1,3 +1,4 @@
+import time
 from decimal import Decimal
 from typing import Any
 
@@ -751,7 +752,35 @@ def test_r106_a_number_before_the_line_break_keeps_its_other_readings() -> None:
     assert _point_status("Revenue of 18,529", page) == "pass"
 
 
-# --- ruling R106, rule 2: a percentage in brackets that is an aside --------------------
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Loss of $18.5 million", "NPAT ($000s) (18,529) \nMillion dollars"),
+        ("Loss of $18.5 million", "NPAT ($000s) (18,529) \nMillion - 14%"),
+        ("Loss of $18.5 million", "NPAT ($000s) (18,529) \nmillion 5%"),
+        ("Loss of $3.3 million", "EBIT ($m) 4.1 (3.3) \nMillion dollars unless stated"),
+        ("New shares (millions): 3.4", "the new shares (3.4 \nmillion) will"),
+        ("Loss of $3.4 million", "the new shares (3.4 \nmillion) will"),
+    ],
+)
+def test_r107_the_next_line_takes_no_reading_away(point: str, page: str) -> None:
+    assert _point_status(point, page) == "pass"
+
+
+@pytest.mark.parametrize(
+    "point, page",
+    [
+        ("Raised $860 million", "Raised $860 FY26\nmillion shares"),
+        ("Raised $860 million", "Raised $860 13 FY26\nmillion shares"),
+        ("Raised $5 million", "Raised $5 Q1 \nMillion Star project"),
+        ("Raised $45 million", "Paid $45 30 June 2026\nmillion"),
+    ],
+)
+def test_r107_a_period_label_is_not_a_gap(point: str, page: str) -> None:
+    assert _point_status(point, page) == "fail"
+
+
+# --- rulings R106 and R107, rule 2: a percentage in brackets that is an ownership share ---
 
 _PALM_VALLEY = (
     "the permit are Echelon Palm Valley Pty Ltd (35%) and Cue Palm Valley Pty Ltd (15%).  \nFor"
@@ -763,16 +792,26 @@ _PALM_VALLEY = (
     [
         ("Echelon holds 35%", _PALM_VALLEY),
         ("Cue holds 15%", _PALM_VALLEY),
-        ("EBRD holds 17.5%", "Reconstruction and Development (17.5%), which has indicated"),
         ("EBRD holds 17.5%", "and Development (\u201cEBRD\u201d) (17.5%), which has \nindicated"),
+        ("Orion holds 17.5%", 'Orion Resource Partners ("Orion") (17.5%), which has'),
         ("Santos holds 65%", "with Santos QNT Pty Ltd (65%).  These \ntwo new areas"),
-        ("Cue holds 15%", "held by Cue (15 per cent); the rest"),
-        ("Cue holds 15%", "Losses fell last year. Cue (15%), a partner"),
-        ("Cue holds 15%", "Net loss\n \nPartners are Cue (15%), a partner"),
+        ("Cue holds 15%", "held by Cue Pty. Ltd. (15 per cent); the rest"),
+        ("Cue holds 15%", "held by CUE ENERGY LIMITED (15%) and others"),
+        ("Cue holds 15%", "held by Cue Inc. (15%), Beta GmbH (5%), and others"),
+        ("Beta holds 5%", "held by Cue Inc. (15%), Beta GmbH (5%), and others"),
+        ("Cue holds 15%", "held by Cue S.A. (15%), a partner"),
+        ("Cue holds 15%", "Losses fell last year. Partners are Cue Ltd (15%), a partner"),
+        ("Cue holds 15%", "Net loss\n \nPartners are Cue Ltd (15%), a partner"),
     ],
 )
-def test_r106_a_percentage_aside_in_running_text_is_positive(point: str, page: str) -> None:
+def test_r107_an_ownership_share_in_brackets_is_positive(point: str, page: str) -> None:
     assert _point_status(point, page) == "pass"
+
+
+_REGIONS = (
+    "Sales fell in every region: Australia (17%); New Zealand (12%); and Asia (5%), "
+    "all in local currency."
+)
 
 
 @pytest.mark.parametrize(
@@ -784,26 +823,59 @@ def test_r106_a_percentage_aside_in_running_text_is_positive(point: str, page: s
         ("17%", "Revenue 100 120 (17%)"),
         ("17%", "Revenue 100 120 (17%), restated"),
         ("5%", "EBITDA margin (5%)"),
-        ("5%", "EBITDA margin (5%) \nand revenue"),
-        ("5%", "EBITDA margin (5%) \nmillion ounces, and"),
-        ("5%", "EBITDA margin (5%) n/a"),
-        ("5%", "EBITDA margin (5%) nm 3%"),
-        ("5%", "EBITDA margin (5%) pp"),
-        ("5%", "EBITDA margin (5%) Up"),
-        ("5%", "EBITDA margin\n(5%), restated"),
-        ("5%", "EBITDA FY26 (5%), restated"),
         ("5%", "EBITDA margin -(5%), restated"),
-        # A loss word: before it in the sentence, also across a line, or straight after it.
-        ("17%", "revenue fell (17%), while"),
-        ("17%", "Sales were lower \nin Australia (17%), while"),
-        ("17%", "sales volume (17%) lower than last year"),
+        # No sign of ownership straight before the bracket.
+        ("17.5%", "Reconstruction and Development (17.5%), which has indicated"),
+        ("17%", _REGIONS),
+        ("12%", _REGIONS),
+        ("5%", _REGIONS),
+        ("17%", "Volumes declined in Australia (17%); in New Zealand (12%), and in Asia"),
+        ("12%", "Volumes declined in Australia (17%); in New Zealand (12%), and in Asia"),
+        ("17%", "Revenue fell to approx. $3 million in Australia (17%), while"),
+        ("17%", "Revenue fell vs. the prior period in Australia (17%), while"),
+        ("17%", "Revenue dropped sharply (17%), while"),
+        ("17%", "Revenue was reduced by weather (17%), while"),
+        ("5%", "Sales growth (5%) was below last year"),
+        ("5%", "Sales growth was (5%), compared with 3%"),
+        ("5%", "Sales growth (5%), restated"),
+        ("5%", "Sales growth was limited (5%), compared with 3%"),
+        ("5%", "Sales in SA (5%), compared with 3%"),
+        ("5%", "Growth (underlying) (5%), compared with 3%"),
+        ("5%", "Growth (\u201c3\u201d) (5%), compared with 3%"),
+        ("5%", "Alpha Ltd\n(5%), restated"),
+        # What follows is a table's, or nothing.
+        ("5%", "Alpha Pty Ltd (5%)"),
+        ("5%", "Alpha Pty Ltd (5%) \nand others"),
+        ("5%", "Alpha Pty Ltd (5%) Up"),
+        ("5%", "Alpha Pty Ltd (5%) 3%"),
+        # A loss word in the sentence.
+        ("17%", "Sales fell at Alpha Pty Ltd (17%); Beta Pty Ltd (12%), and"),
+        ("12%", "Sales fell at Alpha Pty Ltd (17%); Beta Pty Ltd (12%), and"),
+        ("17%", "Sales fell at Alpha Pty. Ltd. (17%), while"),
+        ("12%", "Sales fell at Alpha Pty. Ltd. Australia and Beta Pty Ltd (12%), while"),
+        ("17%", "Sales fell vs. FY26 at Alpha Ltd (17%), while"),
+        ("17%", "Sales fell approx. A$3 million at Alpha Ltd (17%), while"),
+        ("17%", "Sales fell in the U.S. Alpha Ltd (17%), while"),
+        ("17%", "Sales were lower \nat Alpha Pty Ltd (17%), while"),
+        ("17%", "sales at Alpha Pty Ltd (17%) lower than last year"),
+        ("17%", "sales at Alpha Pty Ltd (17%), down on last year"),
         # Percentages only.
-        ("$3.4 million", "the result (3.4m), which"),
-        ("3.4", "the result (3.4), which"),
+        ("$3.4 million", "Alpha Pty Ltd (3.4m), which"),
+        ("3.4", "Alpha Pty Ltd (3.4), which"),
     ],
 )
-def test_r106_other_brackets_stay_negative_only(percent: str, page: str) -> None:
+def test_r107_other_brackets_stay_negative_only(percent: str, page: str) -> None:
     assert _point_status(f"Rose by {percent}", page) == "fail"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    """vs 4%|vs. 4%|to 4%|flat|nmf|bp|basis points|points|compared with 3%|n/a|nm|pp|ppt|pts|bps
+    |cps|x""".replace("\n    ", "").split("|"),
+)
+@pytest.mark.parametrize("label", ["Net margin", "Alpha Pty Ltd"])
+def test_r107_table_words_after_the_bracket_keep_it_negative(label: str, tail: str) -> None:
+    assert _point_status("Rose by 5%", f"{label} (5%) {tail}") == "fail"
 
 
 @pytest.mark.parametrize(
@@ -815,10 +887,20 @@ def test_r106_the_negative_reading_of_a_percentage_stays(page: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "page", ["Sales growth was (5%), compared with 3%", "Sales growth (5%), restated"]
+    "page", ["Sales by company: Alpha Pty Ltd (5%), Beta", "Sales dropped at Alpha Ltd (5%), while"]
 )
-def test_r106_known_limit_a_decline_without_a_loss_word_reads_as_an_aside(page: str) -> None:
-    assert _point_status("Sales grew 5%", page) == "pass"
+def test_r107_known_limit_a_companys_decline_without_a_loss_word(page: str) -> None:
+    assert _point_status("Alpha grew 5%", page) == "pass"
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_r107_many_bracketed_percentages_are_read_quickly(end: str) -> None:
+    page = f"the company Pty Ltd (35%) and others {end}" * 3000
+    start = time.perf_counter()
+    figures = extract_figures(page)
+    assert time.perf_counter() - start < 1
+    assert len(figures) == 3000
+    assert figures[-1].other == (D("35"),)
 
 
 # --- ruling R106, rule 3: "cash used in" is a loss word --------------------------------
