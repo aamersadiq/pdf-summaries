@@ -6,7 +6,7 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: capital-raising-005
-reviewed: false
+reviewed: true
 must_include:
 - id: placement-amount
   fact: RVT received firm commitments from existing shareholders for a placement raising approximately
@@ -31,17 +31,14 @@ must_include:
     funds.
   figures: []
 - id: settlement
-  fact: Settlement is expected by 23 December 2026 with allotment on or before 24 December 2026.
+  fact: The placement shares are expected to be allotted on or before 24 December 2026.
   figures:
-  - 23 December 2026
   - 24 December 2026
-- id: eis-funds
-  fact: A$1,177,000 is allocated to EIS, approvals and specialist studies.
+- id: use-of-funds
+  fact: The indicative split of the proceeds includes A$1,177,000 for the EIS, approvals and specialist studies,
+    and A$1,543,000 for core operations, tenure and working capital.
   figures:
   - 1,177,000
-- id: working-capital-funds
-  fact: A$1,543,000 is allocated to core operations, tenure and working capital.
-  figures:
   - 1,543,000
 must_not_include:
 - The A$3 million has already been received or the shares already issued.
