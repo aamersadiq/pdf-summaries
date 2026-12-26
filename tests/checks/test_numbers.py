@@ -1062,7 +1062,7 @@ def test_t58_a_source_is_read_as_before() -> None:
     assert _point_status("A fee of $3.3 million", page) == "pass"
 
 
-# --- Task 5.8, rule 2, and ruling R109: "m" for metres on both sides --------------------
+# --- Task 5.8, rule 2, and ruling R110: "m" for metres on both sides --------------------
 
 _DOWNHOLE = "extends to approximately 850m downhole, of which around 10"
 _HIT = "Hole 1 returned 15 m @ 2 g/t"
@@ -1071,24 +1071,32 @@ _HIT = "Hole 1 returned 15 m @ 2 g/t"
 @pytest.mark.parametrize("value", ["approximately 850m", "850m", "850 m", "850 metres", "850"])
 def test_t58_metres_match_metres(value: str) -> None:
     assert _figure_status(value, _DOWNHOLE, label="Hole depth") == "pass"
-    assert _point_status(f"The hole extends to {value} so far", _DOWNHOLE) == "pass"
+    assert _point_status(f"The hole has a depth of {value}, so far", _DOWNHOLE) == "pass"
 
 
 @pytest.mark.parametrize(
     "point",
     [
-        "Hole 1 returned 15m at 2 g/t",
-        "drilled to 15m",
-        "The best intercept was 15m.",
-        "A 15m thick zone",
-        "Mineralisation is 15m wide",
-        "Intersected 15m, open to the north",
-        "Drilling reached 12m to 15m below surface",
+        "The hole reached a depth of 15m",
+        "The zone has a width of 15m.",
+        "The best length was 15m at 2 g/t",
+        "Downhole, the zone is 15m thick",
+        "The zone is 15m in length",
+        "The body, 15m, starts at a depth of 12 metres",
+        "The depth ranges from 12m to 15m",
+        "The depth is 12m-15m below surface",
     ],
 )
 @pytest.mark.parametrize("page", [_HIT, "Hole 1 returned 15m @ 2 g/t"])
-def test_r109_a_length_word_gives_the_metres_reading(point: str, page: str) -> None:
+def test_r110_a_length_word_gives_the_metres_reading(point: str, page: str) -> None:
     assert _point_status(point, f"{page}, 12m deep") == "pass"
+
+
+@pytest.mark.parametrize(
+    "page", ["Samples were taken at 15m intervals", "a 15m deep vertical hole"]
+)
+def test_r110_the_source_needs_no_word_of_length(page: str) -> None:
+    assert _point_status("Samples are taken at a depth of 15m", page) == "pass"
 
 
 @pytest.mark.parametrize(
@@ -1123,14 +1131,31 @@ def test_r109_a_length_word_gives_the_metres_reading(point: str, page: str) -> N
 )
 def test_t58_what_is_not_the_same_metres_still_fails(value: str) -> None:
     page = f"{_DOWNHOLE}. Others: 800m deep, 900m deep, $800m"
-    assert _point_status(f"The hole depth is {value} so far", page) == "fail"
+    assert _point_status(f"The hole depth is {value}, so far", page) == "fail"
 
 
 @pytest.mark.parametrize(
     "label",
-    ["Capital raised (A$)", "Revenue, A$", "Shares issued", "Tonnes milled", "Drilling cost", "X"],
+    [
+        "Capital raised (A$)",
+        "Revenue, A$",
+        "Shares issued",
+        "Tonnes milled",
+        "Drilling cost",
+        "X",
+        "Tonnes drilled",
+        "Tonnes mined, deep pit",
+        "Contained ounces, drill-defined",
+        "Long-haul passengers",
+        "Drilling contract value",
+        "Drilling grant",
+        "Long-dated bonds",
+        "Long service leave provision",
+        "Tonnes above a depth of 200 metres",
+        "Value of the downhole tools",
+    ],
 )
-def test_r109_a_key_figure_label_without_a_length_is_not_metres(label: str) -> None:
+def test_r110_a_key_figure_label_without_a_length_is_not_metres(label: str) -> None:
     assert _figure_status("15m", _HIT, label=label) == "fail"
 
 
@@ -1161,10 +1186,30 @@ def test_r109_a_key_figure_label_without_a_length_is_not_metres(label: str) -> N
         "An in-depth study says 15m",
         "A wide range, up to 15m",
         # The length word is in another sentence.
-        "Drilling went well. The figure is 15m",
+        "The depth is good. The figure is 15m",
+        # Too loose for a length, although it may be one: a wrong fail is the safe side.
+        "Hole 1 returned 15m at 2 g/t",
+        "Drilled to 15m",
+        "The drilling programme takes 15m",
+        # Something counted or paid is named, or may follow.
+        "Drilling added 15m of indicated tonnes",
+        "The deep pit holds 15m of these tonnes",
+        "The deep pit moved 15m or more tonnes",
+        "At a depth of 200 metres the pit holds 15m of tonnes",
+        "At a depth of 200 metres the pit holds 15m of it",
+        "At a depth of 200 metres the pit has 15m or more",
+        "At a depth of 200 metres the pit has 15m and more",
+        "At a depth of 200 metres the pit has 15m in stock",
+        "At a depth of 200 metres the pit has 15m-rated walls",
+        "At a depth of 200 metres the pit has 15m, all tonnes",
+        "At a depth of 200 metres the pit has 15m (Mt)",
+        "Passengers on long-haul flights reached 15m",
+        "The drilling contract is for 15m",
+        "The drilling contract is for ¥15m",
+        "The downhole tools are for ¥15m",
     ],
 )
-def test_r109_money_and_counts_are_not_metres(point: str) -> None:
+def test_r110_money_and_counts_are_not_metres(point: str) -> None:
     assert _point_status(point, _HIT) == "fail"
 
 
@@ -1180,5 +1225,5 @@ def test_t58_the_source_must_say_metres_too(page: str) -> None:
     assert _point_status(summary, page) == ("pass" if page in base else "fail")
 
 
-def test_r109_an_answer_key_figure_has_no_context_for_metres() -> None:
+def test_r110_an_answer_key_figure_has_no_context_for_metres() -> None:
     assert figures_not_in_source(["850m"], [_DOWNHOLE]) == ["850m"]

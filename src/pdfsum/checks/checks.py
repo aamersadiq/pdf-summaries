@@ -217,7 +217,7 @@ def _is_found(figure: Figure, context: str, source: _SourceValues, whole: str = 
     readings = source.readings(figure, whole)
     if any(value in pool for value, pool in readings):
         return True
-    if figure.metres in source.metres and is_about_length(context):
+    if figure.length_may_end and figure.metres in source.metres and is_about_length(context):
         return True
     if any(value > 0 and -value in pool for value, pool in readings):
         return bool(LOSS_WORDS.search(context))

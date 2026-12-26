@@ -147,31 +147,30 @@ _CURRENCY_BEFORE = re.compile(rf"{_CURRENCY}{_GAP}*", re.IGNORECASE)
 _CURRENCY_RANGE_BEFORE = re.compile(
     rf"{_CURRENCY}{_GAP}*(?:{_NUMBER})(?:{_SCALE})?{_RANGE}", re.IGNORECASE
 )
-# A bare "15m" can be metres only before one of these words, a mark or the end, also after the
-# other end of its range. Any other word may be what is counted: "15m passengers", "15m boe".
-_AFTER_METRES = (
-    r"(?:at|of|to|from|and|or|in|on|with|for|below|beneath|above|before|was|is|were|are|has|had"
-    r"|so|grading|deep|depth|downhole|down|long|length|thick|wide|interval|intercept|intersection"
-    r"|holes?|diamond|drill\w*|RC|g/t)\b"
+# A summary's bare "15m" is a length only where nothing else is likely (`is_about_length`): the text
+# has one of these words, names no money and nothing counted or weighed, and after the "m" comes the
+# end, a mark or a word that goes with a length. A hyphen or slash may join on a unit: "15m-tonne".
+_LENGTH_WORD = re.compile(
+    r"\b(?:met(?:re|er)s?|downhole|(?<!in-)depths?|lengths?|thickness|widths?)\b", re.IGNORECASE
 )
-_NOT_METRES_AFTER = re.compile(
-    rf"(?:{_RANGE}(?:{_NUMBER})(?:{_SCALE})?)?\s+(?!{_AFTER_METRES})[^\W\d_]", re.IGNORECASE
-)
-# Words of length, and signs that a text is about money. "Long-term", "in-depth" and "a wide range"
-# are not lengths.
-_LENGTH_WORDS = re.compile(
-    r"\b(?:metres?|(?<!in-)(?<!in )depths?|deep(?:er|est)?|downhole|lengths?|long(?![- ]term)"
-    r"|drill(?:s|ed|ing|holes?)?|holes?|intervals?|intersect\w*|intercept\w*|thick\w*|widths?"
-    r"|wide(?! range)|strike)\b",
+_AFTER_LENGTH = re.compile(
+    r"\s*(?:\Z|(?![-/]\w)[^\w\s]|[-\u2013]\d"
+    r"|(?:downhole|deep|long|thick|wide|at|below|above|from|to|in\s+(?:depth|length))\b)",
     re.IGNORECASE,
 )
-_MONEY_WORDS = re.compile(
-    rf"{_CURRENCY}|\b(?:dollars?|euros?|pounds?|cents?|cash|money|revenues?|sales|income|earnings"
-    r"|EBIT\w*|NPAT|profit\w*|loss(?:es)?|margins?|cost\w*|expens\w*|expenditure|spen[dt]\w*"
-    r"|capex|opex|budget\w*|rais(?:e[sd]?|ing)|fund\w*|financ\w*|capital\w*|market\s+cap|placement|proceeds"
-    r"|debts?|loans?|facility|facilities|invest\w*|pric\w*|valu(?:ed|ation)|worth|paid|pay\w*"
-    r"|dividends?|discount\w*|fees?|royalt\w*|tax\w*|assets|equity|shares?|shareholders?"
-    r"|securities|options?|warrants?)\b",
+_MONEY_WORD = re.compile(
+    rf"{_CURRENCY}|[\u00a5\u20b9\u20a9]|\b(?:dollars?|euros?|pounds?|yen|yuan|rupees?|rs|cents?"
+    r"|cash|money|revenues?|sales|income|earnings|EBIT\w*|NPAT|profit\w*|loss(?:es)?|margins?"
+    r"|cost\w*|expens\w*|expenditure|spen[dt]\w*|capex|opex|budget\w*|rais(?:e[sd]?|ing)|fund\w*"
+    r"|financ\w*|capital\w*|market\s+cap|placement|proceeds|debts?|loans?|facility|facilities"
+    r"|invest\w*|pric\w*|valu\w*|worth|paid|pay\w*|dividends?|discount\w*|fees?|royalt\w*|tax\w*"
+    r"|assets|equity|warrants?|grant\w*|contract\w*|bonds?|leave|provision\w*)\b",
+    re.IGNORECASE,
+)
+_COUNTED = re.compile(
+    r"\b(?:tonn(?:es?|age)|(?<!/)k?t|mt|ounces?|m?oz|barrels?|bbls?|m*boe|kg|litres?|shares?"
+    r"|shareholders?|CDIs?|options?|units?|security|securities|customers?|subscribers?"
+    r"|passengers?|people|users?)\b",
     re.IGNORECASE,
 )
 
@@ -199,8 +198,9 @@ class Figure(NamedTuple):
     bracketed_amount: bool = False
     scale_after_bracket: bool = False
     # The number of a lower-case "m" with no currency, read as metres: 850 for "850m". In a
-    # summary it counts only in a text that `is_about_length`.
+    # summary it counts only if what follows allows a length, and in a text `is_about_length`.
     metres: Decimal | None = None
+    length_may_end: bool = False
 
     def rounded(self, values: set[Decimal]) -> set[Decimal]:
         """The ``values``, rounded half up as this figure is written, if it may be rounded."""
@@ -290,8 +290,10 @@ def _scale_below(text: str, figure: re.Match[str]) -> Decimal | None:
 
 
 def is_about_length(text: str) -> bool:
-    """Does the text have a word of length and nothing about money? When in doubt, no."""
-    return bool(_LENGTH_WORDS.search(text)) and not _MONEY_WORDS.search(text)
+    """Does the text name a length, and no money and nothing counted? When in doubt, no."""
+    return bool(_LENGTH_WORD.search(text)) and not (
+        _MONEY_WORD.search(text) or _COUNTED.search(text)
+    )
 
 
 def names_cents_unit(text: str) -> bool:
@@ -352,11 +354,7 @@ def extract_figures(text: str) -> list[Figure]:
         if scale_below is not None:
             readings.append(_canonical(written * scale_below))
         no_currency = not currency and match.start() not in after_currency
-        metres = (
-            no_currency
-            and (match.group("scale") or "").strip() == "m"
-            and not _NOT_METRES_AFTER.match(cleaned, match.end())
-        )
+        metres = no_currency and (match.group("scale") or "").strip() == "m"
         unscaled = unmarked and not _NOT_BARE_AFTER.match(cleaned, match.end())
         figures.append(
             Figure(
@@ -377,6 +375,7 @@ def extract_figures(text: str) -> list[Figure]:
                 and not (match.group("neg") or cents or percent),
                 scale_after_bracket=bool(match.group("scale2")) and not match.group("scale"),
                 metres=_canonical(written * sign) if metres else None,
+                length_may_end=metres and bool(_AFTER_LENGTH.match(text, match.end("scale"))),
             )
         )
     return figures
