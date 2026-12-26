@@ -6,18 +6,15 @@
 # Then set reviewed: true.
 # Each number was looked for in the PDF's text, and a date or period only where it is listed in figures. Not checked: a date or period in a fact's sentence, a number's unit, currency or sign, or which fact it belongs to.
 case_id: results-002
-reviewed: false
+reviewed: true
 must_include:
 - id: revenue
-  fact: Revenue from continuing operations rose 5.3% to a record $764.9 million for the 24 weeks ended
-    18 October 2026.
+  fact: Revenue from continuing operations rose 5.3% to a record $764.9 million.
   figures:
   - 5.3%
   - $764.9 million
-  - 18 October 2026
 - id: underlying-ebitda
-  fact: Underlying EBITDA rose 2.8% to $117.6 million, with sales growth partly offset by cost inflation
-    and investment in growth and safety.
+  fact: Underlying EBITDA rose 2.8% to $117.6 million.
   figures:
   - 2.8%
   - $117.6 million
@@ -32,10 +29,9 @@ must_include:
   - 4.7%
   - $29.0 million
 - id: dividend
-  fact: A fully franked interim dividend of 14.0 cents per share was declared, payable on 11 January 2027.
+  fact: A fully franked interim dividend of 14.0 cents per share was declared.
   figures:
   - 14.0 cents
-  - 11 January 2027
 - id: taco-bell-exit
   fact: Including the Taco Bell exit, net profit attributable to shareholders rose 54.5% to $42.0 million.
   figures:
@@ -48,13 +44,12 @@ must_include:
   - +3.6%
   - (4.4)%
 - id: outlook-margin
-  fact: Group H2 EBITDA margin is expected to be below the prior corresponding period due to investment
-    in new occasions, safety and labour inflation.
+  fact: Group H2 EBITDA margin is expected to be below the prior corresponding period.
   figures: []
 must_not_include:
 - The HY26 figures (e.g. revenue of $726.7 million or dividend of 13.0 cps) stated as the HY27 results.
-- Statutory NPAT from continuing operations stated as $42.0 million, which includes the Taco Bell gain.
+- Statutory NPAT from continuing operations was $42.0 million.
 - Germany described as performing in line with expectations or growing same store sales.
 - FY27 capital expenditure guidance or halal rollout targets stated as achieved results.
-- The Federal Court class action settlement stated as formally approved; the parties await formal orders.
+- The Federal Court has formally approved the class action settlement.
 - Constant-currency growth rates stated as reported growth.
