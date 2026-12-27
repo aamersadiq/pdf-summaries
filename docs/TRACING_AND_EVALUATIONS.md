@@ -481,6 +481,7 @@ Each reviewer gets a Langfuse login and is assigned to the queue.
 ### 4.3 Backup and edge cases
 
 - **CLI backup:** `pdfsum review list | show <id> | approve | reject | rerun <id> [--code] [--note] [--by]` works directly on Postgres, also when Langfuse is down. `list` shows held summaries and the checks that failed; `show` prints the summary, the reasons, the latest check results, the judge's grade in words (score, unsupported claims, tone issues, notes) and a short code. It shows only results of the summary the document has now, not of an earlier one; a decision that is not applied exits non-zero.
+- **Taking a published summary down:** `pdfsum review takedown <id or ASX announcement ID> --reason "..." --by <name>`. It is unpublished at once and held with the reason `taken_down`. The worker puts it in the review queue at its next sync, also if it was reviewed there before, and the trace gets a `taken_down` score with the name and the reason as its comment. An approval from before the takedown does not publish it again: a reviewer must change or re-enter the score, or use the CLI. The record of who and why stays in `eval_results`, also after a rerun.
 - **The code** stands for that exact summary and changes each time the document is summarised, with or without a trace. `approve` requires it (`--code`), so a summary nobody read cannot be published by an old command. It is compared under the row lock. `reject` and `rerun` check it only if it is given.
 - **A CLI decision is also posted to Langfuse** as a `review_decision` score, after the database commit, so both places agree. The sync never applies it, because a program sent it. If the post fails, it is logged and the command still succeeds. The item stays open in the queue; complete it there by hand.
 - **Decisions made while the worker was down** are applied at the next sync, however old. The request names the held traces and no time, so no clock can hide one.
@@ -513,6 +514,7 @@ Every score in Langfuse is also stored in Postgres (`eval_results`), except `rev
 | `must_not_include_hits` | numeric | count | eval case | LLM judge (Layer 3) |
 | `gate_passed` | boolean | true/false | eval experiment run (not for a re-score) | Programmatic (the gate rule in code, `pdfsum eval run`). Its comment is always there: the reasons, or "Every limit holds." |
 | `review_decision` | categorical | approve / reject / rerun | document trace | Human judge (reviewer, Langfuse UI or CLI) |
+| `taken_down` | boolean | true | document trace | A person (`pdfsum review takedown`); the comment has the name and the reason |
 
 Every score's comment carries the details: unmatched numbers, flagged words, unsupported claims, failed thresholds. A check that passed has no comment.
 

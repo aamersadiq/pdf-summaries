@@ -534,16 +534,19 @@ def test_a_queue_that_was_replaced_is_looked_up_again() -> None:
     assert api.queue_lists == 4
 
 
-def _item(trace: str, minutes: int, kind: str = "TRACE") -> Any:
+def _item(trace: str, minutes: int, kind: str = "TRACE", status: str = "PENDING") -> Any:
     return SimpleNamespace(
-        object_id=trace, object_type=kind, created_at=NOW + timedelta(minutes=minutes)
+        object_id=trace,
+        object_type=kind,
+        status=status,
+        created_at=NOW + timedelta(minutes=minutes),
     )
 
 
 def test_queued_traces_reads_back_to_the_given_time() -> None:
     api = FakeApi()
     api.item_pages = [  # newest first, as Langfuse lists them
-        [_item("t4", 4), _item("s", 3, "SESSION")],
+        [_item("t4", 4), _item("s", 3, "SESSION"), _item("reviewed", 3, status="COMPLETED")],
         [_item("t2", 2), _item("t0", -1)],
         [_item("t-old", -2)],
     ]

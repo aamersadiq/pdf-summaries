@@ -12,6 +12,7 @@ from uuid import UUID
 import structlog
 from sqlalchemy import Connection, case, func, select, update
 
+from pdfsum.db.evals import save_takedown
 from pdfsum.db.schema import DocStatus, ReviewState, documents
 
 log = structlog.get_logger()
@@ -22,13 +23,16 @@ REVIEW_SCORE = "review_decision"
 """The name of the Langfuse score that holds a ``Decision``."""
 FAKE_MODEL = "fake"
 """``documents.model`` of the fake summariser's output, which is never published."""
+TAKEN_DOWN = "taken_down"
+"""The reason, the kept record and the Langfuse score of a takedown by a person."""
 
 
 def hold_for_review(conn: Connection, doc_id: UUID, reasons: list[dict[str, Any]]) -> None:
     """Mark a document as waiting for a person. It is not published until approved.
 
     ``held_at`` is set only when the document was not held yet: a reason added to a held one
-    does not undo a decision that was made meanwhile.
+    does not undo a decision that was made meanwhile. ``review_queued_at`` is cleared then too: a
+    summary that was reviewed before must join the review queue again.
     """
     already_held = documents.c.review_state == ReviewState.pending_review
     conn.execute(
@@ -39,8 +43,51 @@ def hold_for_review(conn: Connection, doc_id: UUID, reasons: list[dict[str, Any]
             needs_review=True,
             review_reasons=reasons,
             held_at=case((already_held, documents.c.held_at), else_=func.clock_timestamp()),
+            review_queued_at=case((already_held, documents.c.review_queued_at), else_=None),
         )
     )
+
+
+def take_down(conn: Connection, doc_id: UUID, by: str, reason: str) -> bool:
+    """A person takes a published summary down. Returns False (and logs) if it is not published.
+
+    It is then held like any other: a person approves, rejects or reruns it. ``held_at`` keeps an
+    earlier approval in Langfuse from publishing it again. A rerun clears the reasons, so who did
+    it and why is also kept in ``eval_results``.
+    """
+    row = conn.execute(
+        select(
+            documents.c.is_published,
+            documents.c.review_state,
+            documents.c.review_reasons,
+            documents.c.reviewed_by,
+        )
+        .where(documents.c.id == doc_id)
+        .with_for_update()
+    ).first()
+    if row is None or not row.is_published:
+        log.warning(
+            "takedown_ignored",
+            document_id=str(doc_id),
+            reason="unknown_document" if row is None else "not_published",
+        )
+        return False
+    held = {"check": TAKEN_DOWN, "detail": f"{by}: {reason}"}
+    hold_for_review(conn, doc_id, [*row.review_reasons, held])
+    save_takedown(
+        conn,
+        doc_id,
+        TAKEN_DOWN,
+        {
+            "status": "fail",
+            "by": by,
+            "reason": reason,
+            "review_state": str(row.review_state),
+            "reviewed_by": row.reviewed_by,
+        },
+    )
+    log.warning("summary_taken_down", document_id=str(doc_id), by=by, reason=reason)
+    return True
 
 
 def summary_code(row: Any) -> str:

@@ -15,7 +15,7 @@ import structlog
 import typer
 from psycopg import errors
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, Engine, Row, select
+from sqlalchemy import ColumnElement, Connection, Engine, Row, select
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 
 from pdfsum.config import Settings, get_settings
@@ -37,9 +37,11 @@ from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, ma
 from pdfsum.review.service import (
     FAKE_MODEL,
     REVIEW_SCORE,
+    TAKEN_DOWN,
     Decision,
     apply_decision,
     summary_code,
+    take_down,
 )
 from pdfsum.text import shorten
 from pdfsum.tracing.tracer import Tracer
@@ -476,6 +478,8 @@ def review_show(document_id: _DocId) -> None:
             score = None if check["score"] is None else int(check["score"])
             _show_grade(describe_grade(check["details"] or {}, score))
             continue
+        if check["check_name"] == TAKEN_DOWN:
+            continue  # it is among the reasons
         details = {k: v for k, v in (check["details"] or {}).items() if k != "status"}
         status = (check["details"] or {}).get("status", "?")
         typer.echo(f"  {check['check_name']}: {status} {details}")
@@ -534,7 +538,7 @@ def _decide(
         raise typer.Exit(1)
     typer.echo(f"{document_id}: {decision} applied by {reviewer}.")
     if row is not None and row.langfuse_trace_id is not None:
-        _post_decision(settings, row.langfuse_trace_id, decision, note)
+        _post_score(settings, row.langfuse_trace_id, REVIEW_SCORE, decision, note)
 
 
 def _why_not_applied(row: Row[Any] | None, decision: Decision, code: str | None) -> str:
@@ -555,8 +559,10 @@ def _why_not_applied(row: Row[Any] | None, decision: Decision, code: str | None)
     return "Not applied: the document changed in the meantime. Look at it again."
 
 
-def _post_decision(settings: Settings, trace_id: str, decision: Decision, note: str | None) -> None:
-    """Show the decision in Langfuse too. Postgres already has it, so a failure is only logged."""
+def _post_score(
+    settings: Settings, trace_id: str, name: str, value: str | bool, comment: str | None
+) -> None:
+    """Show what a person did in Langfuse too. Postgres has it, so a failure is only logged."""
     # Imported here: loading the Langfuse SDK is slow, and `review list` does not need it.
     from pdfsum.tracing.langfuse_tracer import make_tracer
 
@@ -565,9 +571,9 @@ def _post_decision(settings: Settings, trace_id: str, decision: Decision, note: 
         try:
             tracer.score(
                 trace_id=trace_id,
-                name=REVIEW_SCORE,
-                value=decision,
-                comment=note,
+                name=name,
+                value=value,
+                comment=comment,
             )
         finally:
             tracer.shutdown()
@@ -591,6 +597,57 @@ def reject(document_id: _DocId, code: _Code = None, note: _Note = None, by: _By 
 def rerun(document_id: _DocId, code: _Code = None, note: _Note = None, by: _By = None) -> None:
     """Summarise the document again. The worker picks it up on its next scan."""
     _decide("rerun", document_id, note, by, code)
+
+
+def _find_document(conn: Connection, document: str) -> Row[Any] | None:
+    """By our own id, or by the ASX announcement ID that a reader of the summary knows."""
+    try:
+        return repo.find_by_id(conn, UUID(document))
+    except ValueError:
+        return repo.find_by_asx_id(conn, document)
+
+
+@review_app.command()
+def takedown(
+    document: Annotated[str, typer.Argument(help="The document's id or ASX announcement ID.")],
+    reason: Annotated[str, typer.Option(help="What is wrong (kept for good).")],
+    by: Annotated[str, typer.Option("--by", help="Who takes it down (kept for good).")],
+) -> None:
+    """Unpublish a published summary at once. It then waits for review like any held one."""
+    configure_logging()
+    reason, by = reason.strip(), by.strip()
+    if not reason or not by:
+        typer.echo("Not applied: give a reason (--reason) and your name (--by).", err=True)
+        raise typer.Exit(1)
+    settings = get_settings()
+    engine = _engine(settings)
+    try:
+        with engine.begin() as conn:
+            row = _find_document(conn, document.strip())
+            if row is not None and row.duplicate_of is not None:
+                typer.echo(
+                    f"{row.original_name} has the same content as {row.duplicate_of}, "
+                    "which holds the summary."
+                )
+                row = repo.find_by_id(conn, row.duplicate_of)
+            applied = row is not None and take_down(conn, row.id, by, reason)
+    finally:
+        engine.dispose()
+    if row is None:
+        typer.echo("No document has that id.", err=True)
+        raise typer.Exit(1)
+    if not applied:
+        typer.echo(
+            f"Not applied: {row.original_name} is not published "
+            f"({row.status} / {row.review_state}).",
+            err=True,
+        )
+        raise typer.Exit(1)
+    typer.echo(row.original_name)
+    typer.echo(f"{row.id}: taken down by {by}. It is no longer published.")
+    typer.echo(f"Read it with `pdfsum review show {row.id}`, then reject, rerun or approve it.")
+    if row.langfuse_trace_id is not None:
+        _post_score(settings, row.langfuse_trace_id, TAKEN_DOWN, True, f"{by}: {reason}")
 
 
 langfuse_app = typer.Typer(help="Manage the Langfuse project.", no_args_is_help=True)

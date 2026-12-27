@@ -39,7 +39,7 @@ from langfuse import (
     propagate_attributes,
 )
 from langfuse import __version__ as langfuse_version
-from langfuse.api import AnnotationQueueObjectType, NotFoundError
+from langfuse.api import AnnotationQueueObjectType, AnnotationQueueStatus, NotFoundError
 from langfuse.span_filter import is_langfuse_span
 from opentelemetry import context as otel_context
 from opentelemetry import trace as otel_trace
@@ -585,7 +585,12 @@ class LangfuseTracer:
                     queue_id, page=page, limit=PAGE, request_options=NO_RETRY
                 )
                 for item in items.data:
-                    if item.object_type == AnnotationQueueObjectType.TRACE:
+                    # Only what still waits: a summary that was reviewed and then taken down
+                    # must be added again.
+                    if (
+                        item.object_type == AnnotationQueueObjectType.TRACE
+                        and item.status == AnnotationQueueStatus.PENDING
+                    ):
                         found.add(item.object_id)
                 # Newest first, so older pages hold only older items.
                 if page >= items.meta.total_pages or items.data[-1].created_at < since:

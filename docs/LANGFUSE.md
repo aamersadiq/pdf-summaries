@@ -131,6 +131,7 @@ Settings: [compose.langfuse.yaml](../compose.langfuse.yaml). On AWS: [AWS_DEPLOY
 | `must_not_include_hits` | A count of forbidden statements | Judge model, test runs only |
 | `gate_passed` | true / false for a whole test run | Code |
 | `review_decision` | approve / reject / rerun | A person |
+| `taken_down` | A person unpublished this summary; the comment says who and why | A person, with `pdfsum review takedown` |
 
 When something is wrong, the score's **comment** says what, for example which number was not found.
 
@@ -259,6 +260,7 @@ Our own commands do most of the work. None of them needs the web page.
 | `docker compose run --rm langfuse-setup` | Creates the review queue and its score, if missing |
 | `docker compose exec worker pdfsum review list` | Lists held summaries |
 | `docker compose exec worker pdfsum review show <id>` | Shows one, why it was held, and its code |
+| `docker compose exec worker pdfsum review takedown <id> --reason "..." --by <name>` | Unpublishes a published summary and puts it in the review queue. Shown on its trace as the score `taken_down` |
 | `docker compose exec worker pdfsum review approve <id> --code <code> --by <name>` | Publishes it. `reject` and `rerun` work the same way and need no code |
 | `docker compose run --rm eval sync-dataset` | Copies the test set to Langfuse |
 | `docker compose run --rm eval run` | Runs the test set with the free local model and shows it as an experiment |

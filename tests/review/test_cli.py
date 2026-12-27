@@ -1,6 +1,7 @@
 """`pdfsum review ...` and the rerun path through the worker."""
 
 import re
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -275,3 +276,99 @@ def test_a_user_without_a_name_is_asked_for_one(
     result = runner.invoke(app, ["review", command, str(uuid4()), "--code", "abc"])
     assert result.exit_code == 1 and "--by <name>" in result.output
     assert not isinstance(result.exception, KeyError)
+
+
+# --- takedown ---
+
+
+def _publish_one(settings: Settings, db: Engine) -> UUID:
+    make_text_pdf(settings.input_dir / "BHP_02791234.pdf", [SOURCE])
+    good = ["Revenue was $5m.", "Profit was $1m.", "No dividend."]
+    worker = _worker(settings, db, FakeLLMClient([_result(good)]))
+    worker.tick()
+    assert worker.tick() == 1
+    (row,) = all_rows(db)
+    assert row["is_published"] is True
+    return UUID(str(row["id"]))
+
+
+def _takedown(document: object, *more: str) -> Any:
+    return runner.invoke(app, ["review", "takedown", str(document), *more])
+
+
+@pytest.mark.parametrize("by_asx_id", [True, False])
+def test_cli_takedown_then_approve_publishes_it_again(
+    db: Engine, cli_env: Settings, by_asx_id: bool
+) -> None:
+    doc_id = _publish_one(cli_env, db)
+    out = _takedown(
+        "02791234" if by_asx_id else doc_id, "--reason", "The profit is wrong", "--by", "Ann"
+    )
+    assert out.exit_code == 0, out.output
+    assert f"{doc_id}: taken down by Ann. It is no longer published." in out.output
+    assert "BHP_02791234.pdf" in out.output
+    assert all_rows(db)[0]["is_published"] is False
+    assert "taken_down" in runner.invoke(app, ["review", "list"]).output
+    shown = runner.invoke(app, ["review", "show", str(doc_id)]).output
+    assert shown.count("taken_down: Ann: The profit is wrong") == 1
+
+    again = _takedown(doc_id, "--reason", "x", "--by", "Ann")
+    assert again.exit_code == 1 and "is not published" in again.output
+
+    code = _code(doc_id)
+    runner.invoke(app, ["review", "approve", str(doc_id), "--code", code, "--by", "Ann"])
+    assert all_rows(db)[0]["is_published"] is True
+
+
+def test_cli_takedown_needs_a_reason_and_a_name(db: Engine, cli_env: Settings) -> None:
+    doc_id = _publish_one(cli_env, db)
+    for args in (
+        (),
+        ("--by", "Ann"),
+        ("--reason", "wrong"),
+        ("--reason", "  ", "--by", "Ann"),
+        ("--reason", "wrong", "--by", " "),
+    ):
+        assert _takedown(doc_id, *args).exit_code != 0
+    assert all_rows(db)[0]["is_published"] is True
+
+
+def test_cli_takedown_of_an_unknown_document(db: Engine, cli_env: Settings) -> None:
+    for document in (uuid4(), "09999999", "BHP"):
+        out = _takedown(document, "--reason", "wrong", "--by", "Ann")
+        assert out.exit_code == 1 and "No document has that id" in out.output
+
+
+def test_cli_takedown_of_a_duplicate_takes_down_the_summary_it_shows(
+    db: Engine, cli_env: Settings
+) -> None:
+    """The same PDF under another announcement ID has no summary of its own."""
+    doc_id = _publish_one(cli_env, db)
+    shutil.copy(all_rows(db)[0]["file_path"], cli_env.input_dir / "BHP_02791299.pdf")
+    worker = _worker(cli_env, db, FakeLLMClient([]))
+    worker.tick()
+    worker.tick()
+    assert sorted(str(r["status"]) for r in all_rows(db)) == ["duplicate", "success"]
+    out = _takedown("02791299", "--reason", "wrong", "--by", "Ann")
+    assert out.exit_code == 0, out.output
+    assert f"{doc_id}: taken down" in out.output and "same content" in out.output
+    assert not any(r["is_published"] for r in all_rows(db))
+
+
+def test_cli_takedown_shows_in_langfuse(
+    db: Engine, cli_env: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_id = _publish_one(cli_env, db)
+    seen: list[dict[str, Any]] = []
+
+    class Recorder(NoopTracer):
+        def score(self, **kw: Any) -> None:
+            seen.append(kw)
+
+    monkeypatch.setattr(langfuse_tracer, "make_tracer", lambda _s: Recorder())
+    with db.begin() as c:
+        c.execute(text("update documents set langfuse_trace_id = 'trace'"))
+    assert _takedown(doc_id, "--reason", "wrong", "--by", "Ann").exit_code == 0
+    assert seen == [
+        {"trace_id": "trace", "name": "taken_down", "value": True, "comment": "Ann: wrong"}
+    ]

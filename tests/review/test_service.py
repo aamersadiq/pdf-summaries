@@ -12,7 +12,13 @@ from pdfsum.checks.checks import CheckResult
 from pdfsum.db import documents as repo
 from pdfsum.db.evals import save_check_results
 from pdfsum.db.schema import DocStatus, documents, eval_results
-from pdfsum.review.service import Decision, apply_decision, hold_for_review, summary_code
+from pdfsum.review.service import (
+    Decision,
+    apply_decision,
+    hold_for_review,
+    summary_code,
+    take_down,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -229,3 +235,68 @@ def test_the_hold_time_is_set_once_per_hold(db: Engine) -> None:
         hold_for_review(c, doc_id, REASONS * 2)
     row = _row(db, doc_id)
     assert row["held_at"] == first and row["review_reasons"] == REASONS * 2
+
+
+# --- a person takes a published summary down ---
+
+
+@pytest.mark.parametrize("state", ["not_needed", "approved"])
+def test_a_person_takes_a_published_summary_down(db: Engine, state: str) -> None:
+    doc_id = _held(db, state)
+    with db.begin() as c:
+        c.execute(text("update documents set review_queued_at = now()"))
+        assert _row(db, doc_id)["is_published"] is True
+        assert take_down(c, doc_id, "ann", "The dividend is wrong")
+    row = _row(db, doc_id)
+    assert row["is_published"] is False and row["needs_review"] is True
+    assert row["review_state"] == "pending_review" and row["held_at"] is not None
+    assert row["review_queued_at"] is None  # so that it joins the review queue again
+    assert row["review_reasons"] == [
+        {"check": "numbers"},
+        {"check": "taken_down", "detail": "ann: The dividend is wrong"},
+    ]
+
+
+def test_the_takedown_is_still_on_record_after_a_rerun(db: Engine) -> None:
+    """A rerun clears the reasons, and the next decision replaces the reviewer."""
+    doc_id = _held(db)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "approve", "bob", "fine", None, NOW)
+        assert take_down(c, doc_id, "ann", "The dividend is wrong")
+        assert apply_decision(c, doc_id, "rerun", "cat", None, None, NOW)
+    assert _row(db, doc_id)["review_reasons"] == []
+    with db.connect() as c:
+        kept = c.execute(select(eval_results)).mappings().one()
+    assert (kept["document_id"], kept["check_name"], kept["passed"]) == (
+        doc_id,
+        "taken_down",
+        False,
+    )
+    assert kept["details"] == {
+        "status": "fail",
+        "by": "ann",
+        "reason": "The dividend is wrong",
+        "review_state": "approved",
+        "reviewed_by": "bob",
+    }
+
+
+@pytest.mark.parametrize("state", ["pending_review", "rejected"])
+def test_what_is_not_published_cannot_be_taken_down(db: Engine, state: str) -> None:
+    doc_id = _held(db, state)
+    before = _row(db, doc_id)
+    with capture_logs() as logs, db.begin() as c:
+        assert not take_down(c, doc_id, "ann", "wrong")
+        assert not take_down(c, uuid4(), "ann", "wrong")
+    assert _row(db, doc_id) == before
+    assert [e["reason"] for e in logs] == ["not_published", "unknown_document"]
+
+
+def test_an_old_langfuse_approval_does_not_undo_a_takedown(db: Engine) -> None:
+    doc_id = _held(db)
+    with db.begin() as c:
+        assert apply_decision(c, doc_id, "approve", "ann", None, "s1", NOW)
+        assert take_down(c, doc_id, "ann", "wrong")
+        assert not apply_decision(c, doc_id, "approve", "ann", None, "s1", NOW)
+        assert not apply_decision(c, doc_id, "approve", "bob", None, "s2", NOW)
+    assert _row(db, doc_id)["is_published"] is False

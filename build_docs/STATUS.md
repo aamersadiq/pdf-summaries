@@ -58,3 +58,4 @@ Last updated: 2026-12-27
 - 2026-12-26: Merged into `main` on this computer (user decision). 2,346 tests pass on `main`.
 - 2026-12-26: `main` is on GitHub at f5dc531 (pushed from VS Code on this computer at 21:50).
 - 2026-12-27: After v1: a daily and a monthly spending limit on live work, approved by the user and built.
+- 2026-12-27: After v1: `pdfsum review takedown`, for a person to unpublish a summary.

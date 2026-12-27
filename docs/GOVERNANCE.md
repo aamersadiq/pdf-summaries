@@ -56,7 +56,7 @@ The app records who decided, when, and the note. Our Langfuse has one shared adm
 
 ## 5. Correcting a wrong summary
 
-1. **Take it down the same day** it is reported. Not built: today only the judge can take down a published summary. A person needs a command for this.
+1. **Take it down the same day** it is reported. Use `pdfsum review takedown <id> --reason "..." --by <name>`; the ASX announcement ID works too. In place: it is unpublished at once, and the name and the reason are kept.
 2. Compare it with the PDF and write down what was wrong.
 3. Run it again, or leave it unpublished.
 4. Add the announcement to the test set if the mistake could happen again.

@@ -1,4 +1,4 @@
-"""``eval_results`` rows of one live document: its automatic checks and its judge grade."""
+"""``eval_results`` rows of one live document: its checks, its judge grade and any takedown."""
 
 from typing import Any
 from uuid import UUID
@@ -48,5 +48,14 @@ def save_grade(
             score=score,
             passed=passed,
             details=details,
+        )
+    )
+
+
+def save_takedown(conn: Connection, doc_id: UUID, name: str, details: dict[str, Any]) -> None:
+    """Keep that a person took the summary down. No later decision or rerun removes this row."""
+    conn.execute(
+        insert(eval_results).values(
+            document_id=doc_id, check_name=name, passed=False, details=details
         )
     )

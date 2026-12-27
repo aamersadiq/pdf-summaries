@@ -135,9 +135,12 @@ pdfsum review show <id>                     # the summary, the reasons and the c
 pdfsum review approve <id> --code <code>    # publish it; `show` prints the code
 pdfsum review reject <id>                   # keep it unpublished
 pdfsum review rerun <id>                    # summarise it again from processed/
+pdfsum review takedown <id> --reason "..." --by <name>   # unpublish a published summary
 ```
 
 The code stands for the exact summary you read. If the document has been summarised again since, the code no longer fits and nothing is published: read the new summary first. `reject` and `rerun` work without a code, but check it if you give one.
+
+**A published summary is wrong?** `takedown` unpublishes it at once. `<id>` can be the ASX announcement ID here. The reason and the name are required and are kept for good. The summary then waits for review like any held one, in Langfuse too: reject it, rerun it, or approve it again if it was right after all.
 
 `--note "..."` adds a comment. `--by` names the reviewer. Always give it: inside the container the default is `pdfsum`, whoever you are.
 

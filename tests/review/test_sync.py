@@ -15,7 +15,7 @@ from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus
 from pdfsum.review import sync as sync_module
-from pdfsum.review.service import REVIEW_SCORE, apply_decision
+from pdfsum.review.service import REVIEW_SCORE, apply_decision, take_down
 from pdfsum.review.sync import ReviewSync
 from pdfsum.tracing.tracer import NoopTracer, ReviewScore
 
@@ -720,3 +720,16 @@ def test_an_old_score_that_is_edited_after_the_hold_counts(db: Engine) -> None:
     spy.stored = [_score(A, "approve", 1, score_id="s")]
     assert sync.run() == 1
     assert _state(db, doc_id) == ("approved", True)
+
+
+def test_a_summary_reviewed_before_joins_the_queue_again_when_taken_down(db: Engine) -> None:
+    doc_id = _held(db, queued=True)
+    spy = Spy(_score(A, "approve", -30))
+    sync = ReviewSync(db, spy)
+    assert sync.run() == 1
+    with db.begin() as c:
+        assert take_down(c, doc_id, "ann", "wrong")
+    assert sync.run() == 0  # the old approval does not publish it again
+    assert spy.items == [A]
+    row = doc_row(db, doc_id)
+    assert row["is_published"] is False and row["review_queued_at"] is not None
