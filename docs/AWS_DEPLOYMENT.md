@@ -4,7 +4,7 @@ Two ways to run the app on AWS, which AWS resources each one uses, what they rep
 
 **Status: proposal, for the user to approve.** Nothing here has been created in AWS, and the app has not yet run there. How the app is built today is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 **Choices option 2 assumes** (section 9 lists the ones that need your decision):
 - Region: Sydney (`ap-southeast-2`).
@@ -262,7 +262,7 @@ Option 1, one server, costs about US$143 a month. See "The two options" at the t
 | 3 | Connect to RDS over an encrypted, verified connection | The local database does not use one |
 | 4 | Build and test on Linux in GitHub Actions | The repo has no automated build yet |
 | 5 | Add the alarms | Nobody is watching the logs |
-| 6 | Set `LLM_PROVIDER=anthropic`, with a spending limit on the Claude account | Production uses Claude |
+| 6 | Set `LLM_PROVIDER=anthropic`, set the app's own limits (`LIVE_DAILY_LIMIT_USD`, `LIVE_MONTHLY_LIMIT_USD`), and a spending limit on the Claude account | Production uses Claude |
 | 7 | Practise a restore and a failed release | Proves sections 5 and 6 |
 
 **Later, not in v1:** the read-only API for the website. It would be one more ECS service (or a Lambda function with API Gateway), using a database user that can only read published summaries. PDFs over 10 pages need no new AWS resources.

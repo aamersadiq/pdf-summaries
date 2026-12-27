@@ -10,7 +10,7 @@ A stop (SIGTERM, SIGINT) starts nothing new. The current document, or judge call
 (``_end_attempt``).
 
 While the model provider is in trouble, no document is claimed for a while (``pause.py``).
-Everything that needs no model goes on.
+Everything that needs no model goes on. The same at the spending limit (``spending.py``).
 """
 
 import os
@@ -50,7 +50,7 @@ from pdfsum.llm.base import (
     ProviderUnavailable,
     TransientLLMError,
 )
-from pdfsum.llm.costs import Prices, load_prices
+from pdfsum.llm.costs import Prices, is_paid, load_prices
 from pdfsum.llm.deadline import Cutoff
 from pdfsum.llm.factory import make_llm_client
 from pdfsum.pdf.tools import PdfUnreadable, page_count, page_texts
@@ -64,6 +64,7 @@ from pdfsum.pipeline.reconcile import (
     retry_moves,
 )
 from pdfsum.pipeline.register import register_file
+from pdfsum.pipeline.spending import SpendingLimit
 from pdfsum.review.service import FAKE_MODEL
 from pdfsum.review.sync import ReviewSync
 from pdfsum.summarise.schema import Summary
@@ -242,6 +243,13 @@ def make_summarise(settings: Settings) -> SummariseFn:
         raise ProviderNotReady(
             f"Cannot read the tone denylist {settings.tone_denylist_file}: {exc}"
         ) from exc
+    if settings.llm_provider == "anthropic":
+        for name in (settings.summary_model, settings.judge_model):
+            if name not in prices:  # its calls would count as US$0 against the spending limit
+                raise ProviderNotReady(
+                    f"The model {name} has no price in {settings.prices_file}, so its cost and "
+                    "the spending limit cannot be kept. Add its price there."
+                )
     client, model = make_llm_client(settings, "summary")
     return LLMSummariser(settings, client, model, prices, denylist)
 
@@ -288,6 +296,7 @@ class Worker:
         seconds = settings.provider_pause_seconds
         self._pause = ProviderPause(seconds, clock, "summaries")
         self._judge_pause = ProviderPause(seconds, clock, "judge")
+        self._spending = SpendingLimit(engine, settings)
         self._prices: Prices = summarise.prices if isinstance(summarise, LLMSummariser) else {}
         # Set by run_forever (SIGINT/SIGTERM): the tick ends after the current document.
         self.stop = threading.Event()
@@ -387,12 +396,13 @@ class Worker:
         A row is handled at most once per tick, so a transient failure waits for the next
         tick (about ``POLL_INTERVAL_SECONDS``) instead of using up every attempt at once.
         Once ``stop`` is set, no new row is claimed and no other file is moved (the next start
-        does that). The same while the provider is in trouble (``ProviderPause``). With no
-        document left to claim, one saved summary may be graded (``_judge_one``).
+        does that). The same while the provider is in trouble (``ProviderPause``) and at the
+        spending limit. With no document left to claim, one saved summary may be graded
+        (``_judge_one``).
         """
         self._discover()
         handled: set[UUID] = set()
-        while not self.stop.is_set() and not self._pause.active:
+        while not self.stop.is_set() and not self._pause.active and self._may_summarise():
             with self.engine.begin() as conn:
                 claimed = repo.claim_next(
                     conn,
@@ -427,7 +437,7 @@ class Worker:
         with self.engine.connect() as conn:
             _, document_id = register_file(conn, path, self.settings)
         claimed = None
-        if not self.stop.is_set():
+        if not self.stop.is_set() and self._may_summarise():
             with self.engine.begin() as conn:
                 claimed = repo.claim_next(
                     conn,
@@ -444,6 +454,18 @@ class Worker:
                 row = repo.find_by_id(conn, document_id)
         assert row is not None
         return ProcessResult(row.id, str(row.status), row.file_path, row.last_error)
+
+    def _may_summarise(self) -> bool:
+        """False at the spending limit. A free model has none."""
+        if not isinstance(self.summarise, LLMSummariser):
+            return True
+        return not is_paid(self.summarise.client.provider) or self._spending.allows()
+
+    @property
+    def spending_stopped(self) -> str | None:
+        """Which spending limit held up the last document, in plain words. None if none did."""
+        name = self._spending.reached
+        return None if name is None else f"The {name} spending limit is reached"
 
     def _beat(self) -> None:
         """Touch the heartbeat file. A failure is logged; the healthcheck then reports it."""
@@ -474,6 +496,8 @@ class Worker:
             return
         if self._pause.active and self._pause.is_busy:
             return  # it is most likely the same provider, and a failed grading counts
+        if is_paid(self.judge.client.provider) and not self._spending.allows():
+            return
         if judge_next(
             self.engine,
             self.tracer,

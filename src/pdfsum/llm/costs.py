@@ -25,6 +25,13 @@ class ModelPrice(TypedDict):
 
 
 _FREE_PROVIDERS = ("ollama", "fake")
+
+
+def is_paid(provider: str) -> bool:
+    """Whether calls to this provider cost money."""
+    return provider not in _FREE_PROVIDERS
+
+
 _warned: set[str] = set()  # models without a price that the log has named
 
 Prices = dict[str, ModelPrice]
@@ -53,7 +60,7 @@ def cost_usd(model: str, usage: Usage, prices: Prices, *, provider: str | None =
     if provider == "ollama":
         return Decimal("0")
     if price is None:
-        if provider not in _FREE_PROVIDERS and model not in _warned:
+        if (provider is None or is_paid(provider)) and model not in _warned:
             _warned.add(model)
             log.warning(
                 "model_has_no_price",

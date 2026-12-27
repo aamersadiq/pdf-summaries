@@ -540,7 +540,8 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | `DRAFT_PROMPT_VERSION` | `v2` | Version of the `draft_facts` prompt |
 | `EVAL_THRESHOLDS_FILE` | `config/eval_thresholds.yaml` | Gate thresholds and the default spending limit, see §3.4 |
 | `TONE_DENYLIST_FILE` | `config/tone_denylist.txt` | Advice and opinion words |
-| `PRICES_FILE` | `config/prices.yaml` | Price per model, for the cost |
+| `PRICES_FILE` | `config/prices.yaml` | Price per model, for the cost. With Claude, the worker does not start if the summary or judge model is missing |
+| `LIVE_DAILY_LIMIT_USD`, `LIVE_MONTHLY_LIMIT_USD` | 5, 50 | What the summaries and the live judge may spend on Claude (ARCHITECTURE.md §4) |
 
 ---
 
@@ -556,6 +557,7 @@ The worker posts the `faithfulness` score, with the unsupported claims as its co
 | Worker told to stop | A document that is not done within `STOP_GRACE_SECONDS` is given back: its trace ends with the outcome `stopped`, and the call that was cut has an `llm_calls` row with the outcome `CallStopped` (its cost is not known). A call that never reached the model has no row. The traces are flushed within 4 s. The worker starts no new call to Langfuse: a summary held just then is queued by the first sync after the next start |
 | Review queue missing | Logged at each sync; held summaries are queued once it exists |
 | Langfuse down, failing or hanging during `eval run` | The run finishes with the same result, at most about 12 s later; results go to Postgres and the report; `langfuse_unavailable` is logged |
+| Spending limit on live work reached | The judge makes no call; its summaries stay due and are graded when work goes on |
 | Spending limit reached, or a cost that cannot be recorded, during `eval run` | No more calls are made; the run is recorded as failed and incomplete |
 | `eval run` interrupted (Ctrl+C, `docker stop <container>`) | The calls that ended are saved, unless the database is down or hangs: then their cost is printed (§3.4); the run shows as unfinished and can never be accepted |
 | `docker compose stop` or `down` during `eval run` or `draft-facts` | The run is not stopped, but its database is: it stops at its next save, and the cost of that case is not in `llm_calls` (`COST NOT RECORDED` is printed). Stop the run first (§3.4) |

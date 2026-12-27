@@ -2,6 +2,7 @@
 
 import socket
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from typer.testing import CliRunner, Result
 from pdfsum import cli
 from pdfsum.cli import app
 from pdfsum.db import documents as repo
-from pdfsum.db.schema import DocStatus, ReviewState, documents
+from pdfsum.db.schema import DocStatus, ReviewState, documents, llm_calls
 from pdfsum.db.status import LISTED, read_status
 
 pytestmark = pytest.mark.integration
@@ -251,3 +252,52 @@ def test_documents_held_up_by_the_provider_are_shown_with_the_reason(db: Engine)
     assert _line(result.output, "Waiting for the model") == "Waiting for the model provider: 2"
     assert _line(result.output, str(held)).endswith("llm_unavailable: http_401: bad key")
     assert "The provider cannot be used, so no document is summarised." in result.output
+
+
+# --- the spend on Claude ---
+
+
+def _spend(db: Engine, usd: str) -> None:
+    doc_id = _add(db, DocStatus.success)
+    with db.begin() as c:
+        c.execute(
+            insert(llm_calls).values(
+                id=uuid.uuid4(),
+                document_id=doc_id,
+                kind="single",
+                model="m",
+                outcome="ok",
+                cost_usd=Decimal(usd),
+            )
+        )
+
+
+def test_status_shows_the_spend_and_its_limits(db: Engine) -> None:
+    _spend(db, "1.2345")
+    result = _status("--exit-code")
+    assert result.exit_code == 0, result.output
+    assert _line(result.output, "Spent on live work") == (
+        "Spent on live work: US$1.23 of US$5.00 today, US$1.23 of US$50.00 this month (Sydney time)"
+    )
+    assert "limit is reached" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("usd", "words"),
+    [("5", "The daily spending limit is reached"), ("50", "The monthly spending limit is reached")],
+)
+def test_status_says_when_a_limit_is_reached(
+    db: Engine, monkeypatch: pytest.MonkeyPatch, usd: str, words: str
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    _spend(db, usd)
+    assert _status().exit_code == 0
+    result = _status("--exit-code")
+    assert result.exit_code == 1
+    assert words in result.output
+
+
+def test_a_reached_limit_does_not_matter_to_a_free_model(db: Engine) -> None:
+    _spend(db, "50")  # LLM_PROVIDER is ollama by default
+    result = _status("--exit-code")
+    assert result.exit_code == 0 and "limit is reached" not in result.output

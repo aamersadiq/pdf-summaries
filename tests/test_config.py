@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,17 @@ def test_a_bad_setting_prints_no_secret(monkeypatch: pytest.MonkeyPatch) -> None
                 Settings(_env_file=None)
         assert "secret-value" not in str(info.value)
         assert "input_value" not in str(info.value)
+
+
+def test_the_live_spending_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(_env_file=None)
+    assert (settings.live_daily_limit_usd, settings.live_monthly_limit_usd) == (
+        Decimal(5),
+        Decimal(50),
+    )
+    for name in ("live_daily_limit_usd", "live_monthly_limit_usd"):
+        for bad in ("0", "-1", "NaN", "Infinity", "five"):
+            with monkeypatch.context() as m:
+                m.setenv(name.upper(), bad)
+                with pytest.raises(ValidationError, match=name):
+                    Settings(_env_file=None)

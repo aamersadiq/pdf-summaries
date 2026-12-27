@@ -8,6 +8,7 @@ from sqlalchemy import Connection, func, or_, select
 
 from pdfsum.db.documents import LLM_BUSY, LLM_UNAVAILABLE
 from pdfsum.db.schema import DocStatus, ReviewState, documents
+from pdfsum.db.spending import LiveSpend, read_live_spend
 
 RECENT = timedelta(hours=24)
 """A failure younger than this is recent; a review waiting longer than this is late."""
@@ -57,6 +58,8 @@ class Status(NamedTuple):
     """The first in line, at most ``LISTED``."""
     provider_unavailable: bool
     """One of them says that the provider cannot be used until a person has put that right."""
+    spend: LiveSpend
+    """What live work has cost."""
 
     @property
     def needs_attention(self) -> bool:
@@ -135,4 +138,5 @@ def read_status(conn: Connection) -> Status:
         held_up=held_up.n,
         held_up_documents=[HeldUp(*row) for row in held_up_documents],
         provider_unavailable=held_up.unavailable > 0,
+        spend=read_live_spend(conn),
     )

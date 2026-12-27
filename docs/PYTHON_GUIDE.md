@@ -4,7 +4,7 @@ After reading this you should know how the app starts, what each folder and file
 
 What the system does, its data and its settings are in [ARCHITECTURE.md](ARCHITECTURE.md). This guide is only about the code.
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 **Short on time?** Read sections 1, 3, 4 and 5. Come back to section 2 when some syntax puzzles you.
 
@@ -248,6 +248,7 @@ If a step goes wrong, `Worker._fail` decides: try again later (up to 3 times), o
 | `files.py` | Fingerprints files and moves them without ever overwriting |
 | `reconcile.py` | Finishes moves that were interrupted |
 | `pause.py` | Waits a while when the model provider has trouble |
+| `spending.py` | Stops paid work when the daily or monthly spending limit is reached |
 
 ### 6.3 `summarise/`: making the summary
 
@@ -288,6 +289,7 @@ If a step goes wrong, `Worker._fail` decides: try again later (up to 3 times), o
 | `documents.py` | Everything done to a document's row: add, claim, save, fail |
 | `llm_calls.py` | One row per model call, with its cost |
 | `status.py` | What `pdfsum status` shows |
+| `spending.py` | Adds up what live work has cost today and this month |
 | `evals.py`, `eval_runs.py`, `judging.py` | Check results, test-set runs, and the judge's queue |
 
 Most database queries are in this folder. The `review/` folder has its own, and `cli.py` has two. They are written with **SQLAlchemy**, which builds SQL from Python. It is used here as a query builder, not as an object mapper like Entity Framework.

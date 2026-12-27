@@ -330,9 +330,7 @@ with langfuse.start_as_current_observation(
     ) as call:
         call.update(output="the answer", usage_details={"input": 120, "output": 30})
     root.update(output="done")
-    langfuse.create_score(
-        trace_id=root.trace_id, name="my-check", value=True, data_type="BOOLEAN"
-    )
+    langfuse.create_score(trace_id=root.trace_id, name="my-check", value=True, data_type="BOOLEAN")
 
 langfuse.flush()  # send what is waiting before the program ends
 ```

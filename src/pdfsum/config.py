@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -84,6 +85,11 @@ class Settings(BaseSettings):
     summary_context_tokens: int = 1_000_000
     section_pages: int = 40
     long_doc_pages: int = 20
+
+    # What live work (the summaries and the live judge) may spend on Claude in a day and in a
+    # month, Sydney time. Test runs have their own limit. (``pipeline/spending.py``)
+    live_daily_limit_usd: Decimal = Field(default=Decimal(5), gt=0, allow_inf_nan=False)
+    live_monthly_limit_usd: Decimal = Field(default=Decimal(50), gt=0, allow_inf_nan=False)
 
     # Evaluation
     judge_sample_rate: float = Field(default=0.05, ge=0, le=1)

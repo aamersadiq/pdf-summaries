@@ -22,6 +22,7 @@ from pdfsum.config import Settings, get_settings
 from pdfsum.db import documents as repo
 from pdfsum.db.engine import make_engine
 from pdfsum.db.schema import DocStatus, ReviewState, documents, eval_results
+from pdfsum.db.spending import LiveSpend
 from pdfsum.db.status import Status, read_status
 from pdfsum.evals import gate_commands  # noqa: F401 - adds run, rescore, runs and accept to eval_app
 from pdfsum.evals.commands import eval_app
@@ -29,6 +30,7 @@ from pdfsum.evals.interrupt import signal_handlers
 from pdfsum.evals.online import FAITHFULNESS, describe_grade, make_judge
 from pdfsum.init_env import EnvChanged
 from pdfsum.init_env import init_env as write_env
+from pdfsum.llm.costs import is_paid
 from pdfsum.logging import configure_logging
 from pdfsum.person import person_deciding
 from pdfsum.pipeline.worker import ProviderNotReady, Worker, clear_heartbeat, make_summarise
@@ -182,6 +184,8 @@ def process(
     stopped = stop.is_set() and result.status == DocStatus.pending
     if stopped:
         typer.echo("Stopped before it was done. It is pending again, and the worker picks it up.")
+    elif result.status == DocStatus.pending and worker.spending_stopped:
+        typer.echo(f"{worker.spending_stopped}. It is pending, and the worker picks it up later.")
     elif result.status == DocStatus.pending:
         typer.echo("It is pending, and the worker tries it again.")
     if result.status in (DocStatus.pending, DocStatus.failed):
@@ -249,7 +253,7 @@ def status(
         typer.Option(
             "--exit-code",
             help="Exit 1 if a document failed in the last 24 hours, a review waits longer, "
-            "or the model provider cannot be used.",
+            "the model provider cannot be used, or a spending limit is reached.",
         ),
     ] = False,
 ) -> None:
@@ -260,7 +264,8 @@ def status(
     configure_logging()
     # No message holds the error's own text: that may have the address or the password in it.
     try:
-        engine = _engine(get_settings())
+        settings = get_settings()
+        engine = _engine(settings)
     except ValidationError as exc:
         names = ", ".join(sorted({str(e["loc"][0]).upper() for e in exc.errors() if e["loc"]}))
         typer.echo(f"The settings are not valid: {names or 'see .env.example'}.", err=True)
@@ -277,7 +282,8 @@ def status(
     finally:
         engine.dispose()
     _show_status(found)
-    if exit_code and found.needs_attention:
+    limit_reached = _show_spend(found.spend, settings)
+    if exit_code and (found.needs_attention or limit_reached):
         raise typer.Exit(1)
 
 
@@ -322,6 +328,25 @@ def _show_status(found: Status) -> None:
             "  The provider cannot be used, so no document is summarised. Put that right in .env "
             'or in the account (see "The worker" in the README). Nothing is lost.'
         )
+
+
+def _show_spend(spend: LiveSpend, settings: Settings) -> bool:
+    """Returns whether a spending limit holds up the documents."""
+    daily, monthly = settings.live_daily_limit_usd, settings.live_monthly_limit_usd
+    typer.echo(
+        f"Spent on live work: US${spend.today_usd:.2f} of US${daily:.2f} today, "
+        f"US${spend.month_usd:.2f} of US${monthly:.2f} this month (Sydney time)"
+    )
+    reached = spend.reached(daily, monthly) if is_paid(settings.llm_provider) else None
+    if reached is None:
+        return False
+    typer.echo(
+        f"  The {reached} spending limit is reached, so no document is summarised until "
+        f"{'tomorrow' if reached == 'daily' else 'next month'}. Pending documents wait, and "
+        f"nothing is lost. To go on sooner, raise LIVE_{reached.upper()}_LIMIT_USD in .env "
+        "and restart the worker."
+    )
+    return True
 
 
 def _show_more(count: int) -> None:

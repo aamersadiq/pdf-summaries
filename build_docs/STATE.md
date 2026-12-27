@@ -21,6 +21,8 @@ Last updated: 2026-12-27
 
 ## Decided by the user
 
+- **Live work has a spending limit:** US$5 a day and US$50 a month on Claude, Sydney time. At the limit the PDFs wait. Approved by the user 2026-12-27; design `specs/2026-12-27-live-spending-limit-design.md`.
+
 - **Scanned PDFs are not used**, so nothing is built to hold them. Decided by the user 2026-12-26. Do not ask again. If one arrives anyway, today's behaviour stays: published, then graded by the judge, and taken down on a low score.
 
 - **The app database is reachable from the host, on loopback only:** `127.0.0.1:${POSTGRES_HOST_PORT:-5433}`, so desktop tools can connect. Decided by the user 2026-12-24 (Task 1.7e).
@@ -268,3 +270,6 @@ Last updated: 2026-12-27
 - 2026-12-27: User asked for a push. Checked the outgoing commits for secrets (none found) and pushed `main` to GitHub.
 - 2026-12-27: User asked what the solution still needs for security and governance. Claude's list: automatic checks on GitHub (tests, leaked secrets, library problems), GitHub protections, Claude Code rules; before real use: the "PDF is data, not instructions" prompt (paid run), a spending limit on live work, separate database accounts, backups with a tested restore, alerts, Langfuse sign-up off and a login per reviewer; and written decisions on retention, who approves, incidents and ASX republishing terms. Only the Claude Code rules are decided so far. Pillow 13.0.0 has a known crash bug (CVE-2026-137940, no fix yet) in a feature we don't use.
 - 2026-12-27: At the user's request, added `.claude/settings.json`: Claude Code may not read or edit `.env`, and must ask before every `git push`. The read rule was tested and blocks; whether the push prompt appears still needs the user's confirmation.
+- 2026-12-27: User asked for a design of the spending limit on live work. Proposed in chat, not approved, nothing built: a daily (US$5) and a monthly (US$50) limit on the worker's Claude calls, added up from `llm_calls`, checked before each document and each judge call; at the limit the worker pauses and PDFs wait as `pending` with no attempt used.
+- 2026-12-27: User asked for governance rules. Drafted `docs/GOVERNANCE.md` (not approved; names, keeping times and legal questions are open). Gap found while writing it: a person cannot take down a summary that is already published, only the judge can.
+- 2026-12-27: User approved the spending limit design. Built test-first (`db/spending.py`, `pipeline/spending.py`, settings, `pdfsum status`, no start without a price). Design in `specs/2026-12-27-live-spending-limit-design.md`. **Next, proposed:** a command for a person to take down a published summary.
