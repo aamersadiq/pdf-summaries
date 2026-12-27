@@ -15,6 +15,7 @@
 - **`docs/LANGFUSE.md`:** the guide to Langfuse for new users: what we use, what else it offers, the web pages, the commands and the API. Update it in the same change that starts or stops using a Langfuse feature or API call, or upgrades Langfuse.
 - **`docs/PYTHON_GUIDE.md`:** explains the code to someone new to Python. Update it in the same change that adds, removes or renames a module or a command, or changes how the app starts.
 - **`docs/AWS_DEPLOYMENT.md`:** the proposed AWS resources and their cost. Update it when a decision on hosting is made, or when the app needs a new service, store or secret.
+- **`docs/GOVERNANCE.md`:** the rules for responsibility, approval, corrections, spending, access and data (a draft until the user approves it). Update it when the user decides a rule, or when a change to the app alters what is "In place" or "Not built".
 - **Update `Last updated` in every living doc you touch.**
 - Assume the session can end at any moment. If STATE.md isn't current, the next session starts blind. This rule takes priority over finishing the current step quickly.
 
@@ -43,6 +44,7 @@ The docs about how the app works and runs live in `docs/` (user decision, 2026-1
 - `docs/TRACING_AND_EVALUATIONS.md`: a living doc covering tracing, Langfuse, the evaluation layers and gate, the score catalogue and human review.
 - `docs/LANGFUSE.md`: a guide to Langfuse for new users: what we use and what else it offers.
 - `docs/PYTHON_GUIDE.md`: the code explained for people new to Python.
+- `docs/GOVERNANCE.md`: the governance rules (draft, not approved yet).
 - `docs/AWS_DEPLOYMENT.md`: the AWS resources proposed for running it (not approved yet).
 - `build_docs/diagrams/`: editable draw.io SVGs (`*.drawio.svg`). Use these for diagrams, never text sketches. Architecture diagrams follow the C4 model (level 1 context, level 2 containers, level 3 components). Put a plain "How to read the diagram" text under each diagram, so it can be understood from the text alone. Update that text (every copy) in the same change as the diagram.
 - Specs and designs (dated, one per piece of work; the why and the agreed behaviour): `build_docs/specs/YYYY-MM-DD-<topic>-design.md`. They link to ARCHITECTURE.md rather than repeating structure.
